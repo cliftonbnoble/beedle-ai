@@ -5,6 +5,7 @@ import {
   draftConclusionsResponseSchema,
   draftExportRequestSchema,
   draftExportResponseSchema,
+  browseSearchResponseSchema,
   dashboardSummarySchema,
   taxonomyConfigInspectResponseSchema,
   taxonomyResolveResponseSchema,
@@ -19,6 +20,7 @@ import {
   type DraftConclusionsResponse,
   type DraftExportRequest,
   type DraftExportResponse,
+  type BrowseSearchResponse,
   type DashboardSummary,
   type RetrievalPreviewResponse,
   type SearchDebugRequest,
@@ -109,6 +111,16 @@ export async function runSearch(input: SearchRequest, options: { signal?: AbortS
     body: JSON.stringify(payload)
   });
   return parseResponse(searchResponseSchema, json, "search");
+}
+
+export async function runBrowseSearch(input: SearchRequest, signal: AbortSignal): Promise<BrowseSearchResponse> {
+  const payload = searchRequestSchema.parse(input);
+  const json = await fetchJson("/search/browse", {
+    method: "POST", signal,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  return parseResponse(browseSearchResponseSchema, json, "browse search");
 }
 
 export async function getDecisionRetrievalPreview(documentId: string, options: { signal?: AbortSignal } = {}): Promise<RetrievalPreviewResponse> {

@@ -22,7 +22,7 @@ import { handleListDocumentGenerations, handleRestoreDocumentGeneration } from "
 import { handleGetProvision } from "./routes/provision";
 import { AutoRouter, type IRequest } from "itty-router";
 import { handleIngest, handleIngestMultipart, handleDecisionApproval, handleIngestionStatus } from "./routes/ingest";
-import { handleSearch } from "./routes/search";
+import { handleBrowseSearch, handleSearch } from "./routes/search";
 import { handleCaseAssistant } from "./routes/case-assistant";
 import { handleAssistantChat } from "./routes/assistant-chat";
 import { handleDraftConclusions, handleDraftConclusionsDebug } from "./routes/draft-conclusions";
@@ -75,7 +75,7 @@ const router = AutoRouter<IRequest, [Env, ExecutionContext], Response>({
   finally: []
 });
 
-export type CostClass = "free" | "search" | "ingest" | "llm" | "admin-write" | "review-read" | "export";
+export type CostClass = "free" | "search" | "browse" | "ingest" | "llm" | "admin-write" | "review-read" | "export";
 type RouteHandler = (request:Request,env:Env,ctx:ExecutionContext)=>Response|Promise<Response>;
 const declaredRoutes: Array<{method:string;path:string;cost:CostClass;pattern:RegExp}> = [];
 type RouteOptions={vectorMaintenance?:boolean;reviewerMaintenance?:boolean};
@@ -94,7 +94,7 @@ function declareRoute(method:"get"|"post",path:string,cost:CostClass,handler:Rou
     }
     const limited = await enforceCostControls(request, env, cost);
     if(limited) return limited;
-    const budget=(cost==="search"||cost==="llm")?newSearchWorkBudget(env,request.signal):undefined;
+    const budget=(cost==="search"||cost==="browse"||cost==="llm")?newSearchWorkBudget(env,request.signal):undefined;
     if(budget)env.TELEMETRY?.workBudget(()=>budget.snapshot());
     const response=await handler(request,budget?{...env,SEARCH_WORK_BUDGET:budget}:env,ctx);
     if(options.vectorMaintenance!==false && method==='post' && response.ok && env.VECTOR_INDEX && (cost==='admin-write'||cost==='ingest')) ctx.waitUntil(observedTask(env,"vector_maintenance",observed=>runVectorLifecycleMaintenance(observed)));
@@ -153,6 +153,7 @@ get("/decisions/:documentId/chunks", "review-read", (request: Request, env: Env)
 });
 get("/admin/ingestion/:documentId/source", "review-read", (request: Request, env: Env) => handleGetSource(request, env, true));
 post("/search", "search", (request: Request, env: Env) => handleSearch(request, env));
+post("/search/browse", "browse", (request: Request, env: Env) => handleBrowseSearch(request, env));
 post("/admin/retrieval/debug", "search", (request: Request, env: Env) => handleRetrievalDebug(request, env));
 get("/admin/retrieval/documents/:documentId/chunks", "review-read", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
@@ -313,7 +314,7 @@ export function costClassFor(request:Request):CostClass|null {
 }
 function costControlFor(cost: CostClass, env: Env): CostControl | null {
   if(cost==="free") return null;
-  const bindings={search:env.SEARCH_RATE_LIMIT,ingest:env.INGEST_RATE_LIMIT,llm:env.LLM_RATE_LIMIT,
+  const bindings={search:env.SEARCH_RATE_LIMIT,browse:env.SEARCH_RATE_LIMIT,ingest:env.INGEST_RATE_LIMIT,llm:env.LLM_RATE_LIMIT,
     "admin-write":env.ADMIN_WRITE_RATE_LIMIT,"review-read":env.REVIEW_READ_RATE_LIMIT,export:env.EXPORT_RATE_LIMIT};
   return {limiter:bindings[cost],bucket:cost,retryAfterSeconds:60};
 }
