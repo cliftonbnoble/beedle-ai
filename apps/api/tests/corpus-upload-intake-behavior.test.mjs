@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { strToU8, zipSync } from 'fflate';
 import { loadTs } from './helpers/load-ts.mjs';
 import { memoryD1 } from './helpers/d1-memory.mjs';
 import { buildCorpusUploadDeployment, inspectCorpusUploadClaims } from '../scripts/lib/corpus-upload-deployment.mjs';
@@ -32,7 +33,7 @@ function upload(key, options={}) {
     form.set('title',options.title??'Intake fixture');
     form.set('jurisdiction','Fixture');
     form.set('citation','INTAKE-1');
-    form.set('file',new File([options.bytes??body],'fixture.md',{type:'text/markdown'}));
+    form.set('file',new File([options.bytes??body],options.filename??'fixture.md',{type:'text/markdown'}));
     if(options.revisionOf)form.set('revisionOf',JSON.stringify(options.revisionOf));
     return new Request(origin+'/ingest/decision-upload',{method:'POST',headers:{'Idempotency-Key':key},body:form});
 }
@@ -112,7 +113,14 @@ test('routes new multipart uploads and resumes by either receipt key without ind
             assert.equal((await handleCorpusUploadIntake(upload(fixture.key,{title:'Different payload'}),env)).status,409);
             const file=await handleCorpusUploadIntake(new Request(origin+receipt.sourceLink),env);
             assert.equal(file.status,200);
+            assert.match(file.headers.get('content-disposition'), /filename="fixture\.md"/);
             assert.deepEqual(new Uint8Array(await file.arrayBuffer()),body);
+            const draft=await handleCorpusUploadIntake(new Request(origin+'/ingest/requests/'+fixture.requestId+'/draft'),env);
+            assert.equal(draft.status,200);
+            const comparison=await draft.json();
+            assert.equal(comparison.publication,'private_draft');
+            assert.equal(comparison.original.text,new TextDecoder().decode(body));
+            assert.ok(comparison.sections.some(section=>section.text.includes('tenant presented a written notice')));
         }
         assert.equal(count(zero.sqlite,'documents'),1);
         assert.equal(count(other.sqlite,'documents'),1);
@@ -124,6 +132,45 @@ test('routes new multipart uploads and resumes by either receipt key without ind
         assert.equal((await handleCorpusUploadIntake(upload(revision.key,
             {revisionOf:{documentId:revision.documentId,expectedRevision:1}}),env)).status,400);
     } finally {zero.sqlite.close();other.sqlite.close();published.sqlite.close();}
+});
+
+test('issues staging keys only for bound shards and compares a DOCX with its saved extraction',async()=>{
+    const target={shard:17,resource:id(417),...database(17,id(417))};
+    const sources=bucket();
+    const env=staged([target],sources);
+    try {
+        const allocation=await handleCorpusUploadIntake(new Request(origin+'/ingest/upload-key'),env);
+        assert.equal(allocation.status,200);
+        const {key,requestId}=await allocation.json();
+        assert.equal((await routeCorpusUpload(requestId)).partitionIndex,17);
+        assert.equal(await ingestionRequestId('decision_docx',key,'corpus-intake'),requestId);
+        assert.equal(count(target.sqlite,'ingestion_requests'),0);
+        const comparison=new Request(origin+'/ingest/requests/'+requestId+'/draft');
+        assert.equal((await handleCorpusUploadIntake(comparison,env)).status,404);
+        const bodyText='In this fictional review, the original paragraph is retained with its evidence and amended wording.';
+        const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+        const bytes=zipSync({
+            '[Content_Types].xml':strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+            '_rels/.rels':strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
+            'word/document.xml':strToU8(`<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t>Findings of Fact</w:t></w:r></w:p><w:p><w:r><w:t>${bodyText}</w:t></w:r></w:p></w:body></w:document>`),
+        });
+        const response=await handleCorpusUploadIntake(upload(key,{bytes,filename:'comparison.docx'}),env);
+        assert.equal(response.status,201);
+        const draft=await handleCorpusUploadIntake(comparison,env);
+        assert.equal(draft.status,200);
+        const output=await draft.json();
+        assert.equal(output.original.format,'docx');
+        assert.equal(output.original.text,'Findings of Fact\n\n'+bodyText);
+        assert.ok(output.sections.some(section=>section.text.includes(bodyText)));
+        const sourceKey=`ingestion/${requestId}/source`;
+        const original=sources.objects.get(sourceKey);
+        sources.objects.set(sourceKey,Uint8Array.from(original,byte=>byte^1));
+        assert.equal((await handleCorpusUploadIntake(comparison,env)).status,503);
+        sources.objects.set(sourceKey,original);
+        target.sqlite.prepare('UPDATE documents SET searchable_at=?').run(new Date().toISOString());
+        assert.equal((await handleCorpusUploadIntake(comparison,env)).status,503);
+        assert.equal(sources.writes,1);
+    } finally {target.sqlite.close();}
 });
 
 test('disallows a false claim, a live resource, missing configuration and a shard at the storage limit before writing',async()=>{

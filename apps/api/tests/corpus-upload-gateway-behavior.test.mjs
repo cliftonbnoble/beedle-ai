@@ -54,3 +54,21 @@ test('forwards only intake headers and the original body, and disables caching',
     assert.equal(result.headers.get('cache-control'),'private, no-store');
     assert.deepEqual(await result.json(),{draft:true});
 });
+
+test('serves owner-only upload and review pages without adding a publication endpoint', async () => {
+    for (const path of ['/ingest/upload', '/ingest/review/' + 'a'.repeat(64)]) {
+        const request = new Request(origin + path);
+        assert.equal((await gateway.fetch(request,env,{})).status,403);
+        const page = await gateway.fetch(request,env,access());
+        assert.equal(page.status,200);
+        assert.equal(page.headers.get('cache-control'),'private, no-store');
+        assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+        const html = await page.text();
+        assert.match(html, /Original text/);
+        assert.match(html, /Extracted draft/);
+        assert.doesNotThrow(() => new Function(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1]));
+    }
+    assert.equal((await gateway.fetch(new Request(origin+'/ingest/requests/'+'a'.repeat(64)+'/publish',{
+        method:'POST',headers:{'X-Beedle-Upload':'1'},
+    }),env,access())).status,404);
+});

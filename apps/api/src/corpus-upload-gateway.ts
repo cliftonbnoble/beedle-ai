@@ -1,7 +1,8 @@
 import { json } from './lib/http';
+import { corpusUploadPage } from './corpus-upload-page';
 
 interface UploadGatewayEnv {
-    CORPUS_UPLOAD_INTAKE: Fetcher;
+    CORPUS_UPLOAD_INTAKE: { fetch(request: Request): Promise<Response> };
     UPLOAD_ACCESS_AUD: string;
     UPLOAD_OPERATOR_EMAIL: string;
     UPLOAD_ORIGIN: string;
@@ -13,7 +14,8 @@ interface AccessContext extends ExecutionContext {
     readonly access?: { readonly aud: string; getIdentity(): Promise<unknown> };
 }
 
-const statusPath = /^\/ingest\/requests\/(?:[a-f0-9]{64}|[a-f0-9-]{36})(?:\/source)?$/i;
+const statusPath = /^\/ingest\/requests\/(?:[a-f0-9]{64}|[a-f0-9-]{36})(?:\/(?:source|draft))?$/i;
+const reviewPath = /^\/ingest\/review\/[a-f0-9]{64}$/;
 const privateHeaders = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
 
 export default {
@@ -21,8 +23,9 @@ export default {
         const url = new URL(request.url);
         const session = request.method === 'GET' && url.pathname === '/ingest/session';
         const upload = request.method === 'POST' && url.pathname === '/ingest/decision-upload';
-        const status = request.method === 'GET' && statusPath.test(url.pathname);
-        if (url.origin !== env.UPLOAD_ORIGIN || url.search || !(session || upload || status))
+        const status = request.method === 'GET' && (statusPath.test(url.pathname) || url.pathname === '/ingest/upload-key');
+        const page = request.method === 'GET' && (url.pathname === '/ingest/upload' || reviewPath.test(url.pathname));
+        if (url.origin !== env.UPLOAD_ORIGIN || url.search || !(session || upload || status || page))
             return json({ error: 'Not found' }, { status: 404, headers: privateHeaders });
 
         if (!env.UPLOAD_ACCESS_AUD || ctx.access?.aud !== env.UPLOAD_ACCESS_AUD || !env.UPLOAD_OPERATOR_EMAIL)
@@ -34,6 +37,7 @@ export default {
                 return json({ error: 'Operator access required' }, { status: 403, headers: privateHeaders });
 
             if (session) return new Response(null, { status: 204, headers: privateHeaders });
+            if (page) return corpusUploadPage(env.UPLOADS_ENABLED === 'true');
 
             if (env.UPLOADS_ENABLED !== 'true')
                 return json({ error: 'Upload intake is paused' }, { status: 503, headers: privateHeaders });

@@ -5,6 +5,7 @@ import type { Env } from './lib/types';
 import { handleMultipartUpload } from './routes/ingest';
 import { corpusPartitionIndex } from './services/corpus-partitions';
 import { corpusUploadBudget } from './services/corpus-upload-budget';
+import { corpusUploadOriginalFormat, readCorpusUploadDraft } from './services/corpus-upload-review';
 import { ingestDocumentBytes } from './services/ingest';
 import { ingestionRequestId, readIngestionStatus, type IntakeReservation } from './services/ingestion-requests';
 import { sourceDownloadHeaders } from './services/source-format';
@@ -27,15 +28,17 @@ function isDatabase(value: unknown): value is D1Database {
         typeof Reflect.get(value,'prepare') === 'function' && typeof Reflect.get(value,'batch') === 'function';
 }
 
-async function intakeEnvironment(env: Env, route: Route, storageGuard?: number): Promise<Env> {
-    let targets: ReturnType<typeof parseCorpusUploadTargets>;
+function intakeTargets(env: Env) {
     try {
         const published = parseCorpusPartitionManifest(env.CORPUS_PARTITIONS_JSON ?? '');
-        targets = parseCorpusUploadTargets(env.CORPUS_UPLOAD_TARGETS_JSON,published,env.APP_ENV);
+        return parseCorpusUploadTargets(env.CORPUS_UPLOAD_TARGETS_JSON,published,env.APP_ENV);
     } catch {
         throw new ServiceUnavailableError('Corpus intake storage is unavailable');
     }
-    const target = targets.get(route.partitionIndex);
+}
+
+async function intakeEnvironment(env: Env, route: Route, storageGuard?: number): Promise<Env> {
+    const target = intakeTargets(env).get(route.partitionIndex);
     const db:unknown = target && Reflect.get(env,target.binding);
     const bucket = env.CORPUS_UPLOAD_SOURCE_BUCKET;
     if (!target || !isDatabase(db) || !bucket || bucket === env.SOURCE_BUCKET ||
@@ -56,6 +59,20 @@ async function intakeEnvironment(env: Env, route: Route, storageGuard?: number):
 
 export async function handleCorpusUploadIntake(request: Request, env: Env, storageGuard = corpusUploadStorageGuardBytes): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (request.method === 'GET' && path === '/ingest/upload-key') {
+        try {
+            const targets = intakeTargets(env);
+            for (let attempt = 0; targets.size && attempt < 1024; attempt++) {
+                const key = crypto.randomUUID();
+                const route = await routeCorpusUpload(await ingestionRequestId(decisionType,key,'corpus-intake'));
+                if (targets.has(route.partitionIndex))
+                    return json({ key, requestId: route.requestId }, { headers: { 'cache-control': 'private, no-store' } });
+            }
+            throw new ServiceUnavailableError('An upload slot is unavailable');
+        } catch (error) {
+            return toErrorResponse(error);
+        }
+    }
     if (request.method === 'POST' && path === '/ingest/decision-upload') {
         return handleMultipartUpload(request,async (payload,bytes)=>{
             if (!payload.idempotencyKey || payload.revisionOf)
@@ -67,7 +84,7 @@ export async function handleCorpusUploadIntake(request: Request, env: Env, stora
             return ingestDocumentBytes(target,{...payload,performVectorUpsert:false},bytes,reservation);
         },decisionType,corpusUploadBudget.sourceBytes);
     }
-    const status = /^\/ingest\/requests\/([^/]+)(\/source)?$/.exec(path);
+    const status = /^\/ingest\/requests\/([^/]+)(?:\/(source|draft))?$/.exec(path);
     if (request.method === 'GET' && status?.[1]) {
         try {
             const supplied = status[1];
@@ -77,13 +94,23 @@ export async function handleCorpusUploadIntake(request: Request, env: Env, stora
             const receipt = await readIngestionStatus(target,id);
             if (receipt && receipt.documentId !== route.documentId)
                 throw new ServiceUnavailableError('The stored intake identity does not match the upload');
-            if (status[2]) {
+            if (status[2] === 'draft') {
+                if (!receipt) return json({ error: 'Ingestion request not found' }, { status: 404 });
+                return await readCorpusUploadDraft(target,receipt);
+            }
+            if (status[2] === 'source') {
                 if (receipt?.state !== 'complete')
                     return json({error:'Intake source not found'},{status:404});
-                const object = await target.SOURCE_BUCKET.get(`ingestion/${id}/source`);
+                const originalKey = `ingestion/${id}/source`;
+                const [object, document] = await Promise.all([
+                    target.SOURCE_BUCKET.get(originalKey),
+                    target.DB.prepare('SELECT metadata_json AS metadata FROM documents WHERE id = ? AND source_r2_key = ?')
+                        .bind(receipt.documentId, originalKey).first<{ metadata: string }>()
+                ]);
                 if (!object)
                     return json({error:'Intake source temporarily unavailable'},{status:503});
-                return new Response(object.body,{headers:sourceDownloadHeaders('intake-source','application/octet-stream')});
+                const filename = document ? corpusUploadOriginalFormat(document.metadata).filename : 'intake-source';
+                return new Response(object.body,{headers:sourceDownloadHeaders(filename,'application/octet-stream')});
             }
             return receipt ? json(receipt,{headers:{'cache-control':'private, no-store'}}) :
                 json({error:'Ingestion request not found'},{status:404});
