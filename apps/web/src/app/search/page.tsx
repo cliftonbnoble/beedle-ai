@@ -9,6 +9,7 @@ import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
 import { ApiError, runSearch } from "@/lib/api";
 import { DecisionSearchLoader } from "@/components/decision-search-loader";
 import { StatusPill } from "@/components/status-pill";
+import { BrowseMatches } from "./browse-matches";
 import { friendlySectionLabel } from "./ui-helpers";
 import { repairDisplayText } from "./text-cleanup";
 import { renderHighlightedSearchText } from "./highlighting";
@@ -1100,6 +1101,14 @@ function SearchPageInner() {
           <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.9rem" }}>
             Showing <strong>{groupedByDecision.length}</strong> of {response.total} ranked candidates in this search snapshot. Candidate counts are bounded, not an exhaustive corpus total.
           </p>
+
+          {appliedRequest ? (
+            <BrowseMatches
+              key={JSON.stringify([response.corpusRevision, appliedRequest])}
+              input={appliedRequest}
+              decisionHref={id => buildDecisionHref(id, appliedRequest.query, appliedRequest.corpusMode, appliedRequest.limit, resultFilterState)}
+            />
+          ) : null}
 
           {response.total === 0 ? (
             <section className="card" style={{ padding: "1rem" }}>

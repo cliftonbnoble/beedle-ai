@@ -135,6 +135,22 @@ export const searchRequestSchema = z.object({
   filters: searchFiltersSchema.default({ approvedOnly: true })
 }).refine(value=>!value.filters.fromDate||!value.filters.toDate||value.filters.fromDate<=value.filters.toDate,{message:"fromDate must not follow toDate",path:["filters","toDate"]});
 
+export const browseSearchResponseSchema = z.object({
+  query: z.string(),
+  offset: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  corpusRevision: z.string(),
+  nextCursor: z.string().nullable(),
+  results: z.array(z.object({
+    documentId: z.string(),
+    title: z.string(),
+    citation: z.string(),
+    decisionDate: readableDateSchema,
+    corpusTier: z.enum(["trusted", "provisional"])
+  }))
+});
+export type BrowseSearchResponse = z.infer<typeof browseSearchResponseSchema>;
+
 export const searchResultPassageSchema = z.object({
   chunkId: z.string(),
   snippet: z.string(),

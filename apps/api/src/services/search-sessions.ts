@@ -9,6 +9,10 @@ export const rankingVersionFor=(env:Env)=>env.CORPUS_PARTITIONS_JSON?corpusParti
 export const searchSessionPolicy={scope:'public-published-corpus-v1',ttlMs:600_000,maxBytes:524_288,maxExpandedBytes:8*1024*1024,totalBytes:16*1024*1024,totalSessions:256,maxResults:200,cleanupBatch:32,candidatePageSize:20} as const;
 // Older Workers reject this scope as expired if the deployment is rolled back.
 const compressedScope = 'public-published-corpus-gzip-v1';
+const browseScope = 'public-browse-corpus-v1';
+const compressedBrowseScope = 'public-browse-corpus-gzip-v1';
+const browseCapacity = { sessions: 16, bytes: 2 * 1024 * 1024 };
+type SessionKind = 'search' | 'debug' | 'browse';
 type Row={id:string;secret:string;request_hash:string;scope:string;ranking_version:string;corpus_revision:number;payload_json:string;expires_at:number};
 type Snapshot={results:Array<{documentId:string;corpusTier:string;[key:string]:unknown}>;[key:string]:unknown};
 type Input=SearchRequest&{queryType?:string};
@@ -43,11 +47,11 @@ async function boundedStreamBytes(stream: ReadableStream<Uint8Array>, limit: num
   return output;
 }
 
-async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>) {
+async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>, kind: SessionKind) {
   const json = JSON.stringify(payload);
   const raw = encode.encode(json);
   if (raw.byteLength <= searchSessionPolicy.maxBytes) {
-    return { json, bytes: raw.byteLength, scope: searchSessionPolicy.scope };
+    return { json, bytes: raw.byteLength, scope: kind === 'browse' ? browseScope : searchSessionPolicy.scope };
   }
   if (raw.byteLength > searchSessionPolicy.maxExpandedBytes) throw snapshotTooLarge();
 
@@ -62,11 +66,11 @@ async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>) {
     binary.push(String.fromCharCode(...compressed.subarray(offset, offset + 8192)));
   }
   const stored = JSON.stringify(btoa(binary.join('')));
-  return { json: stored, bytes: stored.length, scope: compressedScope };
+  return { json: stored, bytes: stored.length, scope: kind === 'browse' ? compressedBrowseScope : compressedScope };
 }
 
 async function parseSnapshot(row: Row): Promise<Snapshot> {
-  if (row.scope === searchSessionPolicy.scope) return JSON.parse(row.payload_json) as Snapshot;
+  if (row.scope === searchSessionPolicy.scope || row.scope === browseScope) return JSON.parse(row.payload_json) as Snapshot;
   try {
     const encoded: unknown = JSON.parse(row.payload_json);
     if (typeof encoded !== 'string') throw new Error('Invalid compressed snapshot');
@@ -88,7 +92,7 @@ function canonical(value:unknown):string {
   if(value&&typeof value==='object')return '{'+Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
   return JSON.stringify(value);
 }
-function requestIdentity(input:Input,kind:'search'|'debug',env:Env) {
+function requestIdentity(input:Input,kind:SessionKind,env:Env) {
   return canonical({kind,query:input.query,filters:input.filters,corpusMode:input.corpusMode,snippetMaxLength:input.snippetMaxLength,queryType:input.queryType||'keyword',scope:searchSessionPolicy.scope,rankingVersion:rankingVersionFor(env),partitionManifest:env.CORPUS_PARTITIONS_JSON,retrievalProfile:{model:env.AI_EMBEDDING_MODEL,dimensions:env.AI_EMBEDDING_DIMENSIONS,namespace:env.VECTOR_NAMESPACE,semanticAvailable:Boolean(env.AI&&env.VECTOR_INDEX),lifecycleReady:env.VECTOR_LIFECYCLE_READY,filtersReady:env.VECTOR_FILTERS_READY,pipeline:VECTOR_PIPELINE_VERSION,chunker:CHUNKER_VERSION,retrievalChunker:RETRIEVAL_CHUNKER_VERSION},sourceProxy:env.SOURCE_PROXY_BASE_URL,environment:env.APP_ENV});
 }
 export async function searchCorpusRevision(env:DatabaseEnv & Pick<Env,'CORPUS_PARTITIONS_JSON'|'CORPUS_COORDINATOR_DB'>) {
@@ -104,25 +108,34 @@ async function cursor(row:Row,position:number) {
   return `s1.${row.id}.${position}.${signature}`;
 }
 function expired():never{throw new RequestConflictError('This search has expired or the corpus changed. Run the search again.');}
-export async function createSearchSession(env:Env,input:Input,kind:'search'|'debug',snapshot:Snapshot,revision:number) {
+export async function createSearchSession(env:Env,input:Input,kind:SessionKind,snapshot:Snapshot,revision:number) {
   await expireSearchSessions(env);
   // Store public evidence and numeric diagnostics, without the raw query or filters.
   const {query:_query,filters:_filters,...payload}=snapshot;
-  const { json, bytes, scope } = await serializeSnapshot(payload);
+  const { json, bytes, scope } = await serializeSnapshot(payload, kind);
   env.SEARCH_WORK_BUDGET?.assertAvailable();
   const now=Date.now();const secret=randomKey();const id=crypto.randomUUID();
   const row:Row={id,secret,request_hash:await hmac(secret,requestIdentity(input,kind,env)),scope,ranking_version:rankingVersionFor(env),corpus_revision:revision,payload_json:json,expires_at:now+searchSessionPolicy.ttlMs};
+  // Browse snapshots share the existing housekeeping but can reserve only a small
+  // fraction of the coordinator's storage and session capacity.
+  const browseLimit=kind==='browse'?` AND EXISTS(SELECT 1 FROM (
+    SELECT COUNT(*) AS sessions, COALESCE(SUM(payload_bytes),0) AS bytes
+    FROM search_sessions WHERE scope IN (?,?)
+  ) WHERE sessions < ? AND bytes+? <= ?)`:'';
+  const capacityBindings=kind==='browse'?[browseScope,compressedBrowseScope,browseCapacity.sessions,bytes,browseCapacity.bytes]:[];
   const inserted=await env.DB.prepare(`INSERT INTO search_sessions(id,secret,request_hash,scope,ranking_version,corpus_revision,payload_json,payload_bytes,created_at,expires_at)
-   SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)=? AND EXISTS(SELECT 1 FROM search_session_capacity WHERE singleton=1 AND reserved_count<? AND reserved_bytes+?<=?) RETURNING id`).bind(id,secret,row.request_hash,row.scope,row.ranking_version,revision,json,bytes,now,row.expires_at,revision,searchSessionPolicy.totalSessions,bytes,searchSessionPolicy.totalBytes).first();
+   SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)=? AND EXISTS(SELECT 1 FROM search_session_capacity WHERE singleton=1 AND reserved_count<? AND reserved_bytes+?<=?)${browseLimit} RETURNING id`).bind(id,secret,row.request_hash,row.scope,row.ranking_version,revision,json,bytes,now,row.expires_at,revision,searchSessionPolicy.totalSessions,bytes,searchSessionPolicy.totalBytes,...capacityBindings).first();
   if(!inserted){if(await searchCorpusRevision(env)!==revision)expired();throw new SearchIndexUnavailableError('Search pagination is temporarily at capacity. Please retry shortly.');}
   return row;
 }
-export async function readSearchSession(env:Env,input:Input,kind:'search'|'debug') {
-  const parts=/^s1\.([a-f0-9-]{36})\.(\d{1,4})\.([a-f0-9]{64})$/.exec(input.cursor||'');
+export async function readSearchSession(env:Env,input:Input,kind:SessionKind) {
+  const parts=/^s1\.([a-f0-9-]{36})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(input.cursor||'');
   if(!parts)throw new RequestValidationError('Invalid search cursor');
   const row=await env.DB.prepare('SELECT * FROM search_sessions WHERE id=? AND expires_at>?').bind(parts[1],Date.now()).first<Row>();
-  if(!row||(row.scope!==searchSessionPolicy.scope&&row.scope!==compressedScope)||row.ranking_version!==rankingVersionFor(env))expired();
+  if(!row||row.ranking_version!==rankingVersionFor(env))expired();
   if(row.request_hash!==await hmac(row.secret,requestIdentity(input,kind,env)))throw new RequestConflictError('Search cursor does not match this query, filters, or result format. Run the search again.');
+  const scopes=kind==='browse'?[browseScope,compressedBrowseScope]:[searchSessionPolicy.scope,compressedScope];
+  if(!scopes.includes(row.scope))expired();
   if(await cursor(row,Number(parts[2]))!==input.cursor)throw new RequestValidationError('Invalid search cursor');
   if(await searchCorpusRevision(env)!==row.corpus_revision)expired();
   const snapshot=await parseSnapshot(row);
