@@ -43,6 +43,14 @@ export async function handleIngestMultipart(
   env: Env,
   forcedType?: "decision_docx" | "law_pdf"
 ): Promise<Response> {
+  return handleMultipartUpload(request,(payload,bytes)=>ingestDocumentBytes(env,payload,bytes),forcedType);
+}
+
+export async function handleMultipartUpload(
+  request: Request,
+  upload: (payload: z.output<typeof ingestDocumentMetadataSchema>, bytes: Uint8Array)=>ReturnType<typeof ingestDocumentBytes>,
+  forcedType?: "decision_docx" | "law_pdf"
+): Promise<Response> {
   try {
     const contentLength = Number(request.headers.get("content-length") || "0");
     if (Number.isFinite(contentLength) && contentLength > maxMultipartEnvelopeBytes) {
@@ -85,7 +93,7 @@ export async function handleIngestMultipart(
       return json({ error: `Upload is too large. Maximum file size is ${maxIngestUploadBytes} bytes.` }, { status: 413 });
     }
 
-    const result = await ingestDocumentBytes(env, payload, new Uint8Array(fileBuffer));
+    const result = await upload(payload, new Uint8Array(fileBuffer));
     return json(result, { status: 201 });
   } catch (error) {
     if(error instanceof IngestionInProgress)return json(ingestionStatus(error.receipt),{status:202,headers:{"retry-after":"3","location":`/ingest/requests/${error.receipt.request_id}`}});

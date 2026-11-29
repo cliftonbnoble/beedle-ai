@@ -1,0 +1,92 @@
+import { parseCorpusPartitionManifest } from '../scripts/lib/corpus-partition-contract.mjs';
+import { corpusUploadClaimQuery, corpusUploadStorageGuardBytes, parseCorpusUploadTargets } from '../scripts/lib/corpus-upload-targets.mjs';
+import { json, RequestValidationError, ServiceUnavailableError, toErrorResponse } from './lib/http';
+import type { Env } from './lib/types';
+import { handleMultipartUpload } from './routes/ingest';
+import { corpusPartitionIndex } from './services/corpus-partitions';
+import { ingestDocumentBytes } from './services/ingest';
+import { ingestionRequestId, readIngestionStatus, type IntakeReservation } from './services/ingestion-requests';
+import { sourceDownloadHeaders } from './services/source-format';
+
+const decisionType = 'decision_docx';
+const requestHash = /^[a-f0-9]{64}$/;
+const keyShape = /^[a-f0-9-]{36}$/i;
+
+export async function routeCorpusUpload(requestId: string) {
+    if (!requestHash.test(requestId))
+        throw new RequestValidationError('Invalid intake request ID');
+    const id = requestId.slice(0,32);
+    const documentId = 'doc_' + [id.slice(0,8),id.slice(8,12),id.slice(12,16),id.slice(16,20),id.slice(20)].join('-');
+    return { requestId, documentId, partitionIndex: await corpusPartitionIndex(documentId) };
+}
+
+type Route = Awaited<ReturnType<typeof routeCorpusUpload>>;
+function isDatabase(value: unknown): value is D1Database {
+    return typeof value === 'object' && value !== null &&
+        typeof Reflect.get(value,'prepare') === 'function' && typeof Reflect.get(value,'batch') === 'function';
+}
+
+async function intakeEnvironment(env: Env, route: Route, forWrite: boolean): Promise<Env> {
+    let targets: ReturnType<typeof parseCorpusUploadTargets>;
+    try {
+        const published = parseCorpusPartitionManifest(env.CORPUS_PARTITIONS_JSON ?? '');
+        targets = parseCorpusUploadTargets(env.CORPUS_UPLOAD_TARGETS_JSON,published,env.APP_ENV);
+    } catch {
+        throw new ServiceUnavailableError('Corpus intake storage is unavailable');
+    }
+    const target = targets.get(route.partitionIndex);
+    const db:unknown = target && Reflect.get(env,target.binding);
+    const bucket = env.CORPUS_UPLOAD_SOURCE_BUCKET;
+    if (!target || !isDatabase(db) || !bucket || bucket === env.SOURCE_BUCKET ||
+        db === env.DB || db === env.CORPUS_COORDINATOR_DB)
+        throw new ServiceUnavailableError('The intake partition is unavailable');
+    const result = await db.prepare(corpusUploadClaimQuery).all<{partitionIndex:number;resourceId:string}>()
+        .catch(()=>{throw new ServiceUnavailableError('The intake partition is not verified');});
+    if (!result.success || result.results.length !== 1 || result.results[0]?.partitionIndex !== route.partitionIndex ||
+        result.results[0]?.resourceId !== target.resourceId)
+        throw new ServiceUnavailableError('The intake partition is not verified');
+    const allocated = result.meta.size_after;
+    if (forWrite && (!Number.isSafeInteger(allocated) || allocated < 1 || allocated >= corpusUploadStorageGuardBytes))
+        throw new ServiceUnavailableError('The intake partition is held for a capacity check');
+    return {...env,DB:db,SOURCE_BUCKET:bucket,R2_PUBLIC_BASE_URL:new URL(env.SOURCE_PROXY_BASE_URL).origin,
+        AI:undefined,VECTOR_INDEX:undefined,VECTOR_JOBS_QUEUE:undefined};
+}
+
+export async function handleCorpusUploadIntake(request: Request, env: Env): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (request.method === 'POST' && path === '/ingest/decision-upload') {
+        return handleMultipartUpload(request,async (payload,bytes)=>{
+            if (!payload.idempotencyKey || payload.revisionOf)
+                throw new RequestValidationError('Corpus intake accepts new documents with an idempotency key');
+            const route = await routeCorpusUpload(await ingestionRequestId(decisionType,payload.idempotencyKey,'corpus-intake'));
+            const target = await intakeEnvironment(env,route,true);
+            const reservation:IntakeReservation = {requestId:route.requestId,documentId:route.documentId};
+            return ingestDocumentBytes(target,{...payload,performVectorUpsert:false},bytes,reservation);
+        },decisionType);
+    }
+    const status = /^\/ingest\/requests\/([^/]+)(\/source)?$/.exec(path);
+    if (request.method === 'GET' && status?.[1]) {
+        try {
+            const supplied = status[1];
+            const id = keyShape.test(supplied) ? await ingestionRequestId(decisionType,supplied,'corpus-intake') : supplied;
+            const route = await routeCorpusUpload(id);
+            const target = await intakeEnvironment(env,route,false);
+            const receipt = await readIngestionStatus(target,id);
+            if (receipt && receipt.documentId !== route.documentId)
+                throw new ServiceUnavailableError('The stored intake identity does not match the upload');
+            if (status[2]) {
+                if (receipt?.state !== 'complete')
+                    return json({error:'Intake source not found'},{status:404});
+                const object = await target.SOURCE_BUCKET.get(`ingestion/${id}/source`);
+                if (!object)
+                    return json({error:'Intake source temporarily unavailable'},{status:503});
+                return new Response(object.body,{headers:sourceDownloadHeaders('intake-source','application/octet-stream')});
+            }
+            return receipt ? json(receipt,{headers:{'cache-control':'private, no-store'}}) :
+                json({error:'Ingestion request not found'},{status:404});
+        } catch(error) {
+            return toErrorResponse(error);
+        }
+    }
+    return json({error:'Not found'},{status:404});
+}

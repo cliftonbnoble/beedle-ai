@@ -29,7 +29,13 @@ export class IngestionInProgress extends Error {
     constructor(readonly receipt: IngestionReceipt) { super('Ingestion is in progress'); }
 }
 const digest = (value: unknown) => sha256Bytes(new TextEncoder().encode(JSON.stringify(value)));
-export async function ingestionRequestId(operation: string, key: string) { return digest(['ingestion/deployment/1', operation, ingestionKeySchema.parse(key)]); }
+export async function ingestionRequestId(operation: string, key: string, scope: 'deployment' | 'corpus-intake' = 'deployment') {
+    return digest([`ingestion/${scope}/1`, operation, ingestionKeySchema.parse(key)]);
+}
+export interface IntakeReservation {
+    requestId: string;
+    documentId: string;
+}
 export function parseIngestionReceiptResult(raw:string,receipt:Pick<IngestionReceipt,'document_id'|'request_id'|'record_id'|'source_revision'|'source_sha256'|'predecessor_document_id'>):IngestionReceiptResultV1 {
     const value=validatedStoredJson(ingestionReceiptResultSchemaV1,raw);
     const identity=value.sourceIdentity;
@@ -60,13 +66,16 @@ export async function readIngestionStatus(env: Env, requestId: string) {
 export interface IngestionAttempt {
     receipt: IngestionReceipt;
     env: Env;
+    intake?: IntakeReservation;
     completion(result: {
         chunkCount: number;
         extractionStatus: string;
     }): D1PreparedStatement[];
 }
-export async function beginIngestion(env: Env, input: Input, sourceSha256: string): Promise<IngestionAttempt> {
-    const requestId = await ingestionRequestId(input.fileType, input.idempotencyKey!);
+export async function beginIngestion(env: Env, input: Input, sourceSha256: string, intake?: IntakeReservation): Promise<IngestionAttempt> {
+    const requestId = await ingestionRequestId(input.fileType, input.idempotencyKey!, intake ? 'corpus-intake' : 'deployment');
+    if (intake && (intake.requestId !== requestId || input.revisionOf))
+        throw new RequestValidationError('Invalid corpus intake reservation');
     const fingerprint = await digest([1, input.fileType, input.jurisdiction, input.title, input.citation, input.decisionDate ?? null,
         input.sourceFile.filename, input.sourceFile.mimeType, input.performVectorUpsert, sourceSha256, input.revisionOf ?? null]);
     let receipt = await env.DB.prepare('SELECT * FROM ingestion_requests WHERE request_id=?').bind(requestId).first<IngestionReceipt>();
@@ -91,7 +100,7 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
             recordId = parent.record_id;
             revision = parent.source_revision + 1;
         }
-        const documentId = `doc_${crypto.randomUUID()}`, now = new Date().toISOString();
+        const documentId = intake?.documentId ?? `doc_${crypto.randomUUID()}`, now = new Date().toISOString();
         await env.DB.prepare(`INSERT INTO ingestion_requests(request_id,operation,fingerprint,source_sha256,document_id,source_key,record_id,source_revision,
    predecessor_document_id,predecessor_revision,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'retryable',?,?) ON CONFLICT(request_id) DO NOTHING`)
             .bind(requestId, input.fileType, fingerprint, sourceSha256, documentId, `ingestion/${requestId}/source`, recordId ?? documentId, revision, input.revisionOf?.documentId ?? null, input.revisionOf?.expectedRevision ?? null, now, now).run();
@@ -99,10 +108,12 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
     }
     if (!receipt)
         throw new Error('Ingestion reservation unavailable');
+    if (intake && receipt.document_id !== intake.documentId)
+        throw new RequestConflictError('Stored ingestion receipt differs from the routed document');
     if (receipt.fingerprint !== fingerprint)
         throw new RequestConflictError('Idempotency key was already used for different source bytes or metadata');
     if (receipt.state === 'complete')
-        return { receipt, env, completion: () => [] };
+        return { receipt, env, intake, completion: () => [] };
     if (receipt.state === 'conflict')
         throw new RequestConflictError('Ingestion predecessor changed; use a new key after reviewing the current source revision');
     const token = crypto.randomUUID(), now = new Date().toISOString(), expires = new Date(Date.now() + 180000).toISOString();
@@ -183,7 +194,7 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
         }
     }
     const current = receipt;
-    return { receipt, env: attempt, completion(result: {
+    return { receipt, env: attempt, intake, completion(result: {
             chunkCount: number;
             extractionStatus: string;
         }) {

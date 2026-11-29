@@ -14,6 +14,8 @@ export interface Env extends Omit<WorkerBindings, "APP_ENV" | "AI" | "VECTOR_IND
   CORPUS_PARTITIONS_JSON?: string;
   CORPUS_COLLECTION_INVENTORY?: string;
   CORPUS_COORDINATOR_DB?: D1Database;
+  CORPUS_UPLOAD_TARGETS_JSON?: string;
+  CORPUS_UPLOAD_SOURCE_BUCKET?: R2Bucket;
   CORPUS_LOCAL_PARTITION?: number;
   CORPUS_EXACT_INDEX_COVERAGE?: boolean;
   LLM_API_KEY?: string;

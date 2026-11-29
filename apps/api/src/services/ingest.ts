@@ -1,4 +1,4 @@
-import { beginIngestion, releaseIngestion, parseIngestionReceiptResult, type IngestionAttempt } from "./ingestion-requests";
+import { beginIngestion, releaseIngestion, parseIngestionReceiptResult, type IngestionAttempt, type IntakeReservation } from "./ingestion-requests";
 import { readVectorManifest, verifyVectorSource, vectorOutboxStatement } from "./vector-job-manifest";
 import { sha256Bytes } from "../lib/digests";
 import { approveDocumentRevision } from "./approval";
@@ -291,14 +291,15 @@ export async function ingestDocument(env: Env, input: unknown): Promise<PersistR
   return ingestDocumentBytes(env, {...parsedInput,sourceFile:{filename:parsedInput.sourceFile.filename,mimeType:parsedInput.sourceFile.mimeType}}, bytes);
 }
 
-export async function ingestDocumentBytes(env: Env, input: unknown, bytes: Uint8Array): Promise<PersistResult> {
+export async function ingestDocumentBytes(env: Env, input: unknown, bytes: Uint8Array, intake?: IntakeReservation): Promise<PersistResult> {
   const parsedInput = ingestDocumentMetadataSchema.parse(input);
   if(parsedInput.revisionOf&&!parsedInput.idempotencyKey)throw new RequestValidationError("Source revisions require an idempotency key");
   if (bytes.byteLength > maxIngestSourceBytes) throw new RequestBodyTooLargeError(maxIngestSourceBytes);
   const sourceFormat = detectSourceFormat(bytes, parsedInput.sourceFile.filename, parsedInput.fileType);
   const sourceSha256 = await sha256Bytes(bytes);
+  if(intake&&!parsedInput.idempotencyKey)throw new RequestValidationError("Corpus intake requires an idempotency key");
   if(!parsedInput.idempotencyKey)return persistIngestion(env,parsedInput,bytes,sourceFormat,sourceSha256);
-  const attempt=await beginIngestion(env,parsedInput,sourceSha256);
+  const attempt=await beginIngestion(env,parsedInput,sourceSha256,intake);
   if(attempt.receipt.result_json)return parseIngestionReceiptResult(attempt.receipt.result_json,attempt.receipt);
   try {
     await persistIngestion(attempt.env,parsedInput,bytes,sourceFormat,sourceSha256,attempt,env);
@@ -317,6 +318,7 @@ export async function ingestDocumentBytes(env: Env, input: unknown, bytes: Uint8
 async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocumentMetadataSchema.parse>,bytes:Uint8Array,
  sourceFormat:ReturnType<typeof detectSourceFormat>,sourceSha256:string,attempt?:IngestionAttempt,dispatchEnv:Env=env):Promise<PersistResult> {
   const documentId = attempt?.receipt.document_id ?? id("doc");
+  const intakeSource = attempt?.intake ? `/ingest/requests/${attempt.receipt.request_id}/source` : undefined;
   const sourceKey = attempt?.receipt.source_key ?? `${parsedInput.fileType}/${new Date().toISOString().slice(0,10)}/${crypto.randomUUID()}-${sanitizeSourceFilenameSegment(parsedInput.sourceFile.filename)}`;
   const identical=attempt?await env.DB.prepare(`SELECT COUNT(*) OVER() AS total,document_id FROM document_source_revisions WHERE source_sha256=? AND identity_origin='verified_upload' ORDER BY document_id LIMIT 10`).bind(sourceSha256).all<{total:number;document_id:string}>():null;
   const sourceIdentity=attempt?{sha256:sourceSha256,recordId:attempt.receipt.record_id,sourceRevision:attempt.receipt.source_revision,
@@ -331,7 +333,7 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
     // Retain the original for manual/OCR review, with no searchable artifacts or
     // vector job. Extraction failure must never turn binary syntax into authority.
     const now = new Date().toISOString();
-    await storeSourceFile(env, sourceKey, bytes, sourceFormat);
+    await storeSourceFile(env, sourceKey, bytes, sourceFormat, attempt?.intake ? sourceSha256 : undefined);
     try {
       const insert=env.DB.prepare(`INSERT INTO documents (
         id, file_type, jurisdiction, title, citation, decision_date, source_r2_key, source_link,
@@ -344,7 +346,7 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
           JSON.stringify({ sourceSha256, originalFilename: parsedInput.sourceFile.filename, extraction: {
             status: "needs_review", format: sourceFormat, reason: error.reason, pipeline: "extraction/2"
           } }), JSON.stringify([error.message]), now, now);
-      const result:PersistResult={documentId,qc:{hasIndexCodes:false,hasRulesSection:false,hasOrdinanceSection:false},sourceLink:reviewSourceLink(env,documentId),chunkCount:0,searchable:false,warnings:[error.message],extractionConfidence:0,extractionStatus:"needs_review",vectorJobStatus:"not_requested",...(sourceIdentity?{sourceIdentity,ingestionRequestId:attempt!.receipt.request_id}:{})};
+      const result:PersistResult={documentId,qc:{hasIndexCodes:false,hasRulesSection:false,hasOrdinanceSection:false},sourceLink:intakeSource??reviewSourceLink(env,documentId),chunkCount:0,searchable:false,warnings:[error.message],extractionConfidence:0,extractionStatus:"needs_review",vectorJobStatus:"not_requested",...(sourceIdentity?{sourceIdentity,ingestionRequestId:attempt!.receipt.request_id}:{})};
       if(attempt)await env.DB.batch([insert,...attempt.completion(result)]);else await insert.run();
       return result;
     } catch (writeError) {
@@ -356,7 +358,7 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
   env.TELEMETRY?.count('ingest_warnings',extracted.warnings.length);
 
   const now = new Date().toISOString();
-  const searchable = shouldBeSearchable(parsedInput.fileType);
+  const searchable = !attempt?.intake && shouldBeSearchable(parsedInput.fileType);
   const qcConfirmed = 0; // Extraction is not human metadata confirmation.
   const extractedMetadata: ParsedDocument["extractedMetadata"] = {
     ...extracted.extractedMetadata,
@@ -497,7 +499,7 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
     citation: parsedInput.citation,
     sections: extracted.sections
   });
-  const durableResult:PersistResult={documentId,qc:qcFlags,sourceLink:reviewSourceLink(env,documentId),chunkCount:artifacts.chunkCount,searchable,
+  const durableResult:PersistResult={documentId,qc:qcFlags,sourceLink:intakeSource??reviewSourceLink(env,documentId),chunkCount:artifacts.chunkCount,searchable,
    warnings:Array.from(new Set(warnings)),extractionConfidence:extractedMetadata.extractionConfidence,extractionStatus:"extracted",
    vectorJobStatus:parsedInput.performVectorUpsert?"queued":"not_requested",...(sourceIdentity?{sourceIdentity,ingestionRequestId:attempt!.receipt.request_id}:{})};
   let sourceStored = false;
@@ -508,7 +510,7 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
       ...referenceValidationStatements,
       ...artifacts.statements
     ]);
-    await storeSourceFile(env, sourceKey, bytes, sourceFormat);
+    await storeSourceFile(env, sourceKey, bytes, sourceFormat, attempt?.intake ? sourceSha256 : undefined);
     sourceStored = true;
 
     const vectorManifest = parsedInput.performVectorUpsert ? await readVectorManifest(env, documentId) : null;

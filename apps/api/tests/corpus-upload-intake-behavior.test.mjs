@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { loadTs } from './helpers/load-ts.mjs';
+import { memoryD1 } from './helpers/d1-memory.mjs';
+import { buildCorpusUploadDeployment, inspectCorpusUploadClaims } from '../scripts/lib/corpus-upload-deployment.mjs';
+import { corpusUploadBinding } from '../scripts/lib/corpus-upload-targets.mjs';
+
+const { handleCorpusUploadIntake, routeCorpusUpload } = loadTs('src/corpus-upload-intake.ts');
+const { ingestionRequestId } = loadTs('src/services/ingestion-requests.ts');
+const id = n => `10000000-0000-4000-8000-${n.toString(16).padStart(12,'0')}`;
+const manifest = (offset=0) => JSON.stringify({version:2, partitionCount:32, readOnly:true,
+    sourceManifestSha256:'a'.repeat(64),catalogVersion:'testing',catalogSha256:'b'.repeat(64),restoreOwnerId:id(900),
+    restorePlanSha256:'c'.repeat(64),documents:32,publishedDocuments:32,inheritedSeals:[],
+    partitions:Array.from({length:32},(_,i)=>[1,1,1,id(i+offset),null])});
+const sql = readFileSync(new URL('../release/corpus-upload-target.sql',import.meta.url),'utf8');
+const origin='https://intake.example.test';
+const body=new TextEncoder().encode('# Findings of Fact\n\nThe tenant presented a written notice about necessary repairs. The record describes the facts and explains the court’s reasoning on the requested relief.\n\n# Conclusions of Law\n\nThe issue is resolved on the written record.');
+
+async function keyFor(shard) {
+    for (let i=1;i<=1024;i++) {
+        const key=id(i);
+        const route=await routeCorpusUpload(await ingestionRequestId('decision_docx',key,'corpus-intake'));
+        if (route.partitionIndex===shard) return {key,...route};
+    }
+    throw new Error('Fixture key unavailable');
+}
+function upload(key, options={}) {
+    const form=new FormData();
+    form.set('title',options.title??'Intake fixture');
+    form.set('jurisdiction','Fixture');
+    form.set('citation','INTAKE-1');
+    form.set('file',new File([body],'fixture.md',{type:'text/markdown'}));
+    if(options.revisionOf)form.set('revisionOf',JSON.stringify(options.revisionOf));
+    return new Request(origin+'/ingest/decision-upload',{method:'POST',headers:{'Idempotency-Key':key},body:form});
+}
+function database(shard, resourceId, capacity=1_000_000) {
+    const {sqlite,DB} = memoryD1();
+    sqlite.exec(sql);
+    sqlite.prepare('INSERT INTO corpus_upload_target VALUES(1,?,?)').run(shard,resourceId);
+    const prepare=DB.prepare.bind(DB);
+    DB.prepare=(query)=>{
+        const stmt=prepare(query);
+        if(!query.includes('FROM corpus_upload_target'))return stmt;
+        const all=stmt.all.bind(stmt);
+        stmt.all=async()=>{const result=await all();return {...result,meta:{...result.meta,size_after:capacity}};};
+        return stmt;
+    };
+    return {sqlite,DB};
+}
+function bucket() {
+    const objects=new Map();
+    let stored=0;
+    return {objects,get writes(){return stored;},binding:{
+        async put(key,bytes,options) {
+            assert.deepEqual(options.onlyIf,{etagDoesNotMatch:'*'});
+            if(objects.has(key)) return null;
+            objects.set(key,new Uint8Array(bytes));
+            stored++;
+            return {size:bytes.byteLength,version:'fixture'};
+        },
+        async get(key) {
+            const value=objects.get(key);
+            return value?{size:value.length,arrayBuffer:async()=>value.slice().buffer,body:new Blob([value]).stream()}:null;
+        },
+        async delete(){assert.fail('Intake source objects must be retained');},
+    }};
+}
+function count(sqlite, table) {
+    return sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+}
+function staged(targets, sources) {
+    const env={APP_ENV:'preview',SOURCE_PROXY_BASE_URL:origin,CORPUS_PARTITIONS_JSON:manifest(),SOURCE_BUCKET:{},
+        CORPUS_UPLOAD_TARGETS_JSON:JSON.stringify(targets.map(x=>[x.shard,x.resource])),
+        CORPUS_UPLOAD_SOURCE_BUCKET:sources.binding};
+    for(const target of targets)env[corpusUploadBinding(target.shard)]=target.DB;
+    return env;
+}
+
+test('routes new multipart uploads and resumes by either receipt key without indexing the public corpus',async()=>{
+    const zero={shard:0,resource:id(400),...database(0,id(400))};
+    const other={shard:17,resource:id(417),...database(17,id(417))};
+    const published=memoryD1();
+    const sources=bucket();
+    const env={...staged([zero,other],sources),DB:published.DB,SOURCE_BUCKET:{
+        put:async()=>assert.fail('Published source bucket must remain untouched'),
+    }};
+    try{
+        for(const target of [zero,other]){
+            const fixture=await keyFor(target.shard);
+            const result=await handleCorpusUploadIntake(upload(fixture.key),env);
+            assert.equal(result.status,201);
+            const receipt=await result.json();
+            assert.equal(receipt.documentId,fixture.documentId);
+            assert.equal(receipt.ingestionRequestId,fixture.requestId);
+            assert.equal(receipt.searchable,false);
+            assert.equal(receipt.vectorJobStatus,'not_requested');
+            assert.equal(target.sqlite.prepare('SELECT searchable_at FROM documents WHERE id=?').get(receipt.documentId).searchable_at,null);
+            for (const statusKey of [fixture.key,fixture.requestId]) {
+                const status=await handleCorpusUploadIntake(new Request(origin+'/ingest/requests/'+statusKey),env);
+                assert.equal(status.status,200);
+                assert.deepEqual((await status.json()).result,receipt);
+            }
+            const replay=await handleCorpusUploadIntake(upload(fixture.key),env);
+            assert.deepEqual(await replay.json(),receipt);
+            assert.equal((await handleCorpusUploadIntake(upload(fixture.key,{title:'Different payload'}),env)).status,409);
+            const file=await handleCorpusUploadIntake(new Request(origin+receipt.sourceLink),env);
+            assert.equal(file.status,200);
+            assert.deepEqual(new Uint8Array(await file.arrayBuffer()),body);
+        }
+        assert.equal(count(zero.sqlite,'documents'),1);
+        assert.equal(count(other.sqlite,'documents'),1);
+        assert.equal(sources.writes,2);
+        assert.equal(count(published.sqlite,'documents'),0);
+        const unmapped=await keyFor(9);
+        assert.equal((await handleCorpusUploadIntake(upload(unmapped.key),env)).status,503);
+        const revision=await keyFor(0);
+        assert.equal((await handleCorpusUploadIntake(upload(revision.key,
+            {revisionOf:{documentId:revision.documentId,expectedRevision:1}}),env)).status,400);
+    } finally {zero.sqlite.close();other.sqlite.close();published.sqlite.close();}
+});
+
+test('disallows a false claim, a live resource, missing configuration and a shard at the storage limit before writing',async()=>{
+    const impostor={shard:0,resource:id(401),...database(0,id(400))};
+    const full={shard:0,resource:id(405),...database(0,id(405),9_000_000_000)};
+    const sources=bucket();
+    const fixture=await keyFor(0);
+    try {
+        for(const config of [staged([impostor],sources),staged([full],sources),{},
+            staged([{...impostor,resource:id(0)}],sources),{...staged([impostor],sources),SOURCE_BUCKET:sources.binding}])
+            assert.equal((await handleCorpusUploadIntake(upload(fixture.key),config)).status,503);
+        assert.equal(count(impostor.sqlite,'ingestion_requests'),0);
+        assert.equal(count(full.sqlite,'ingestion_requests'),0);
+        assert.equal(sources.writes,0);
+    } finally {impostor.sqlite.close();full.sqlite.close();}
+});
+
+test('the intake hash uses the published routing function for all partitions',async()=>{
+    const coverage=new Set();
+    for (let n=0;n<1024;n++) {
+        const route=await routeCorpusUpload(await ingestionRequestId('decision_docx',id(n),'corpus-intake'));
+        const expected=createHash('sha256').update(route.documentId).digest().readUInt32BE(0)%32;
+        assert.equal(route.partitionIndex,expected);
+        coverage.add(expected);
+    }
+    assert.equal(coverage.size,32);
+});
+
+test('the public Worker stays read-only even when intake bindings are present',async()=>{
+    const {default:publicWorker}=loadTs('src/index.ts');
+    const isolated = new Proxy({}, {get(){throw new Error('No intake storage call is allowed');}});
+    const published = Array.from({length:32},()=>({
+        prepare(){assert.fail('Public upload must fail before SQL');},batch(){assert.fail('Public upload must fail before SQL');},
+    }));
+    const env={APP_ENV:'preview',DEPLOYMENT_READY:'true',VECTOR_NAMESPACE:'beedle-docs-preview',
+        CORPUS_PARTITIONS_JSON:manifest(),CORPUS_UPLOAD_TARGETS_JSON:JSON.stringify([[0,id(400)]]),
+        CORPUS_UPLOAD_SOURCE_BUCKET:isolated,CORPUS_UPLOAD_DB_00:isolated,DB:published[0]};
+    for(let n=1;n<32;n++)env[`CORPUS_DB_${String(n).padStart(2,'0')}`]=published[n];
+    const response=await publicWorker.fetch(upload(id(44)),env,{waitUntil:()=>{}});
+    assert.equal(response.status,503);
+    assert.match((await response.json()).error,/read-only/);
+});
+
+test('production configuration requires all claims and exposes no public listener or live storage binding',async()=>{
+    const config=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url),'utf8'));
+    const published=Object.fromEntries(['preview','production'].map((env,k)=>[env,{
+        partitionManifest:manifest(k*100),sourceBucket:`published-${env}`,
+        databases:Array.from({length:32},(_,i)=>({binding:i?`CORPUS_DB_${String(i).padStart(2,'0')}`:'DB',
+            database_name:`published-${env}-${i}`,database_id:id(k*100+i)})),
+    }]));
+    const profile={worker:'beedle-isolated-intake',sourceBucket:'beedle-private-intake',
+        databases:Array.from({length:32},(_,i)=>({partitionIndex:i,database_name:`intake-${i}`,database_id:id(i+400)}))};
+    const deployed=buildCorpusUploadDeployment(config,published,profile,'production');
+    assert.equal(deployed.workers_dev,false);
+    assert.equal(deployed.preview_urls,false);
+    assert.equal(deployed.routes,undefined);
+    assert.equal(deployed.vars.CORPUS_PARTITIONS_JSON,published.production.partitionManifest);
+    assert.equal(deployed.d1_databases.length,32);
+    await inspectCorpusUploadClaims(deployed,async binding=>{
+        const index=Number(binding.slice(-2));
+        return [{partitionIndex:index,resourceId:id(400+index)}];
+    });
+    await assert.rejects(()=>inspectCorpusUploadClaims(deployed,async()=>[]),/missing its exact physical claim/);
+    assert.throws(()=>buildCorpusUploadDeployment(config,published,{...profile,databases:profile.databases.slice(1)},'production'),/incomplete/);
+    assert.throws(()=>buildCorpusUploadDeployment(config,published,{...profile,sourceBucket:published.preview.sourceBucket},'production'),/published bucket/);
+    assert.throws(()=>buildCorpusUploadDeployment(config,published,{...profile,databases:[{...profile.databases[0],database_id:id(100)},...profile.databases.slice(1)]},'production'),/isolated/);
+});

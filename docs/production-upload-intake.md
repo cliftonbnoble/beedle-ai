@@ -1,0 +1,11 @@
+# Private corpus upload intake
+
+`CorpusUploadIntake` is a named service binding. Its default HTTP entrypoint returns 404. Connect the named binding only to an authenticated operator gateway with an upload permission and request limits. The gateway must authenticate each request before forwarding it. Public search continues on the sealed corpus Worker.
+
+The intake service accepts multipart decision uploads through `/ingest/decision-upload`. An idempotency key determines the request ID and the document’s published shard assignment before any receipt, text, or source write. The service returns a private status URL and original source link under `/ingest/requests/`. Intake documents stay outside published search. Promotion into a new sealed search release follows the existing reviewed publication process. Source revisions, reprocessing, publication, and vector operations remain outside this service.
+
+Build the standalone Worker configuration using `buildCorpusUploadDeployment` from `apps/api/scripts/lib/corpus-upload-deployment.mjs`. Use the exact protected published binding packet and a separately reviewed allocation profile. For each intake database, the profile records its partition index, database name, and physical UUID. A production profile requires 32 distinct intake databases and a private R2 bucket independent of both published environments. An isolated preview profile may exercise a smaller set and will refuse other partitions.
+
+Initialize each approved intake database with the existing ingestion schema and `apps/api/release/corpus-upload-target.sql`. Insert its assigned partition index and physical UUID into the single immutable claim row. Check every claim with `inspectCorpusUploadClaims` and verify the deployed physical bindings against the reviewed configuration before allowing the operator gateway to call the service. Validate the authenticated gateway, source privacy, independent capacity budget, rollback, and protected release review before enabling ingress.
+
+The runtime checks each target’s identity and acknowledged allocation before intake. Cloudflare D1 reports storage after a successful statement. Use hosted capacity measurements for the deployed target and record native SQLite file telemetry separately. [D1 result metadata](https://developers.cloudflare.com/d1/worker-api/return-object/)
