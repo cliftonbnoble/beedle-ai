@@ -40,11 +40,43 @@ test('cursor capability rejects changed query, filters, format, positions, epoch
 test('snapshot capacity and TTL cleanup remain atomic and bounded',async()=>{
  const {DB,sqlite}=memoryD1();try{
   const env={DB};const parsed=searchRequestSchema.parse(input);const revision=await searchCorpusRevision(env);const snapshot={query:input.query,results:[{documentId:'x',corpusTier:'provisional'}]};
-  await assert.rejects(createSearchSession(env,parsed,'search',{...snapshot,tooBig:'x'.repeat(searchSessionPolicy.maxBytes)},revision),/too large/);
+  await assert.rejects(createSearchSession(env,parsed,'search',{...snapshot,tooBig:'x'.repeat(searchSessionPolicy.maxExpandedBytes)},revision),/too large/);
   sqlite.exec('UPDATE search_session_capacity SET reserved_count=255');
   const attempts=await Promise.allSettled([createSearchSession(env,parsed,'search',snapshot,revision),createSearchSession(env,parsed,'search',snapshot,revision)]);assert.equal(attempts.filter(row=>row.status==='fulfilled').length,1);assert.match(String(attempts.find(row=>row.status==='rejected').reason),/capacity/);
   sqlite.exec('DELETE FROM search_sessions;UPDATE search_session_capacity SET reserved_count=0,reserved_bytes=0');
   const json=JSON.stringify({results:[]});for(let i=0;i<33;i++)sqlite.prepare("INSERT INTO search_sessions VALUES(?,'secret','hash','scope','rank',1,?,?,1,2)").run('expired-'+i,json,Buffer.byteLength(json));
   await expireSearchSessions(env,3);assert.equal(sqlite.prepare('SELECT count(*) n FROM search_sessions').get().n,1);const capacity=sqlite.prepare('SELECT * FROM search_session_capacity').get();assert.equal(capacity.reserved_count,1);assert.equal(capacity.reserved_bytes,Buffer.byteLength(json));
+ }finally{sqlite.close();}
+});
+
+test('oversized search snapshots keep every ranked result and passage within the existing storage quota',async()=>{
+ const {DB,sqlite}=memoryD1();try{
+  const env={DB};
+  const parsed=searchRequestSchema.parse({...input,query:'rent increase',snippetMaxLength:1200,limit:12});
+  const revision=await searchCorpusRevision(env);
+  const excerpt='The hearing addressed the café tenant’s rent increase and the date of written notice. '.repeat(14);
+  const results=Array.from({length:searchSessionPolicy.maxResults},(_,index)=>({
+    documentId:'case-'+index,corpusTier:'provisional',rank:index,
+    snippet:excerpt,matchedPassage:{text:`Case ${index}. ${excerpt}`},primaryAuthorityPassage:{text:excerpt}
+  }));
+  const snapshot={query:parsed.query,filters:parsed.filters,results};
+  assert.ok(Buffer.byteLength(JSON.stringify(results))>searchSessionPolicy.maxBytes);
+  const row=await createSearchSession(env,parsed,'search',snapshot,revision);
+  assert.notEqual(row.scope,searchSessionPolicy.scope,'old Workers expire the new cursor instead of reading compressed data');
+  const stored=sqlite.prepare('SELECT payload_json,payload_bytes FROM search_sessions WHERE id=?').get(row.id);
+  assert.equal(typeof JSON.parse(stored.payload_json),'string');
+  assert.equal(stored.payload_bytes,Buffer.byteLength(stored.payload_json));
+  assert.ok(stored.payload_bytes<=searchSessionPolicy.maxBytes);
+  assert.equal(sqlite.prepare('SELECT reserved_bytes FROM search_session_capacity').get().reserved_bytes,stored.payload_bytes);
+  const first=await searchSnapshotPage(env,parsed,snapshot,0,revision,row);
+  assert.equal(first.total,results.length);
+  assert.ok(first.nextCursor);
+  const second=await readSearchSession(env,{...parsed,cursor:first.nextCursor},'search');
+  assert.equal(second.position,parsed.limit);
+  assert.deepEqual(second.snapshot,{results});
+  assert.deepEqual((await searchSnapshotPage(env,parsed,second.snapshot,second.position,revision,second.row)).results,results.slice(12,24));
+  await assert.rejects(readSearchSession(env,{...parsed,query:'different',cursor:first.nextCursor},'search'),/does not match/);
+  await expireSearchSessions(env,row.expires_at+1);
+  assert.equal(sqlite.prepare('SELECT reserved_bytes FROM search_session_capacity').get().reserved_bytes,0);
  }finally{sqlite.close();}
 });
