@@ -6,30 +6,44 @@ import {createPartitionFixture} from './helpers/corpus-partitions.mjs';
 import {readyReviewerQueue} from './helpers/reviewer-queue.mjs';
 import {loadTs} from './helpers/load-ts.mjs';
 import {contract,preflight} from '../scripts/lib/release-preflight.mjs';
-import {corpusPartitionPolicy,parseCorpusPartitionManifest,partitionProofQuery,partitionIntegrityCommands} from '../scripts/lib/corpus-partition-contract.mjs';
+import {corpusPartitionPolicy,parseCorpusPartitionManifest,partitionProofQuery,partitionIntegrityCommands,partitionResourceClaimQuery} from '../scripts/lib/corpus-partition-contract.mjs';
 const {corpusRestorationSql}=loadTs('src/services/corpus-restoration-schema.ts');
 const {corpusReviewCacheSql}=loadTs('src/services/corpus-review-cache.ts');
 const {inspectReleaseReadiness}=loadTs('src/services/release-readiness.ts');
 const config=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url),'utf8'));
 const hash=x=>createHash('sha256').update(x).digest('hex');
+const resourceId=index=>'00000000-0000-4000-8000-'+String(100+index).padStart(12,'0');
 
-async function setup(){
+async function setup({successor=false}={}){
  const f=await createPartitionFixture();
- const manifest=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+ if(successor){
+  const parent=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+  const {sourceManifestSha256,restoreOwnerId,restorePlanSha256}=parent;
+  f.env.CORPUS_PARTITIONS_JSON=JSON.stringify({...parent,version:2,sourceManifestSha256:hash('successor sources'),
+   restoreOwnerId:crypto.randomUUID(),restorePlanSha256:hash('successor plan'),
+   inheritedSeals:[{sourceManifestSha256,restoreOwnerId,restorePlanSha256}],
+   partitions:parent.partitions.map(p=>[p.documents,p.publishedDocuments,p.revision,resourceId(p.index),p.index===0?null:0])});
+ }
+ const manifest=parseCorpusPartitionManifest(f.env.CORPUS_PARTITIONS_JSON);
  for(const [index,s] of f.stores.entries()){
   await readyReviewerQueue({DB:s.DB});
   s.sqlite.exec('CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL)');
   for(const name of readdirSync(new URL('../migrations/',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())s.sqlite.prepare('INSERT INTO d1_migrations(name) VALUES(?)').run(name);
   for(const sql of corpusRestorationSql)s.sqlite.exec(sql);
-  s.sqlite.prepare('INSERT INTO beedle_restore_owner VALUES(1,?,?,?,?,?,32,1,1,?,?,?,?)').run(manifest.restoreOwnerId,manifest.restorePlanSha256,manifest.sourceManifestSha256,manifest.catalogSha256,index,'sealed','now','now',null);
+  const seal=manifest.partitions[index].inheritedSeal||manifest;
+  s.sqlite.prepare('INSERT INTO beedle_restore_owner VALUES(1,?,?,?,?,?,32,1,1,?,?,?,?)').run(seal.restoreOwnerId,seal.restorePlanSha256,seal.sourceManifestSha256,manifest.catalogSha256,index,'sealed','now','now',null);
+  if(successor){
+   s.sqlite.exec('CREATE TABLE beedle_restore_resource_claim(singleton INTEGER PRIMARY KEY,owner_id TEXT NOT NULL,partition_index INTEGER NOT NULL,resource_id TEXT NOT NULL)');
+   s.sqlite.prepare('INSERT INTO beedle_restore_resource_claim VALUES(1,?,?,?)').run(seal.restoreOwnerId,index,resourceId(index));
+  }
   const commands={metadata:"INSERT INTO search_metadata_substrings(search_metadata_substrings,rank) VALUES('integrity-check',1)",body:"INSERT INTO search_body_substrings(search_body_substrings,rank) VALUES('integrity-check',1)",phrase:"INSERT INTO search_chunks_fts(search_chunks_fts,rank) VALUES('integrity-check',1)",physical:'PRAGMA quick_check',foreign_keys:'PRAGMA foreign_key_check'};
   for(const [kind,sql] of Object.entries(commands)){
    const rows=/^PRAGMA/.test(sql)?s.sqlite.prepare(sql).all():(s.sqlite.exec(sql),[]);
    if(kind==='physical')assert.deepEqual(rows.map(x=>Object.values(x)[0]),['ok']);
    if(kind==='foreign_keys')assert.equal(rows.length,0);
-   s.sqlite.prepare('INSERT INTO beedle_restore_integrity VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(kind,manifest.restoreOwnerId,manifest.restorePlanSha256,manifest.partitions[index].revision,crypto.randomUUID(),hash(sql),'passed',1,hash(JSON.stringify(rows)),'now','now');
+   s.sqlite.prepare('INSERT INTO beedle_restore_integrity VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(kind,seal.restoreOwnerId,seal.restorePlanSha256,manifest.partitions[index].revision,crypto.randomUUID(),hash(sql),'passed',1,hash(JSON.stringify(rows)),'now','now');
   }
-  s.sqlite.prepare('INSERT INTO beedle_restore_integrity VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('source_sha',manifest.restoreOwnerId,manifest.restorePlanSha256,manifest.partitions[index].revision,crypto.randomUUID(),partitionIntegrityCommands.source_sha.sha256,'passed',1,hash('fixture-original-sha-checked-in-source-tests'),'now','now');
+  s.sqlite.prepare('INSERT INTO beedle_restore_integrity VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('source_sha',seal.restoreOwnerId,seal.restorePlanSha256,manifest.partitions[index].revision,crypto.randomUUID(),partitionIntegrityCommands.source_sha.sha256,'passed',1,hash('fixture-original-sha-checked-in-source-tests'),'now','now');
  }
  const sqlite=f.stores[0].sqlite;for(const sql of corpusReviewCacheSql)sqlite.exec(sql);
  for(const s of f.stores)for(const row of s.sqlite.prepare('SELECT * FROM reviewer_queue_state').all()){
@@ -41,7 +55,7 @@ async function setup(){
   CORPUS_COLLECTION_INVENTORY:JSON.stringify({inventoryDocuments:manifest.documents,
    sourceManifestSha256:manifest.sourceManifestSha256,restorePlanSha256:manifest.restorePlanSha256}),
   CORS_ALLOWED_ORIGINS:'https://preview.example.com',SOURCE_PROXY_BASE_URL:'https://preview-api.example.com'};
- target.d1_databases=manifest.partitions.map((part,index)=>({binding:part.binding,database_name:'synthetic-partition-'+index,database_id:'00000000-0000-4000-8000-'+String(100+index).padStart(12,'0')}));
+ target.d1_databases=manifest.partitions.map((part,index)=>({binding:part.binding,database_name:'synthetic-partition-'+index,database_id:resourceId(index)}));
  delete target.ai;target.vectorize=[];target.queues.consumers=[];target.triggers={crons:[]};
  f.env={...target.vars,...f.env,APP_ENV:'preview',RELEASE_REVISION:'a'.repeat(40),RELEASE_CONFIG_SHA256:'b'.repeat(64)};
  const execute=async(queries,binding='DB')=>{const index=manifest.partitions.findIndex(p=>p.binding===binding);return queries.map(sql=>f.stores[index].sqlite.prepare(sql).all());};
@@ -85,5 +99,39 @@ test('restoration claims and acknowledged results cannot be rewritten, reset or 
   for(const sql of ["UPDATE beedle_restore_owner SET owner_id='different'","DELETE FROM beedle_restore_owner","UPDATE beedle_restore_integrity SET status='claimed' WHERE kind='body'","DELETE FROM beedle_restore_integrity WHERE kind='body'","UPDATE beedle_restore_integrity SET corpus_revision=2 WHERE kind='body'"])
    assert.throws(()=>s.exec(sql),/immutable/);
   const m=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);m.restoreOwnerId='unowned';assert.throws(()=>parseCorpusPartitionManifest(JSON.stringify(m)),/Invalid/);
+ }finally{f.close();}
+});
+
+
+test('successor admission preserves inherited seals and verifies the exact physical databases',async()=>{
+ const f=await setup({successor:true});try{
+  assert.ok(Buffer.byteLength(f.env.CORPUS_PARTITIONS_JSON)<=5_000);
+  assert.equal((await inspectReleaseReadiness(f.env)).ready,true);
+  assert.equal((await preflight(f.config,'preview',{execute:f.execute})).ready,true);
+  const swapped=structuredClone(f.config);
+  swapped.env.preview.d1_databases[31].database_id=crypto.randomUUID();
+  await assert.rejects(preflight(swapped,'preview',{execute:f.execute}),/resource declaration/);
+  await assert.rejects(preflight(f.config,'preview',{execute:async(queries,binding)=>{
+   const results=await f.execute(queries,binding);
+   if(binding==='CORPUS_DB_31'&&queries.includes(partitionResourceClaimQuery))results[1][0].resource_id=crypto.randomUUID();
+   return results;
+  }}),/resource_claim/);
+  f.stores[31].sqlite.prepare('UPDATE beedle_restore_resource_claim SET resource_id=?').run(crypto.randomUUID());
+  assert.ok((await inspectReleaseReadiness(f.env)).problems.includes('partition:31:resource_claim'));
+ }finally{f.close();}
+});
+
+test('successor declarations reject duplicate resources, invalid seal indices and inherited coordinators',async()=>{
+ const f=await setup({successor:true});try{
+  for(const tamper of [
+   m=>{m.partitions[31][3]=m.partitions[30][3];},
+   m=>{m.partitions[31][4]=1;},
+   m=>{m.partitions[0][4]=0;},
+   m=>{m.inheritedSeals.push({...m.inheritedSeals[0],restorePlanSha256:hash('unused')});},
+  ]){
+   const m=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+   tamper(m);
+   assert.throws(()=>parseCorpusPartitionManifest(JSON.stringify(m)));
+  }
  }finally{f.close();}
 });
