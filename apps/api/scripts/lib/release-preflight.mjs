@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluateReleaseState, fingerprint, releaseProfileId, schemaProblems } from './release-contract.mjs';
 import { validateDeployment } from './deployment-config.mjs';
 import { releaseCollectionCoverage } from './release-collection-coverage.mjs';
-import {parseCorpusPartitionManifest,partitionResourceBindings,partitionProofQuery,partitionProofProblems,
+import {parseCorpusPartitionManifest,partitionResourceBindings,partitionProofQuery,partitionResourceClaimQuery,partitionProofProblems,
   corpusReviewCacheProofQuery,corpusReviewCacheProblems,manifestTextFingerprint,corpusPartitionPolicy} from './corpus-partition-contract.mjs';
 export const contract = JSON.parse(readFileSync(new URL('../../release/contract.json', import.meta.url), 'utf8'));
 const apiRoot = fileURLToPath(new URL('../../', import.meta.url)), require = createRequire(import.meta.url);
@@ -70,8 +70,8 @@ export async function preflight(config, environment, { execute, configPath } = {
     for(const [index,binding] of bindings.entries()){
       const read=queries=>inspect(queries,binding.binding);
       const report=await inspectDatabase(read,target.vars);
-      const [proofs]=await read([partitionProofQuery]);
-      const problems=partitionProofProblems(manifest,index,proofs?.length===1?proofs[0]:null);
+      const [proofs,claims]=await read(manifest.version===2?[partitionProofQuery,partitionResourceClaimQuery]:[partitionProofQuery]);
+      const problems=partitionProofProblems(manifest,index,proofs?.length===1?proofs[0]:null,claims?.length===1?claims[0]:null);
       if(report.corpusRevision!==manifest.partitions[index].revision)problems.push('partition:'+index+':revision');
       if(problems.length)throw Error('Restored corpus release is held: '+problems.join(', '));
       reports.push(report);
