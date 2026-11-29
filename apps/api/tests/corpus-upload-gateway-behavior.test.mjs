@@ -72,3 +72,20 @@ test('serves owner-only upload and review pages without adding a publication end
         method:'POST',headers:{'X-Beedle-Upload':'1'},
     }),env,access())).status,404);
 });
+
+test('approval requires the same-origin owner action and forwards only the authenticated reviewer', async () => {
+    const path=origin+'/ingest/requests/'+'a'.repeat(64)+'/approval';
+    const create=(headers={})=>new Request(path,{method:'POST',body:'{}',headers:{Origin:origin,'Sec-Fetch-Site':'same-origin',
+        'X-Beedle-Review':'1','X-Beedle-Reviewer':'forged@example.test',...headers}});
+    assert.equal((await gateway.fetch(create(),env,access())).status,404);
+    const enabled={...env,CORPUS_DRAFT_APPROVALS:'true'};
+    assert.equal((await gateway.fetch(create(),enabled,access('other@example.test'))).status,403);
+    assert.equal((await gateway.fetch(create({Origin:'https://other.test'}),enabled,access())).status,403);
+    assert.equal((await gateway.fetch(create({'Sec-Fetch-Site':'same-site'}),enabled,access())).status,403);
+    const result=await gateway.fetch(create(),{...enabled,CORPUS_UPLOAD_INTAKE:{async fetch(request){
+        assert.equal(request.headers.get('X-Beedle-Reviewer'),'operator@example.test');
+        assert.equal(await request.text(),'{}');
+        return new Response('{}',{status:200});
+    }}},access());
+    assert.equal(result.status,200);
+});

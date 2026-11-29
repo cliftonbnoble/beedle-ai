@@ -1,7 +1,7 @@
 import { corpusUploadBudget } from './services/corpus-upload-budget';
 
 // Delivered to the browser inside the nonce-bound script element.
-const uploadClient = String.raw`function(uploadEnabled, maxBytes) {
+const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabled) {
     const form = document.querySelector('#upload-form');
     const fileInput = document.querySelector('#decision-file');
     const submit = document.querySelector('#submit-upload');
@@ -26,6 +26,70 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes) {
         const element = document.createElement(tag);
         element.textContent = text;
         parent.append(element);
+    }
+
+    function showApprovalControls(draft) {
+        if (!approvalsEnabled) return;
+        const approval = item('approve-draft');
+        const confirm = item('confirm-review');
+        const preview = item('preview-publication');
+        const exportLink = item('publication-packet');
+        const reviewStatus = item('approval-status');
+        const path = '/ingest/requests/' + draft.requestId;
+        item('approval-panel').hidden = false;
+        item('review-index-codes').textContent = draft.references.indexCodes.join(', ') || 'Missing';
+        item('review-rules').textContent = draft.references.rules.join(', ') || 'Missing';
+        item('review-ordinance').textContent = draft.references.ordinance.join(', ') || 'Missing';
+        confirm.disabled = !draft.eligibleForApproval;
+        if (!draft.eligibleForApproval) {
+            reviewStatus.textContent = 'Approval needs a readable draft and all three reference groups.';
+        }
+        const confirmation = () => ({ method: 'POST', headers: {'content-type': 'application/json', 'X-Beedle-Review': '1'},
+            body: JSON.stringify({ reviewSha256: draft.reviewSha256, confirm: true }) });
+        function approved() {
+            reviewStatus.textContent = 'Review approval saved. This draft remains private.';
+            confirm.closest('label').hidden = true;
+            approval.hidden = true;
+            exportLink.href = path + '/publication-packet';
+            exportLink.hidden = false;
+            preview.hidden = !draft.publicationPreviewAvailable;
+        }
+        if (draft.approval) approved();
+        confirm.addEventListener('change', () => { approval.disabled = !confirm.checked; });
+        approval.addEventListener('click', async () => {
+            if (!confirm.checked || !draft.eligibleForApproval) return;
+            approval.disabled = true;
+            reviewStatus.textContent = 'Saving review approval…';
+            try {
+                const response = await fetchLocal(path + '/approval', confirmation());
+                const result = await response.json();
+                if (!response.ok || result.reviewSha256 !== draft.reviewSha256 || !result.approval)
+                    throw new Error(result.error || 'Approval could not be verified. Reload to check its status.');
+                approved();
+            } catch (error) {
+                reviewStatus.textContent = error.message || 'Reload to check whether your approval was saved.';
+                approval.disabled = !confirm.checked;
+            }
+        });
+        preview.addEventListener('click', async () => {
+            preview.disabled = true;
+            reviewStatus.textContent = 'Preparing the isolated candidate and checking private search…';
+            try {
+                const response = await fetchLocal(path + '/publication-preview', confirmation());
+                const result = await response.json();
+                if (response.status === 422 && Array.isArray(result.blockers)) {
+                    reviewStatus.textContent = 'Candidate is blocked. ' + result.blockers.join(' ');
+                    return;
+                }
+                if (!response.ok || result.state !== 'private_candidate_verified' || result.reviewSha256 !== draft.reviewSha256)
+                    throw new Error(result.error || 'Private publication preview could not be verified.');
+                reviewStatus.textContent = 'Private candidate passed approval and search checks. Public search is unchanged.';
+            } catch (error) {
+                reviewStatus.textContent = error.message || 'Private publication preview could not be verified.';
+            } finally {
+                preview.disabled = false;
+            }
+        });
     }
 
     async function showReview(requestId) {
@@ -64,6 +128,7 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes) {
                 item('extraction-warnings').hidden = false;
                 for (const warning of draft.warnings) addText(item('warning-items'), 'li', warning);
             }
+            showApprovalControls(draft);
             review.hidden = false;
             document.title = 'Review private draft · Beedle';
             status('');
@@ -158,10 +223,12 @@ const pageStyles = `
     .paper-content h3{font:700 1.15rem Georgia,serif;margin:0 0 .4rem}.paper-content p{white-space:pre-wrap}.paper-content p + h3{margin-top:1.5rem}
     pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}small{color:#465c65;overflow-wrap:anywhere}
     details{margin:1rem 0;padding:.65rem .85rem;background:#fff7e6;border:1px solid #e2cda5;border-radius:.45rem}summary{cursor:pointer}
+    #approval-panel{margin-top:1.2rem}#approval-panel dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem}dt{font-weight:700}dd{margin:0;overflow-wrap:anywhere}
+    .confirmation{display:flex;align-items:start;gap:.55rem;margin:1rem 0}.confirmation input{margin-top:.35rem}.approval-actions{display:flex;align-items:center;gap:.9rem;flex-wrap:wrap}
     @media(max-width:44rem){.panes,.fields{grid-template-columns:1fr}.paper-content{height:23rem}nav{font-size:.9rem}}
 `;
 
-export function corpusUploadPage(enabled: boolean): Response {
+export function corpusUploadPage(enabled: boolean, approvalsEnabled = false): Response {
     const nonce = crypto.randomUUID();
     return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -190,8 +257,18 @@ export function corpusUploadPage(enabled: boolean): Response {
         <section class="card paper" aria-labelledby="extracted-heading"><div class="paper-header"><h2 id="extracted-heading">Extracted draft</h2></div>
         <div id="extracted-text" class="paper-content" tabindex="0" aria-label="Extracted draft text"></div></section>
     </div>
+    <section id="approval-panel" class="card" aria-labelledby="approval-title" hidden>
+        <h2 id="approval-title">Review approval</h2>
+        <dl><dt>Index codes</dt><dd id="review-index-codes"></dd><dt>Rules</dt><dd id="review-rules"></dd>
+        <dt>Ordinances</dt><dd id="review-ordinance"></dd></dl>
+        <label class="confirmation"><input type="checkbox" id="confirm-review">I compared the draft with the original and confirmed these references.</label>
+        <div class="approval-actions"><button id="approve-draft" type="button" disabled>Approve reviewed draft</button>
+            <a id="publication-packet" download hidden>Download approved release packet</a>
+            <button id="preview-publication" type="button" hidden>Test private publication</button></div>
+        <p id="approval-status" role="status" aria-live="polite"></p>
+    </section>
 </section></main>
-<script nonce="${nonce}">(${uploadClient})(${enabled}, ${corpusUploadBudget.sourceBytes})</script></body></html>`, {
+<script nonce="${nonce}">(${uploadClient})(${enabled}, ${corpusUploadBudget.sourceBytes}, ${approvalsEnabled})</script></body></html>`, {
         headers: {
             'content-type': 'text/html; charset=utf-8',
             'cache-control': 'private, no-store',

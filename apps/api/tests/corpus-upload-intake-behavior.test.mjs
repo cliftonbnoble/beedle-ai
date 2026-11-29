@@ -16,6 +16,8 @@ const manifest = (offset=0) => JSON.stringify({version:2, partitionCount:32, rea
     restorePlanSha256:'c'.repeat(64),documents:32,publishedDocuments:32,inheritedSeals:[],
     partitions:Array.from({length:32},(_,i)=>[1,1,1,id(i+offset),null])});
 const sql = readFileSync(new URL('../release/corpus-upload-target.sql',import.meta.url),'utf8');
+const approvalsSql = readFileSync(new URL('../release/corpus-draft-approval.sql',import.meta.url),'utf8');
+const candidateSql = readFileSync(new URL('../release/corpus-publication-candidate.sql',import.meta.url),'utf8');
 const origin='https://intake.example.test';
 const body=new TextEncoder().encode('# Findings of Fact\n\nThe tenant presented a written notice about necessary repairs. The record describes the facts and explains the court’s reasoning on the requested relief.\n\n# Conclusions of Law\n\nThe issue is resolved on the written record.');
 
@@ -68,7 +70,7 @@ function bucket() {
         },
         async get(key) {
             const value=objects.get(key);
-            return value?{size:value.length,arrayBuffer:async()=>value.slice().buffer,body:new Blob([value]).stream()}:null;
+            return value?{version:'fixture-'+createHash('sha256').update(value).digest('hex'),size:value.length,arrayBuffer:async()=>value.slice().buffer,body:new Blob([value]).stream()}:null;
         },
         async delete(){assert.fail('Intake source objects must be retained');},
     }};
@@ -171,6 +173,62 @@ test('issues staging keys only for bound shards and compares a DOCX with its sav
         assert.equal((await handleCorpusUploadIntake(comparison,env)).status,503);
         assert.equal(sources.writes,1);
     } finally {target.sqlite.close();}
+});
+
+test('binds owner approval to exact evidence and publishes only to an isolated staging candidate', async () => {
+    const target={shard:17,resource:id(417),...database(17,id(417))};
+    const scratch=database(5,id(611));
+    target.sqlite.exec(approvalsSql);
+    scratch.sqlite.exec(candidateSql);
+    scratch.sqlite.prepare('INSERT INTO corpus_publication_candidate VALUES(1,?)').run(id(700));
+    const prepare=scratch.DB.prepare.bind(scratch.DB);
+    scratch.DB.prepare=sql=>{
+        const statement=prepare(sql);
+        if (!sql.includes('FROM corpus_publication_candidate')) return statement;
+        return {...statement,async all(){const result=await statement.all();return {...result,meta:{size_after:1_000_000}};}};
+    };
+    const sources=bucket();
+    const env={...staged([target],sources),CORPUS_DRAFT_APPROVALS:'true',CORPUS_PUBLICATION_CANDIDATE_DB:scratch.DB,CORPUS_PUBLICATION_CANDIDATE_ID:id(700)};
+    const fixture=await keyFor(17);
+    const root=origin+'/ingest/requests/'+fixture.requestId;
+    const rich=new TextEncoder().encode('# Index Codes\n\n100\n\n# Rules\n\nRule 1.2\n\n# Ordinance\n\nOrdinance 37.8\n\n# Findings of Fact\n\nThe fictional tenant showed a written notice of a necessary repair. The record clearly explains the evidence and the relevant case history.\n\n# Conclusions of Law\n\nThe decision addresses the record and the governing provisions in Rule 1.2 and Ordinance 37.8.');
+    const submit=(path, reviewSha256, reviewer='owner@example.test')=>new Request(root+path,{
+        method:'POST',headers:{'Content-Type':'application/json',...(reviewer?{'X-Beedle-Reviewer':reviewer}:{})},
+        body:JSON.stringify({confirm:true,reviewSha256}),
+    });
+    try {
+        assert.equal((await handleCorpusUploadIntake(upload(fixture.key,{bytes:rich,title:'Candidate rehearsal fixture'}),env)).status,201);
+        const review=await (await handleCorpusUploadIntake(new Request(root+'/draft'),env)).json();
+        assert.equal(review.eligibleForApproval,true);
+        assert.equal(review.approval,null);
+        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env)).status,409);
+        assert.equal(count(scratch.sqlite,'documents'),0);
+        assert.equal((await handleCorpusUploadIntake(submit('/approval','0'.repeat(64)),env)).status,409);
+        assert.equal((await handleCorpusUploadIntake(submit('/approval',review.reviewSha256,null),env)).status,403);
+        const approve=await handleCorpusUploadIntake(submit('/approval',review.reviewSha256),env);
+        assert.equal(approve.status,200);
+        const approval=await approve.json();
+        const replay=await handleCorpusUploadIntake(submit('/approval',review.reviewSha256),env);
+        assert.deepEqual(await replay.json(),approval);
+        assert.equal(count(target.sqlite,'corpus_draft_approvals'),1);
+        assert.throws(()=>target.sqlite.exec("UPDATE corpus_draft_approvals SET reviewer='other'"),/immutable/);
+        const evidence=await (await handleCorpusUploadIntake(new Request(root+'/publication-packet'),env)).json();
+        assert.equal(evidence.publicReleaseRequired,true);
+        assert.equal(evidence.reviewSha256,review.reviewSha256);
+        assert.equal(evidence.source.sha256,createHash('sha256').update(rich).digest('hex'));
+        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),{...env,APP_ENV:'production'})).status,404);
+        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),{...env,CORPUS_PUBLICATION_CANDIDATE_ID:id(417)})).status,503);
+        const publish=await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env);
+        const published=await publish.json();
+        assert.equal(publish.status,200,JSON.stringify(published));
+        assert.equal(published.state,'private_candidate_verified');
+        assert.equal(scratch.sqlite.prepare('SELECT COUNT(*) n FROM documents WHERE searchable_at IS NOT NULL').get().n,1);
+        assert.equal(target.sqlite.prepare('SELECT COUNT(*) n FROM documents WHERE searchable_at IS NOT NULL').get().n,0);
+        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env)).status,200);
+        assert.equal(count(scratch.sqlite,'corpus_publication_rehearsals'),1);
+        assert.equal(sources.writes,2);
+        assert.deepEqual(scratch.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+    } finally {target.sqlite.close();scratch.sqlite.close();}
 });
 
 test('disallows a false claim, a live resource, missing configuration and a shard at the storage limit before writing',async()=>{

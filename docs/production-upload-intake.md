@@ -12,6 +12,16 @@ Compare the original text on the left with the saved extraction on the right. Us
 
 The staging entrypoint requires `APP_ENV=preview` and exercises the same Access checks and intake handlers as the separate gateway and intake Worker. It can use the existing isolated rehearsal shard without adding storage or repointing either published app. The browser asks for an upload key that routes to a configured intake shard before it sends the file.
 
+## Approve a draft and test publication privately
+
+Compare the original text, extracted draft, and the three reference groups. Check the review confirmation and select **Approve reviewed draft**. The private approval record binds your Access identity and time to the exact document revision, extracted content, original bytes, and opaque source version. An approval for earlier evidence cannot admit a changed draft.
+
+In staging, **Test private publication** creates an isolated candidate and runs the existing metadata confirmation, approval policy, and lexical search checks. The candidate uses a separate private database and a separately keyed copy in the private bucket. Review can succeed while candidate checks report blockers. The intake draft remains unpublished throughout.
+
+**Download approved release packet** provides the exact draft and source identities for a future protected release. Before going live, independently check the packet against current intake evidence, verify source byte and version copies into the replacement shard’s release bucket, and run the existing sealed-candidate, rollback, protected-preview and production-review checks. The publication preview runs only in the isolated staging environment. The separate reviewed production release is the public switch.
+
+The staging rollout applies `apps/api/release/corpus-draft-approval.sql` only to intake, and `apps/api/release/corpus-publication-candidate.sql` only to an independent scratch candidate with a verified physical claim. The staging Worker attaches these capabilities explicitly. The live public and operator Workers retain their existing bindings during rehearsal.
+
 Build the standalone Worker configuration using `buildCorpusUploadDeployment` from `apps/api/scripts/lib/corpus-upload-deployment.mjs`. Use the exact protected published binding packet and a separately reviewed allocation profile. For each intake database, the profile records its partition index, database name, and physical UUID. A production profile requires 32 distinct intake databases and a private R2 bucket independent of both published environments. An isolated preview profile may exercise a smaller set and will refuse other partitions.
 
 Initialize each approved intake database with the existing ingestion schema and `apps/api/release/corpus-upload-target.sql`. Insert its assigned partition index and physical UUID into the single immutable claim row. Check every claim with `inspectCorpusUploadClaims` and verify the deployed physical bindings against the reviewed configuration before allowing the operator gateway to call the service. Validate the authenticated gateway, source privacy, independent capacity budget, rollback, and protected release review before enabling ingress.

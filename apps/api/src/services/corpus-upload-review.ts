@@ -1,13 +1,11 @@
 import { sha256Bytes } from '../lib/digests';
-import { json, ServiceUnavailableError } from '../lib/http';
+import { RequestConflictError, ServiceUnavailableError } from '../lib/http';
 import type { Env } from '../lib/types';
 import { corpusUploadBudget } from './corpus-upload-budget';
 import type { readIngestionStatus } from './ingestion-requests';
 import { extractDocxText, ExtractionReviewRequired } from './text-extraction';
 
-type CompletedReceipt = NonNullable<Awaited<ReturnType<typeof readIngestionStatus>>>;
-
-const privateHeaders = { 'cache-control': 'private, no-store' };
+export type UploadReceipt = NonNullable<Awaited<ReturnType<typeof readIngestionStatus>>>;
 
 interface DraftRow {
     title: string;
@@ -15,6 +13,10 @@ interface DraftRow {
     jurisdiction: string;
     decisionDate: string | null;
     metadata: string;
+    revision: number;
+    indexCodes: string;
+    rules: string;
+    ordinance: string;
 }
 
 interface SectionRow {
@@ -22,7 +24,7 @@ interface SectionRow {
     text: string;
 }
 
-export function corpusUploadOriginalFormat(metadata: string) {
+export function corpusUploadOriginalFormat(metadata: string): { filename: string; format: 'markdown' | 'docx' } {
     const parsed: unknown = JSON.parse(metadata);
     const value = parsed && typeof parsed === 'object' ? parsed : {};
     const filename: unknown = Reflect.get(value, 'originalFilename');
@@ -33,14 +35,15 @@ export function corpusUploadOriginalFormat(metadata: string) {
     return { filename, format };
 }
 
-export async function readCorpusUploadDraft(target: Env, receipt: CompletedReceipt): Promise<Response> {
+export async function loadCorpusUploadDraft(target: Env, receipt: UploadReceipt) {
     if (receipt.state !== 'complete' || !receipt.result)
-        return json({ state: receipt.state }, { status: 409, headers: privateHeaders });
+        throw new RequestConflictError('The upload has no completed draft');
     if (receipt.result.searchable || !receipt.result.sourceIdentity)
         throw new ServiceUnavailableError('The private draft identity could not be verified');
 
     const [document, sections] = await Promise.all([
-        target.DB.prepare(`SELECT title, citation, jurisdiction, decision_date AS decisionDate, metadata_json AS metadata
+        target.DB.prepare(`SELECT title, citation, jurisdiction, decision_date AS decisionDate, metadata_json AS metadata,
+            document_revision AS revision,index_codes_json AS indexCodes,rules_sections_json AS rules,ordinance_sections_json AS ordinance
             FROM documents WHERE id = ? AND source_r2_key = ? AND file_type = 'decision_docx'
             AND ingestion_state IN ('ready', 'needs_review') AND approved_at IS NULL
             AND searchable_at IS NULL AND published_revision IS NULL`).bind(receipt.documentId, `ingestion/${receipt.requestId}/source`).first<DraftRow>(),
@@ -74,9 +77,22 @@ export async function readCorpusUploadDraft(target: Env, receipt: CompletedRecei
     } catch (error) {
         if (!(error instanceof ExtractionReviewRequired || error instanceof TypeError)) throw error;
     }
-    const { title, citation, jurisdiction, decisionDate } = document;
-    return json({ requestId: receipt.requestId, title, citation, jurisdiction, decisionDate, sections: draftSections,
+    function references(text: string): string[] {
+        const data: unknown = JSON.parse(text);
+        if (!Array.isArray(data) || !data.every((value): value is string => typeof value === 'string'))
+            throw new ServiceUnavailableError('The draft references could not be verified');
+        return data;
+    }
+    const { title, citation, jurisdiction, decisionDate, revision } = document;
+    const sourceSha256 = receipt.result.sourceIdentity.sha256;
+    const extracted = { title, citation, jurisdiction, decisionDate, sections: draftSections,
         extractionStatus: receipt.result.extractionStatus, warnings: receipt.result.warnings,
-        original: { filename, format, text: originalText, download: sourceLink }, publication: 'private_draft' },
-        { headers: privateHeaders });
+        references: { indexCodes: references(document.indexCodes), rules: references(document.rules), ordinance: references(document.ordinance) } };
+    const contentSha256 = await sha256Bytes(encoder.encode(JSON.stringify([1, receipt.documentId, sourceSha256, filename, format, extracted])));
+    const reviewSha256 = await sha256Bytes(encoder.encode(JSON.stringify([1, receipt.requestId, revision, source.version, contentSha256])));
+    const snapshot = { requestId: receipt.requestId, documentId: receipt.documentId, ...extracted, revision, reviewSha256, contentSha256,
+        original: { filename, format, text: originalText, download: sourceLink }, publication: 'private_draft' as const };
+    return { snapshot, sourceSha256, sourceVersion: source.version, bytes };
 }
+
+export type CorpusUploadDraft = Awaited<ReturnType<typeof loadCorpusUploadDraft>>;

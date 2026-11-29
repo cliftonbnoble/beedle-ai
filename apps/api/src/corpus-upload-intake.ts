@@ -1,11 +1,13 @@
 import { parseCorpusPartitionManifest } from '../scripts/lib/corpus-partition-contract.mjs';
 import { corpusUploadClaimQuery, corpusUploadStorageGuardBytes, parseCorpusUploadTargets } from '../scripts/lib/corpus-upload-targets.mjs';
-import { json, RequestValidationError, ServiceUnavailableError, toErrorResponse } from './lib/http';
+import { json, RequestConflictError, RequestValidationError, ServiceUnavailableError, toErrorResponse } from './lib/http';
 import type { Env } from './lib/types';
 import { handleMultipartUpload } from './routes/ingest';
 import { corpusPartitionIndex } from './services/corpus-partitions';
 import { corpusUploadBudget } from './services/corpus-upload-budget';
-import { corpusUploadOriginalFormat, readCorpusUploadDraft } from './services/corpus-upload-review';
+import { approveCorpusDraft, canApprove, publicationPacket, readDraftApproval, verifyReviewConfirmation } from './services/corpus-draft-approval';
+import { preparePrivatePublication } from './services/corpus-publication-candidate';
+import { corpusUploadOriginalFormat, loadCorpusUploadDraft } from './services/corpus-upload-review';
 import { ingestDocumentBytes } from './services/ingest';
 import { ingestionRequestId, readIngestionStatus, type IntakeReservation } from './services/ingestion-requests';
 import { sourceDownloadHeaders } from './services/source-format';
@@ -84,9 +86,15 @@ export async function handleCorpusUploadIntake(request: Request, env: Env, stora
             return ingestDocumentBytes(target,{...payload,performVectorUpsert:false},bytes,reservation);
         },decisionType,corpusUploadBudget.sourceBytes);
     }
-    const status = /^\/ingest\/requests\/([^/]+)(?:\/(source|draft))?$/.exec(path);
-    if (request.method === 'GET' && status?.[1]) {
+    const status = /^\/ingest\/requests\/([^/]+)(?:\/(source|draft|approval|publication-preview|publication-packet))?$/.exec(path);
+    const action = status?.[2];
+    const approvalAction = action === 'approval' || action === 'publication-preview';
+    if (status?.[1] && request.method === (approvalAction ? 'POST' : 'GET')) {
         try {
+            const approvals = env.CORPUS_DRAFT_APPROVALS === 'true';
+            const preview = env.APP_ENV === 'preview' && Boolean(env.CORPUS_PUBLICATION_CANDIDATE_DB);
+            if ((!approvals && (approvalAction || action === 'publication-packet')) || (action === 'publication-preview' && !preview))
+                return json({ error: 'Not found' }, { status: 404 });
             const supplied = status[1];
             const id = keyShape.test(supplied) ? await ingestionRequestId(decisionType,supplied,'corpus-intake') : supplied;
             const route = await routeCorpusUpload(id);
@@ -94,11 +102,35 @@ export async function handleCorpusUploadIntake(request: Request, env: Env, stora
             const receipt = await readIngestionStatus(target,id);
             if (receipt && receipt.documentId !== route.documentId)
                 throw new ServiceUnavailableError('The stored intake identity does not match the upload');
-            if (status[2] === 'draft') {
+            if (action === 'draft' || approvalAction || action === 'publication-packet') {
                 if (!receipt) return json({ error: 'Ingestion request not found' }, { status: 404 });
-                return await readCorpusUploadDraft(target,receipt);
+                if (receipt.state !== 'complete') return json({ state: receipt.state }, { status: 409 });
+                const draft = await loadCorpusUploadDraft(target,receipt);
+                const headers = { 'cache-control': 'private, no-store' };
+                if (action === 'draft') {
+                    const approval = approvals ? await readDraftApproval(target.DB, draft) : null;
+                    return json({ ...draft.snapshot, approval, eligibleForApproval: approvals && canApprove(draft),
+                        publicationPreviewAvailable: preview && approvals }, { headers });
+                }
+                if (action === 'approval') {
+                    await verifyReviewConfirmation(request, draft);
+                    const reviewer = request.headers.get('X-Beedle-Reviewer');
+                    if (!reviewer) return json({ error: 'Reviewer access required' }, { status: 403 });
+                    const approval = await approveCorpusDraft(target.DB, draft, reviewer);
+                    return json({ approval, reviewSha256: draft.snapshot.reviewSha256 }, { headers });
+                }
+                if (action === 'publication-preview') {
+                    if (!request.headers.get('X-Beedle-Reviewer')) return json({ error: 'Reviewer access required' }, { status: 403 });
+                    await verifyReviewConfirmation(request, draft);
+                    const result = await preparePrivatePublication(env, target, draft);
+                    return json(result, { headers, status: result.state === 'blocked' ? 422 : 200 });
+                }
+                const approval = await readDraftApproval(target.DB, draft);
+                if (!approval) throw new RequestConflictError('Approve this exact draft before exporting its release evidence');
+                return json(publicationPacket(draft, approval, route.partitionIndex), { headers: { ...headers,
+                    'content-disposition': 'attachment; filename="private-draft-publication-packet.json"' } });
             }
-            if (status[2] === 'source') {
+            if (action === 'source') {
                 if (receipt?.state !== 'complete')
                     return json({error:'Intake source not found'},{status:404});
                 const originalKey = `ingestion/${id}/source`;
