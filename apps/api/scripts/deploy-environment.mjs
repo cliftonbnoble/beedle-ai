@@ -28,9 +28,14 @@ export async function executeRelease({ config, environment, revision, plan, prev
         throw new Error('Release prerequisites are incomplete');
     if (before.capability !== plan.capability)
         throw new Error('Release plan capability does not match the database preflight');
-    if(Boolean(before.partitionContract)!==(plan.version===2)||
-      (plan.version===2&&(before.partitionContract!=='restored-corpus-32-v1'||before.corpusReadOnly!==true)))
-        throw new Error('The release plan must explicitly match the restored provisional corpus policy');
+    const partitioned=plan.version!==1;
+    if(Boolean(before.partitionContract)!==partitioned||
+      (partitioned&&(before.partitionContract!=='restored-corpus-32-v1'||before.corpusReadOnly!==true)))
+        throw new Error('The release plan must explicitly match the restored corpus policy');
+    const reviewed=before.reviewedDraft;
+    if(plan.version===3?(!reviewed||['documentId','documentRevision','partitionIndex','reviewSha256','sourceSha256']
+        .some(key=>reviewed[key]!==plan.reviewedDraft[key])):Boolean(reviewed))
+        throw new Error('The protected plan does not match the reviewed draft declaration');
     await runDeployment({ environment, revision, configSha256: before.configSha256, maintenanceOnly: false });
     try {
         return await smoke({ apiBase: target.vars.SOURCE_PROXY_BASE_URL, environment, revision, configSha256: before.configSha256, contractSha256: before.contractSha256, plan });

@@ -16,6 +16,11 @@ const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f
 const sealKeys=['sourceManifestSha256','restoreOwnerId','restorePlanSha256'];
 const sealIsValid=seal=>keys(seal,sealKeys)&&digest(seal.sourceManifestSha256)&&uuid(seal.restoreOwnerId)&&digest(seal.restorePlanSha256);
 const keys=(value,expected)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join('|')===expected.slice().sort().join('|');
+const reviewedDraftKeys=['partitionIndex','documentId','documentRevision','reviewSha256','sourceSha256'];
+const draftIsValid=draft=>keys(draft,reviewedDraftKeys)&&integer(draft.partitionIndex)&&draft.partitionIndex<32&&
+  typeof draft.documentId==='string'&&/^doc_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(draft.documentId)&&
+  integer(draft.documentRevision,1)&&digest(draft.reviewSha256)&&digest(draft.sourceSha256);
+export const reviewedDraftPublicationPolicy='reviewed-draft-v1';
 export const corpusPartitionBinding=index=>index===0?'DB':`CORPUS_DB_${String(index).padStart(2,'0')}`;
 export function parseCorpusPartitionManifest(text){
   if(typeof text!=='string'||text.length>20_000)throw Error('Invalid corpus partition manifest');
@@ -23,6 +28,8 @@ export function parseCorpusPartitionManifest(text){
   const fields=['version','partitionCount','readOnly','sourceManifestSha256','catalogVersion','catalogSha256','restoreOwnerId','restorePlanSha256','documents','publishedDocuments','partitions'];
   const successor=m?.version===2;
   if(successor)fields.push('inheritedSeals');
+  const reviewed=successor&&Object.hasOwn(m,'reviewedDraft');
+  if(reviewed)fields.push('reviewedDraft');
   if(!keys(m,fields)||![1,2].includes(m.version)||m.partitionCount!==32||m.readOnly!==true||
     !digest(m.sourceManifestSha256)||!digest(m.catalogSha256)||!digest(m.restorePlanSha256)||!uuid(m.restoreOwnerId)||
     typeof m.catalogVersion!=='string'||m.catalogVersion.length<1||m.catalogVersion.length>200||
@@ -61,6 +68,8 @@ export function parseCorpusPartitionManifest(text){
   });
   if(!integer(documents)||!integer(published)||documents!==m.documents||published!==m.publishedDocuments||usedSeals.size!==seals.length)
     throw Error('Incomplete corpus partition counts or unused seals');
+  if(reviewed&&(!draftIsValid(m.reviewedDraft)||partitions[m.reviewedDraft.partitionIndex].inheritedSeal||
+    partitions[m.reviewedDraft.partitionIndex].publishedDocuments<1))throw Error('Invalid reviewed draft release declaration');
   return {...m,partitions};
 }
 export function partitionResourceBindings(target,manifest){
@@ -88,16 +97,32 @@ export const partitionProofQuery=`SELECT o.*,
     AND length(p.result_sha256)=64) AS acknowledged_proofs
   FROM beedle_restore_owner o WHERE singleton=1`;
 export const partitionResourceClaimQuery='SELECT owner_id,partition_index,resource_id FROM beedle_restore_resource_claim WHERE singleton=1';
-export function partitionProofProblems(manifest,index,row,claim){
+export const reviewedDraftProofQuery=`SELECT a.document_id AS documentId,a.review_sha256 AS reviewSha256,
+    a.source_sha256 AS sourceSha256,d.document_revision AS documentRevision,a.owner_id AS ownerId,a.plan_sha256 AS planSha256
+  FROM beedle_reviewed_release_draft a JOIN documents d ON d.id=a.document_id
+  JOIN document_source_revisions r ON r.document_id=d.id AND r.source_sha256=a.source_sha256
+  JOIN source_records s ON s.record_id=r.record_id AND s.published_source_revision=r.source_revision
+  WHERE a.singleton=1 AND d.file_type='decision_docx' AND d.ingestion_state='ready' AND d.ingestion_completed_at IS NOT NULL
+    AND d.expected_chunk_count>0 AND d.rejected_at IS NULL AND d.source_r2_key!=''
+    AND d.approved_at IS NOT NULL AND d.searchable_at IS NOT NULL AND d.qc_required_confirmed=1
+    AND a.document_revision=d.document_revision AND d.approved_revision=d.document_revision AND d.published_revision=d.document_revision
+    AND d.approval_policy_version='reviewer-policy-1'
+    AND d.reference_catalog_version=(SELECT active_version FROM legal_catalog_state WHERE singleton=1)
+    AND r.identity_origin='verified_upload'`;
+export function partitionProofProblems(manifest,index,row,claim,draftProof){
   const p=manifest.partitions[index];
   const seal=(manifest.version===2&&p.inheritedSeal)||manifest;
+  const reviewed=manifest.reviewedDraft?.partitionIndex===index?manifest.reviewedDraft:null;
   if(manifest.version===2&&(!claim||claim.owner_id!==seal.restoreOwnerId||
      claim.partition_index!==index||claim.resource_id!==p.resourceId))return ['partition:'+index+':resource_claim'];
   if(!row||row.owner_id!==seal.restoreOwnerId||row.plan_sha256!==seal.restorePlanSha256||
     row.source_manifest_sha256!==seal.sourceManifestSha256||row.catalog_sha256!==manifest.catalogSha256||
     row.partition_index!==index||row.partition_count!==32||row.phase!=='sealed'||row.expected_documents!==p.documents||
     row.expected_published_documents!==p.publishedDocuments||row.actual_documents!==p.documents||row.actual_published!==p.publishedDocuments||
-    row.active_catalog!==manifest.catalogVersion||row.human_approval_rows!==0||row.acknowledged_proofs!==6)return ['partition:'+index+':restoration_proof'];
+    row.active_catalog!==manifest.catalogVersion||row.human_approval_rows!==(reviewed?1:0)||row.acknowledged_proofs!==6)return ['partition:'+index+':restoration_proof'];
+  if(reviewed&&(!draftProof||draftProof.ownerId!==seal.restoreOwnerId||draftProof.planSha256!==seal.restorePlanSha256||
+    ['documentId','documentRevision','reviewSha256','sourceSha256'].some(key=>draftProof[key]!==reviewed[key])))
+    return ['partition:'+index+':reviewed_draft_proof'];
   return [];
 }
 export const corpusReviewCacheProofQuery=`SELECT c.*,
@@ -108,6 +133,11 @@ export const corpusReviewCacheProofQuery=`SELECT c.*,
   FROM beedle_corpus_review_control c WHERE singleton=1`;
 export async function manifestTextFingerprint(text){
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(n=>n.toString(16).padStart(2,'0')).join('');
+}
+export async function assertReviewedDraftRouting(manifest){
+  const draft=manifest.reviewedDraft;
+  if(draft&&Number.parseInt((await manifestTextFingerprint(draft.documentId)).slice(0,8),16)%32!==draft.partitionIndex)
+    throw Error('Reviewed draft does not route to its declared partition');
 }
 export function corpusReviewCacheProblems(manifest,manifestSha,row,policy){
   return !row||row.phase!=='ready'||row.epoch!==manifest.partitions[0].revision||row.policy_version!==policy||

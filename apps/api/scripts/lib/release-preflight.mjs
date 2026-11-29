@@ -6,7 +6,8 @@ import { evaluateReleaseState, fingerprint, releaseProfileId, schemaProblems } f
 import { validateDeployment } from './deployment-config.mjs';
 import { releaseCollectionCoverage } from './release-collection-coverage.mjs';
 import {parseCorpusPartitionManifest,partitionResourceBindings,partitionProofQuery,partitionResourceClaimQuery,partitionProofProblems,
-  corpusReviewCacheProofQuery,corpusReviewCacheProblems,manifestTextFingerprint,corpusPartitionPolicy} from './corpus-partition-contract.mjs';
+  corpusReviewCacheProofQuery,corpusReviewCacheProblems,manifestTextFingerprint,corpusPartitionPolicy,
+  assertReviewedDraftRouting,reviewedDraftProofQuery,reviewedDraftPublicationPolicy} from './corpus-partition-contract.mjs';
 export const contract = JSON.parse(readFileSync(new URL('../../release/contract.json', import.meta.url), 'utf8'));
 const apiRoot = fileURLToPath(new URL('../../', import.meta.url)), require = createRequire(import.meta.url);
 export async function targetFingerprint(config, environment) { return fingerprint({ environment, compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags, main: config.main, target: config.env[environment] }); }
@@ -62,6 +63,7 @@ export async function preflight(config, environment, { execute, configPath } = {
       return{...identity,...await inspectDatabase(inspect,target.vars)};
     }
     const manifest=parseCorpusPartitionManifest(target.vars.CORPUS_PARTITIONS_JSON);
+    await assertReviewedDraftRouting(manifest);
     if(manifest.documents<1||manifest.publishedDocuments<1)throw Error('An empty or entirely held corpus cannot authorize a normal restored release');
     const bindings=partitionResourceBindings(target,manifest);
     if(target.vars.VECTOR_LIFECYCLE_READY!=='false'||target.vars.VECTOR_FILTERS_READY!=='false'||target.ai||target.vectorize?.length||target.queues?.consumers?.length||target.triggers?.crons?.length)
@@ -70,8 +72,11 @@ export async function preflight(config, environment, { execute, configPath } = {
     for(const [index,binding] of bindings.entries()){
       const read=queries=>inspect(queries,binding.binding);
       const report=await inspectDatabase(read,target.vars);
-      const [proofs,claims]=await read(manifest.version===2?[partitionProofQuery,partitionResourceClaimQuery]:[partitionProofQuery]);
-      const problems=partitionProofProblems(manifest,index,proofs?.length===1?proofs[0]:null,claims?.length===1?claims[0]:null);
+      const queries=manifest.version===2?[partitionProofQuery,partitionResourceClaimQuery]:[partitionProofQuery];
+      if(manifest.reviewedDraft?.partitionIndex===index)queries.push(reviewedDraftProofQuery);
+      const [proofs,claims,drafts]=await read(queries);
+      const problems=partitionProofProblems(manifest,index,proofs?.length===1?proofs[0]:null,claims?.length===1?claims[0]:null,
+        drafts?.length===1?drafts[0]:null);
       if(report.corpusRevision!==manifest.partitions[index].revision)problems.push('partition:'+index+':revision');
       if(problems.length)throw Error('Restored corpus release is held: '+problems.join(', '));
       reports.push(report);
@@ -80,13 +85,22 @@ export async function preflight(config, environment, { execute, configPath } = {
     const problems=corpusReviewCacheProblems(manifest,await manifestTextFingerprint(target.vars.CORPUS_PARTITIONS_JSON),cache?.length===1?cache[0]:null,contract.reviewerPolicyVersion);
     if(problems.length)throw Error('Restored corpus release is held: '+problems.join(', '));
     return{...identity,...reports[0],partitionContract:corpusPartitionPolicy.id,partitionCount:32,corpusReadOnly:true,
-      documents:manifest.documents,publishedDocuments:manifest.publishedDocuments,restoreOwnerId:manifest.restoreOwnerId,restorePlanSha256:manifest.restorePlanSha256};
+      documents:manifest.documents,publishedDocuments:manifest.publishedDocuments,restoreOwnerId:manifest.restoreOwnerId,restorePlanSha256:manifest.restorePlanSha256,
+      ...(manifest.reviewedDraft?{reviewedDraft:manifest.reviewedDraft}:{})};
 }
 export async function validatePreviewEvidence(config, revision, report, { now = Date.now() } = {}) {
     validateDeployment(config, 'preview');
-    const partitioned=Boolean(config.env.production.vars.CORPUS_PARTITIONS_JSON);
-    if(partitioned&&(!config.env.preview.vars.CORPUS_PARTITIONS_JSON||report?.partitionContract!==corpusPartitionPolicy.id||report?.partitionCount!==32||report?.corpusReadOnly!==true||report?.publicationPolicy!=='unreviewed-provisional-v1'))
-      throw Error('A matching protected provisional partitioned-preview proof is required');
+    const production=config.env.production.vars.CORPUS_PARTITIONS_JSON;
+    if(production){
+      const preview=config.env.preview.vars.CORPUS_PARTITIONS_JSON;
+      const draft=parseCorpusPartitionManifest(production).reviewedDraft;
+      const previewDraft=preview&&parseCorpusPartitionManifest(preview).reviewedDraft;
+      const sameDraft=draft ? previewDraft&&Object.keys(draft).every(key=>draft[key]===previewDraft[key]) : !previewDraft;
+      if(!preview||!sameDraft||report?.partitionContract!==corpusPartitionPolicy.id||report?.partitionCount!==32||report?.corpusReadOnly!==true||
+        report?.publicationPolicy!==(draft?reviewedDraftPublicationPolicy:'unreviewed-provisional-v1')||
+        (draft&&(report.reviewedDraftSha256!==draft.reviewSha256||report.checks?.reviewedDraft!==true)))
+        throw Error('A matching protected partitioned-preview proof is required');
+    }
     if (!report || report.version !== 1 || report.environment !== 'preview' || report.passed !== true || report.codeRevision !== revision || report.contractSha256 !== await fingerprint(contract) || report.configSha256 !== await targetFingerprint(config, 'preview') || report.capability !== (config.env.preview.vars.VECTOR_LIFECYCLE_READY === 'true' && config.env.preview.vars.VECTOR_FILTERS_READY === 'true' ? 'semantic' : 'lexical_only') || report.preparationOnly === true || !['positive', 'negative', 'filtered', 'source'].every(key => Number.isSafeInteger(report.checks?.[key]) && report.checks[key] >= 1 && report.checks[key] <= 12) || report.checks?.readiness !== true)
         throw new Error('Matching successful isolated-preview evidence is required');
     const age = now - Date.parse(report.completedAt);

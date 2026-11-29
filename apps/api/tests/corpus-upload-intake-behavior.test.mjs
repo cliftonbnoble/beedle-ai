@@ -7,6 +7,7 @@ import { loadTs } from './helpers/load-ts.mjs';
 import { memoryD1 } from './helpers/d1-memory.mjs';
 import { buildCorpusUploadDeployment, inspectCorpusUploadClaims } from '../scripts/lib/corpus-upload-deployment.mjs';
 import { corpusUploadBinding } from '../scripts/lib/corpus-upload-targets.mjs';
+import { reviewedDraftProofQuery } from '../scripts/lib/corpus-partition-contract.mjs';
 
 const { handleCorpusUploadIntake, routeCorpusUpload } = loadTs('src/corpus-upload-intake.ts');
 const { ingestionRequestId } = loadTs('src/services/ingestion-requests.ts');
@@ -228,6 +229,14 @@ test('binds owner approval to exact evidence and publishes only to an isolated s
         assert.equal(count(scratch.sqlite,'corpus_publication_rehearsals'),1);
         assert.equal(sources.writes,2);
         assert.deepEqual(scratch.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+        const {document_revision:revision}=scratch.sqlite.prepare('SELECT document_revision FROM documents WHERE id=?').get(fixture.documentId);
+        scratch.sqlite.exec(readFileSync(new URL('../release/reviewed-release-draft.sql',import.meta.url),'utf8'));
+        scratch.sqlite.prepare('INSERT INTO beedle_reviewed_release_draft VALUES(1,?,?,?,?,?,?)').run(fixture.documentId,revision,
+            review.reviewSha256,evidence.source.sha256,id(71),'c'.repeat(64));
+        const proof=scratch.sqlite.prepare(reviewedDraftProofQuery).get();
+        assert.deepEqual({...proof},{documentId:fixture.documentId,reviewSha256:review.reviewSha256,sourceSha256:evidence.source.sha256,
+            documentRevision:revision,ownerId:id(71),planSha256:'c'.repeat(64)});
+        assert.throws(()=>scratch.sqlite.exec('UPDATE beedle_reviewed_release_draft SET document_revision=500'),/immutable/);
     } finally {target.sqlite.close();scratch.sqlite.close();}
 });
 
