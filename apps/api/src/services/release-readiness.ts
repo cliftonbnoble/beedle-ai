@@ -3,7 +3,7 @@ import { evaluateReleaseState, fingerprint, releaseProfileId, schemaProblems } f
 import type { Env } from '../lib/types';
 import {corpusPartitions,assertCorpusPartitionRevisions} from './corpus-partitions';
 import {inspectCorpusReviewerQueue} from './corpus-review-cache';
-import {partitionProofQuery,partitionProofProblems,corpusPartitionPolicy} from '../../scripts/lib/corpus-partition-contract.mjs';
+import {partitionProofQuery,partitionResourceClaimQuery,partitionProofProblems,corpusPartitionPolicy} from '../../scripts/lib/corpus-partition-contract.mjs';
 /** Administrative probe only. It never creates schema, initializes a catalog or advances jobs. */
 export async function inspectReleaseReadiness(env: Env) {
     try{
@@ -19,12 +19,14 @@ export async function inspectReleaseReadiness(env: Env) {
                 const local={...env,DB:part.database,CORPUS_PARTITIONS_JSON:undefined,CORPUS_COORDINATOR_DB:undefined};
                 const result=await inspectSingleReleaseReadiness(local);
                 const proof=await part.database.prepare(partitionProofQuery).first<Record<string,unknown>>();
-                return{part,result,proof};
+                const claim=layout.manifest.version===2
+                    ?await part.database.prepare(partitionResourceClaimQuery).first<Record<string,unknown>>():null;
+                return{part,result,proof,claim};
             }));
-            for(const {part,result,proof} of batch){
+            for(const {part,result,proof,claim} of batch){
                 if(!result.ready)problems.push('partition:'+part.index+':release_readiness');
                 if(!('corpusRevision' in result)||result.corpusRevision!==part.revision)problems.push('partition:'+part.index+':revision');
-                problems.push(...partitionProofProblems(layout.manifest,part.index,proof));reports.push(result);
+                problems.push(...partitionProofProblems(layout.manifest,part.index,proof,claim));reports.push(result);
             }
         }
         const reviewer=await inspectCorpusReviewerQueue(env);if(!reviewer?.ready)problems.push('corpus_review_cache');
