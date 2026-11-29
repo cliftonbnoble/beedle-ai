@@ -11,10 +11,13 @@ export const searchSessionPolicy={scope:'public-published-corpus-v1',ttlMs:600_0
 const compressedScope = 'public-published-corpus-gzip-v1';
 const browseScope = 'public-browse-corpus-v1';
 const compressedBrowseScope = 'public-browse-corpus-gzip-v1';
+const browseIndexScope = 'public-browse-index-v2';
+const compressedBrowseIndexScope = 'public-browse-index-gzip-v2';
+const browseScopes = [browseScope, compressedBrowseScope, browseIndexScope, compressedBrowseIndexScope];
 const browseCapacity = { sessions: 16, bytes: 2 * 1024 * 1024 };
 type SessionKind = 'search' | 'debug' | 'browse';
 type Row={id:string;secret:string;request_hash:string;scope:string;ranking_version:string;corpus_revision:number;payload_json:string;expires_at:number};
-type Snapshot={results:Array<{documentId:string;corpusTier:string;[key:string]:unknown}>;[key:string]:unknown};
+type Snapshot={results:Array<{documentId:string;corpusTier?:string;[key:string]:unknown}>;[key:string]:unknown};
 type Input=SearchRequest&{queryType?:string};
 const encode=new TextEncoder();
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -51,7 +54,7 @@ async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>, k
   const json = JSON.stringify(payload);
   const raw = encode.encode(json);
   if (raw.byteLength <= searchSessionPolicy.maxBytes) {
-    return { json, bytes: raw.byteLength, scope: kind === 'browse' ? browseScope : searchSessionPolicy.scope };
+    return { json, bytes: raw.byteLength, scope: kind === 'browse' ? browseIndexScope : searchSessionPolicy.scope };
   }
   if (raw.byteLength > searchSessionPolicy.maxExpandedBytes) throw snapshotTooLarge();
 
@@ -66,11 +69,11 @@ async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>, k
     binary.push(String.fromCharCode(...compressed.subarray(offset, offset + 8192)));
   }
   const stored = JSON.stringify(btoa(binary.join('')));
-  return { json: stored, bytes: stored.length, scope: kind === 'browse' ? compressedBrowseScope : compressedScope };
+  return { json: stored, bytes: stored.length, scope: kind === 'browse' ? compressedBrowseIndexScope : compressedScope };
 }
 
 async function parseSnapshot(row: Row): Promise<Snapshot> {
-  if (row.scope === searchSessionPolicy.scope || row.scope === browseScope) return JSON.parse(row.payload_json) as Snapshot;
+  if (row.scope === searchSessionPolicy.scope || row.scope === browseScope || row.scope === browseIndexScope) return JSON.parse(row.payload_json) as Snapshot;
   try {
     const encoded: unknown = JSON.parse(row.payload_json);
     if (typeof encoded !== 'string') throw new Error('Invalid compressed snapshot');
@@ -120,9 +123,9 @@ export async function createSearchSession(env:Env,input:Input,kind:SessionKind,s
   // fraction of the coordinator's storage and session capacity.
   const browseLimit=kind==='browse'?` AND EXISTS(SELECT 1 FROM (
     SELECT COUNT(*) AS sessions, COALESCE(SUM(payload_bytes),0) AS bytes
-    FROM search_sessions WHERE scope IN (?,?)
+    FROM search_sessions WHERE scope IN (?,?,?,?)
   ) WHERE sessions < ? AND bytes+? <= ?)`:'';
-  const capacityBindings=kind==='browse'?[browseScope,compressedBrowseScope,browseCapacity.sessions,bytes,browseCapacity.bytes]:[];
+  const capacityBindings=kind==='browse'?[...browseScopes,browseCapacity.sessions,bytes,browseCapacity.bytes]:[];
   const inserted=await env.DB.prepare(`INSERT INTO search_sessions(id,secret,request_hash,scope,ranking_version,corpus_revision,payload_json,payload_bytes,created_at,expires_at)
    SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)=? AND EXISTS(SELECT 1 FROM search_session_capacity WHERE singleton=1 AND reserved_count<? AND reserved_bytes+?<=?)${browseLimit} RETURNING id`).bind(id,secret,row.request_hash,row.scope,row.ranking_version,revision,json,bytes,now,row.expires_at,revision,searchSessionPolicy.totalSessions,bytes,searchSessionPolicy.totalBytes,...capacityBindings).first();
   if(!inserted){if(await searchCorpusRevision(env)!==revision)expired();throw new SearchIndexUnavailableError('Search pagination is temporarily at capacity. Please retry shortly.');}
@@ -134,7 +137,7 @@ export async function readSearchSession(env:Env,input:Input,kind:SessionKind) {
   const row=await env.DB.prepare('SELECT * FROM search_sessions WHERE id=? AND expires_at>?').bind(parts[1],Date.now()).first<Row>();
   if(!row||row.ranking_version!==rankingVersionFor(env))expired();
   if(row.request_hash!==await hmac(row.secret,requestIdentity(input,kind,env)))throw new RequestConflictError('Search cursor does not match this query, filters, or result format. Run the search again.');
-  const scopes=kind==='browse'?[browseScope,compressedBrowseScope]:[searchSessionPolicy.scope,compressedScope];
+  const scopes=kind==='browse'?browseScopes:[searchSessionPolicy.scope,compressedScope];
   if(!scopes.includes(row.scope))expired();
   if(await cursor(row,Number(parts[2]))!==input.cursor)throw new RequestValidationError('Invalid search cursor');
   if(await searchCorpusRevision(env)!==row.corpus_revision)expired();
