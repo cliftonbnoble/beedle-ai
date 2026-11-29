@@ -14,8 +14,9 @@ test("ingest upload and parser paths have practical size guards", async () => {
 
   assert.match(route, /const maxIngestUploadBytes = 15 \* 1024 \* 1024/);
   assert.match(route, /request\.headers\.get\("content-length"\)/);
-  assert.match(route, /file\.size > maxIngestUploadBytes/);
-  assert.match(route, /fileBuffer\.byteLength > maxIngestUploadBytes/);
+  assert.match(route, /maxFileBytes = maxIngestUploadBytes/);
+  assert.match(route, /file\.size > maxFileBytes/);
+  assert.match(route, /fileBuffer\.byteLength > maxFileBytes/);
   assert.match(route, /status: 413/);
   // The JSON ingest path must also reject oversized bodies via content-length before
   // request.json() loads the whole base64 payload into memory.
@@ -31,5 +32,6 @@ test("ingest upload and parser paths have practical size guards", async () => {
   assert.doesNotMatch(parser, /unzipSync/);
   assert.match(route, /await readLimitedFormData\(request, maxMultipartEnvelopeBytes\)/);
   assert.doesNotMatch(route, /request\.formData\(|bytesToBase64/);
-  assert.match(route, /await ingestDocumentBytes\(env, payload, new Uint8Array\(fileBuffer\)\)/);
+  assert.match(route, /return handleMultipartUpload\(request,\(payload,bytes\)=>ingestDocumentBytes\(env,payload,bytes\),forcedType\)/);
+  assert.match(route, /await upload\(payload, new Uint8Array\(fileBuffer\)\)/);
 });

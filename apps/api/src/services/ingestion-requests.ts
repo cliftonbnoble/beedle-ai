@@ -1,6 +1,6 @@
 import {validatedStoredJson} from '../lib/stored-json';
 import { sha256Bytes } from '../lib/digests';
-import { RequestConflictError, RequestValidationError } from '../lib/http';
+import { RequestConflictError, RequestQuotaError, RequestValidationError, ServiceUnavailableError } from '../lib/http';
 import type { Env } from '../lib/types';
 import { ingestionKeySchema,ingestionReceiptResultSchemaV1,type IngestionReceiptResultV1,type IngestDocumentInput } from '@beedle/shared';
 type Input = Omit<IngestDocumentInput, 'sourceFile'> & {
@@ -29,7 +29,14 @@ export class IngestionInProgress extends Error {
     constructor(readonly receipt: IngestionReceipt) { super('Ingestion is in progress'); }
 }
 const digest = (value: unknown) => sha256Bytes(new TextEncoder().encode(JSON.stringify(value)));
-export async function ingestionRequestId(operation: string, key: string) { return digest(['ingestion/deployment/1', operation, ingestionKeySchema.parse(key)]); }
+export async function ingestionRequestId(operation: string, key: string, scope: 'deployment' | 'corpus-intake' = 'deployment') {
+    return digest([`ingestion/${scope}/1`, operation, ingestionKeySchema.parse(key)]);
+}
+export interface IntakeReservation {
+    requestId: string;
+    documentId: string;
+    storageGuardBytes: number;
+}
 export function parseIngestionReceiptResult(raw:string,receipt:Pick<IngestionReceipt,'document_id'|'request_id'|'record_id'|'source_revision'|'source_sha256'|'predecessor_document_id'>):IngestionReceiptResultV1 {
     const value=validatedStoredJson(ingestionReceiptResultSchemaV1,raw);
     const identity=value.sourceIdentity;
@@ -60,13 +67,51 @@ export async function readIngestionStatus(env: Env, requestId: string) {
 export interface IngestionAttempt {
     receipt: IngestionReceipt;
     env: Env;
+    intake?: IntakeReservation;
     completion(result: {
         chunkCount: number;
         extractionStatus: string;
     }): D1PreparedStatement[];
 }
-export async function beginIngestion(env: Env, input: Input, sourceSha256: string): Promise<IngestionAttempt> {
-    const requestId = await ingestionRequestId(input.fileType, input.idempotencyKey!);
+
+// A retained intake may have thousands of index entries. Remove its leaves in
+// bounded statements so a single cascading delete does not have to rewrite all
+// of its indexes at once. Every caller supplies the current attempt's fenced DB.
+async function removeIntakePreparingDocument(db: D1Database, documentId: string): Promise<boolean> {
+    const sql = [
+        'DELETE FROM document_chunks WHERE id IN (SELECT id FROM document_chunks WHERE document_id=? ORDER BY id LIMIT 64)',
+        `DELETE FROM section_paragraphs WHERE id IN (SELECT p.id FROM section_paragraphs p
+         JOIN document_sections s ON s.id=p.section_id WHERE s.document_id=? ORDER BY p.id LIMIT 64)`,
+        'DELETE FROM document_sections WHERE id IN (SELECT id FROM document_sections WHERE document_id=? ORDER BY id LIMIT 64)',
+    ];
+    const preparing = await db.prepare("SELECT id FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1")
+        .bind(documentId).first<{id:string}>();
+    if (!preparing) return false;
+    let pagesWritten = 0;
+    for (const statement of sql) {
+        const page = db.prepare(statement + ' RETURNING id').bind(documentId);
+        for (;;) {
+            const result = await page.all<{id:string}>();
+            const count = result.results.length;
+            if (!result.success || count > 64)
+                throw new Error('Intake cleanup was not acknowledged');
+            if (count > 0) {
+                if (++pagesWritten > 64) throw new Error('Intake cleanup reached its per-attempt budget');
+                // D1 can reject bursts of index maintenance within a rolling ten-second window.
+                await new Promise<void>(resolve=>setTimeout(resolve,1500));
+            }
+            if (count < 64) break;
+        }
+    }
+    const removed = await db.prepare("DELETE FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1 RETURNING id")
+        .bind(documentId).first<{id:string}>();
+    return removed?.id === documentId;
+}
+
+export async function beginIngestion(env: Env, input: Input, sourceSha256: string, intake?: IntakeReservation): Promise<IngestionAttempt> {
+    const requestId = await ingestionRequestId(input.fileType, input.idempotencyKey!, intake ? 'corpus-intake' : 'deployment');
+    if (intake && (intake.requestId !== requestId || input.revisionOf))
+        throw new RequestValidationError('Invalid corpus intake reservation');
     const fingerprint = await digest([1, input.fileType, input.jurisdiction, input.title, input.citation, input.decisionDate ?? null,
         input.sourceFile.filename, input.sourceFile.mimeType, input.performVectorUpsert, sourceSha256, input.revisionOf ?? null]);
     let receipt = await env.DB.prepare('SELECT * FROM ingestion_requests WHERE request_id=?').bind(requestId).first<IngestionReceipt>();
@@ -91,7 +136,7 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
             recordId = parent.record_id;
             revision = parent.source_revision + 1;
         }
-        const documentId = `doc_${crypto.randomUUID()}`, now = new Date().toISOString();
+        const documentId = intake?.documentId ?? `doc_${crypto.randomUUID()}`, now = new Date().toISOString();
         await env.DB.prepare(`INSERT INTO ingestion_requests(request_id,operation,fingerprint,source_sha256,document_id,source_key,record_id,source_revision,
    predecessor_document_id,predecessor_revision,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'retryable',?,?) ON CONFLICT(request_id) DO NOTHING`)
             .bind(requestId, input.fileType, fingerprint, sourceSha256, documentId, `ingestion/${requestId}/source`, recordId ?? documentId, revision, input.revisionOf?.documentId ?? null, input.revisionOf?.expectedRevision ?? null, now, now).run();
@@ -99,19 +144,42 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
     }
     if (!receipt)
         throw new Error('Ingestion reservation unavailable');
+    if (intake && receipt.document_id !== intake.documentId)
+        throw new RequestConflictError('Stored ingestion receipt differs from the routed document');
     if (receipt.fingerprint !== fingerprint)
         throw new RequestConflictError('Idempotency key was already used for different source bytes or metadata');
     if (receipt.state === 'complete')
-        return { receipt, env, completion: () => [] };
+        return { receipt, env, intake, completion: () => [] };
     if (receipt.state === 'conflict')
         throw new RequestConflictError('Ingestion predecessor changed; use a new key after reviewing the current source revision');
     const token = crypto.randomUUID(), now = new Date().toISOString(), expires = new Date(Date.now() + 180000).toISOString();
-    const claimed = await env.DB.prepare(`UPDATE ingestion_requests SET owner_token=?,lease_expires_at=?,state='processing',updated_at=?
- WHERE request_id=? AND (state='retryable' OR (state='processing' AND COALESCE(julianday(lease_expires_at),0)<=julianday(?))) RETURNING *`)
-        .bind(token, expires, now, requestId, now).first<IngestionReceipt>();
+    const exclusive = intake ? `AND NOT EXISTS(SELECT 1 FROM ingestion_requests active
+        WHERE active.state='processing' AND active.request_id!=? AND julianday(active.lease_expires_at)>julianday(?))` : '';
+    const claim = env.DB.prepare(`UPDATE ingestion_requests SET owner_token=?,lease_expires_at=?,state='processing',updated_at=?
+ WHERE request_id=? AND (state='retryable' OR (state='processing' AND COALESCE(julianday(lease_expires_at),0)<=julianday(?)))
+ ${exclusive} RETURNING *`).bind(token, expires, now, requestId, now, ...(intake ? [requestId, now] : []));
+    const admitted = intake ? await claim.all<IngestionReceipt>() : undefined;
+    const claimed = admitted ? admitted.results[0] : await claim.first<IngestionReceipt>();
+    if (admitted && (!admitted.success || admitted.results.length > 1))
+        throw new ServiceUnavailableError('The intake writer was not acknowledged');
+    if (intake && !claimed) {
+        const current = await env.DB.prepare('SELECT * FROM ingestion_requests WHERE request_id=?').bind(requestId).first<IngestionReceipt>();
+        if (current?.state === 'complete') return { receipt:current, env, intake, completion:()=>[] };
+        if (current?.state === 'processing' && (current.lease_expires_at ?? '') > now)
+            throw new IngestionInProgress(current);
+        throw new RequestQuotaError('Another upload owns this intake partition. Try again once it finishes.', 15);
+    }
     if (!claimed)
         throw new IngestionInProgress(receipt);
     receipt = claimed;
+    if (intake) {
+        // A previous writer may have grown the shard between the first read and this claim.
+        const bytes = admitted?.meta.size_after;
+        if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1 || bytes >= intake.storageGuardBytes) {
+            await releaseIngestion(env,receipt);
+            throw new ServiceUnavailableError('The intake partition is held for a capacity check');
+        }
+    }
     const guard = () => env.DB.prepare(`INSERT INTO ingestion_write_guard(singleton) SELECT CASE WHEN EXISTS(
  SELECT 1 FROM ingestion_requests WHERE request_id=? AND owner_token=? AND state='processing'
  AND julianday(lease_expires_at)>julianday('now')) THEN 1 ELSE 0 END ON CONFLICT(singleton) DO NOTHING`).bind(requestId, token);
@@ -169,7 +237,17 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
             await env.DB.prepare("UPDATE ingestion_requests SET state='conflict',owner_token=NULL,lease_expires_at=NULL WHERE request_id=? AND owner_token=?").bind(requestId, token).run();
             throw new RequestConflictError('Unfinished ingestion was edited; preserve it for manual reconciliation');
         }
-        await DB.prepare("DELETE FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1").bind(receipt.document_id).run();
+        if (intake) {
+            try {
+                if (!await removeIntakePreparingDocument(DB,receipt.document_id))
+                    throw new RequestConflictError('The staged intake changed during recovery');
+            } catch (error) {
+                await releaseIngestion(env,receipt);
+                throw error;
+            }
+        } else {
+            await DB.prepare("DELETE FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1").bind(receipt.document_id).run();
+        }
     }
     if (receipt.predecessor_document_id) {
         const parent = await env.DB.prepare(`SELECT d.document_revision,r.source_revision,(SELECT MAX(source_revision) FROM document_source_revisions WHERE record_id=r.record_id) AS latest FROM documents d JOIN document_source_revisions r ON r.document_id=d.id WHERE d.id=?`).bind(receipt.predecessor_document_id).first<{
@@ -183,7 +261,7 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
         }
     }
     const current = receipt;
-    return { receipt, env: attempt, completion(result: {
+    return { receipt, env: attempt, intake, completion(result: {
             chunkCount: number;
             extractionStatus: string;
         }) {

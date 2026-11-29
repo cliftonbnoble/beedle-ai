@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { reviewedDraftPublicationPolicy } from './corpus-partition-contract.mjs';
 const id = z.string().min(1).max(160), sha = z.string().regex(/^[a-f0-9]{64}$/);
 const scopeText = z.string().min(1).max(200);
 const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => { const date = new Date(value); return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value; }, 'Use a valid calendar date');
@@ -13,7 +14,11 @@ const provisionalFilters=canaryFilters.innerType().extend({approvedOnly:z.litera
   .refine(scope=>!scope.fromDate||!scope.toDate||scope.fromDate<=scope.toDate,'Date scope must be ordered');
 const restoredPlan=z.object({version:z.literal(2),capability:z.literal('lexical_only'),corpusMode:z.literal('trusted_plus_provisional'),
   publicationPolicy:z.literal('unreviewed-provisional-v1'),cases:z.array(searchCase.extend({filters:provisionalFilters})).min(3).max(12),sources}).strict();
-export const smokePlanSchema=z.discriminatedUnion('version',[legacyPlan,restoredPlan]);
+const reviewedPlan=restoredPlan.extend({version:z.literal(3),publicationPolicy:z.literal(reviewedDraftPublicationPolicy),
+    reviewedDraft:z.object({documentId:z.string().regex(/^doc_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/),
+        partitionIndex:z.number().int().min(0).max(31),documentRevision:z.number().int().positive().safe(),
+        reviewSha256:sha,sourceSha256:sha,searchQuery:z.string().trim().min(3).max(2000)}).strict()});
+export const smokePlanSchema=z.discriminatedUnion('version',[legacyPlan,restoredPlan,reviewedPlan]);
 export function readSmokePlan(plan) {
     plan = smokePlanSchema.parse(plan);
     for (const category of ['positive', 'negative', 'filtered'])
@@ -31,6 +36,8 @@ export function readSmokePlan(plan) {
 }
 export async function semanticSmoke({ apiBase, environment, revision, configSha256, contractSha256, plan, fetchImpl = fetch }) {
     plan = readSmokePlan(plan);
+    const partitioned=plan.version!==1;
+    const draft=plan.version===3?plan.reviewedDraft:null;
     const url = new URL(apiBase);
     if (url.username || url.password || url.search || url.hash || url.pathname !== '/' || (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && url.protocol !== 'https:'))
         throw new Error('An explicit API origin is required');
@@ -60,15 +67,17 @@ export async function semanticSmoke({ apiBase, environment, revision, configSha2
         return { response, bytes: Buffer.concat(parts) };
     }
     async function readiness() { const { bytes } = await request('/admin/release-readiness'); const state = JSON.parse(bytes.toString('utf8')); if (!state.ready || state.environment !== environment || state.codeRevision !== revision || state.configSha256 !== configSha256 || state.contractSha256 !== contractSha256 || state.capability !== plan.capability ||
-      (plan.version===2&&(state.partitionContract!=='restored-corpus-32-v1'||state.partitionCount!==32||state.corpusReadOnly!==true)))
+      (partitioned&&(state.partitionContract!=='restored-corpus-32-v1'||state.partitionCount!==32||state.corpusReadOnly!==true||
+        state.reviewedDraftSha256!==(draft?.reviewSha256))))
         throw new Error('Candidate identity, schema, backfill or capability mismatch'); return state; }
     const before = await readiness(), checks = { readiness: true, positive: 0, negative: 0, filtered: 0, source: 0 };
     for (const row of plan.cases) {
-        const { bytes } = await request('/search', { query: row.query, filters: row.filters, limit: 10,...(plan.version===2?{corpusMode:plan.corpusMode}:{}) });
+        const { bytes } = await request('/search', { query: row.query, filters: row.filters, limit: 10,...(partitioned?{corpusMode:plan.corpusMode}:{}) });
         const body = JSON.parse(bytes.toString('utf8'));
         if (!Array.isArray(body.results) || body.corpusRevision !== String(before.corpusRevision))
             throw new Error('Search contract or corpus revision changed');
-        if(plan.version===2&&body.results.some(result=>result.corpusTier!=='provisional'))throw Error('Restored smoke requires truthful provisional result labels');
+        if(partitioned&&body.results.some(result=>result.corpusTier!==(draft&&result.documentId===draft.documentId?'trusted':'provisional')))
+            throw Error('Restored smoke requires truthful provisional result labels and the exact reviewed draft label');
         const actual = [...new Set(body.results.map(result => result.documentId))].sort(), expected = [...new Set(row.expectedDocumentIds)].sort();
         if (JSON.stringify(actual) !== JSON.stringify(expected))
             throw new Error('Search semantic smoke identity mismatch');
@@ -80,9 +89,22 @@ export async function semanticSmoke({ apiBase, environment, revision, configSha2
             throw new Error('Original source smoke failed');
         checks.source++;
     }
+    if(draft){
+        const {bytes}=await request('/search',{query:draft.searchQuery,filters:{approvedOnly:true,documentIds:[draft.documentId]},
+            limit:10,corpusMode:'trusted_only'});
+        const body=JSON.parse(bytes.toString('utf8'));
+        if(body.corpusRevision!==String(before.corpusRevision)||!Array.isArray(body.results)||!body.results.length||
+            body.results.some(result=>result.documentId!==draft.documentId||result.corpusTier!=='trusted'))
+            throw Error('Reviewed draft is absent from trusted preview search or its exact filter escaped');
+        const original=await request('/source/'+encodeURIComponent(draft.documentId),undefined,512*1024);
+        if(original.response.headers.has('x-beedle-source-fallback')||createHash('sha256').update(original.bytes).digest('hex')!==draft.sourceSha256)
+            throw Error('Reviewed draft original source smoke failed');
+        checks.reviewedDraft=true;
+    }
     const after = await readiness();
     if (after.corpusRevision !== before.corpusRevision)
         throw new Error('Corpus changed across smoke checks; repeat on a stable snapshot');
     return { version: 1, passed: true, environment, codeRevision: revision, configSha256, contractSha256, capability: plan.capability, corpusRevision: before.corpusRevision, checks, completedAt: new Date().toISOString(),
-      ...(plan.version===2?{partitionContract:before.partitionContract,partitionCount:32,corpusReadOnly:true,publicationPolicy:plan.publicationPolicy}:{}) };
+      ...(partitioned?{partitionContract:before.partitionContract,partitionCount:32,corpusReadOnly:true,publicationPolicy:plan.publicationPolicy}:{}),
+      ...(draft?{reviewedDraftSha256:draft.reviewSha256}:{}) };
 }

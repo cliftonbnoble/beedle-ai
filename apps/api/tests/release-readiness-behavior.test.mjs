@@ -255,6 +255,39 @@ test('provisional delivery is explicit, checks review labels and cannot reuse a 
  await assert.rejects(executeRelease({config:previewConfig(),environment:'preview',revision:vars.RELEASE_REVISION,plan},
   {inspect:async()=>({ready:true,capability:'lexical_only'}),runDeployment:async()=>{deployed++;}}),/explicitly match/);assert.equal(deployed,0);
 });
+test('reviewed draft smoke proves trusted search and exact original bytes without accepting a different draft',async()=>{
+ const {createHash}=await import('node:crypto');const f=smokeFixture();
+ const id='doc_12345678-1234-1234-1234-123456789abc';
+ const draft={documentId:id,documentRevision:2,partitionIndex:3,reviewSha256:'d'.repeat(64),sourceSha256:f.plan.sources[0].sha256,searchQuery:'reviewed decision'};
+ const plan={...f.plan,version:3,publicationPolicy:'reviewed-draft-v1',corpusMode:'trusted_plus_provisional',reviewedDraft:draft};
+ for(const row of plan.cases)row.filters={...row.filters,approvedOnly:false};
+ plan.sources[0].sha256=draft.sourceSha256=createHash('sha256').update(f.original).digest('hex');
+ const state={...f.readiness,partitionContract:'restored-corpus-32-v1',partitionCount:32,corpusReadOnly:true,reviewedDraftSha256:draft.reviewSha256};
+ let reviewedTier='trusted', reviewedResult=id, original=f.original;
+ const fetchImpl=async(url,init)=>{
+    if(url.pathname.includes('readiness'))return Response.json(state);
+    if(url.pathname.includes('/source/'))return new Response(url.pathname.endsWith(id)?original:f.original);
+    const request=JSON.parse(init.body);
+    if(request.corpusMode==='trusted_only'){
+        assert.deepEqual(request.filters,{approvedOnly:true,documentIds:[id]});
+        return Response.json({corpusRevision:'42',results:[{documentId:reviewedResult,corpusTier:reviewedTier}]});
+    }
+    return Response.json({corpusRevision:'42',results:request.query==='unmatched nonsense'?[]:[{documentId:'doc-positive',corpusTier:'provisional'}]});
+ };
+ const options={apiBase:'http://127.0.0.1:8820',environment:'preview',revision:vars.RELEASE_REVISION,configSha256:vars.RELEASE_CONFIG_SHA256,
+    contractSha256:'c'.repeat(64),plan,fetchImpl};
+ const result=await semanticSmoke(options);
+ assert.equal(result.reviewedDraftSha256,draft.reviewSha256);assert.equal(result.checks.reviewedDraft,true);
+ reviewedTier='provisional';await assert.rejects(semanticSmoke(options),/trusted preview search/);reviewedTier='trusted';
+ reviewedResult='doc-other';await assert.rejects(semanticSmoke(options),/trusted preview search/);reviewedResult=id;
+ original='mismatched original';await assert.rejects(semanticSmoke(options),/original source smoke/);original=f.original;
+ state.reviewedDraftSha256='e'.repeat(64);await assert.rejects(semanticSmoke(options),/mismatch/);
+ const {executeRelease}=await import('../scripts/deploy-environment.mjs');let deployed=0;
+ await assert.rejects(executeRelease({config:previewConfig(),environment:'preview',revision:vars.RELEASE_REVISION,plan},
+    {inspect:async()=>({ready:true,capability:'lexical_only',partitionContract:'restored-corpus-32-v1',corpusReadOnly:true,
+        reviewedDraft:{...draft,reviewSha256:'f'.repeat(64)}}),runDeployment:async()=>{deployed++;}}),/does not match/);
+ assert.equal(deployed,0);
+});
 test('populated additive migrations preserve source identity and legacy holds, then the prior reader still works', async () => {
     const { DB, sqlite } = memoryD1({ migrationThrough: 30 });
     try {

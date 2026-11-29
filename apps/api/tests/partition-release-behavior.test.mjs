@@ -5,8 +5,10 @@ import {createHash} from 'node:crypto';
 import {createPartitionFixture} from './helpers/corpus-partitions.mjs';
 import {readyReviewerQueue} from './helpers/reviewer-queue.mjs';
 import {loadTs} from './helpers/load-ts.mjs';
-import {contract,preflight} from '../scripts/lib/release-preflight.mjs';
-import {corpusPartitionPolicy,parseCorpusPartitionManifest,partitionProofQuery,partitionIntegrityCommands,partitionResourceClaimQuery} from '../scripts/lib/corpus-partition-contract.mjs';
+import {contract,preflight,targetFingerprint,validatePreviewEvidence} from '../scripts/lib/release-preflight.mjs';
+import {fingerprint} from '../scripts/lib/release-contract.mjs';
+import {corpusPartitionPolicy,parseCorpusPartitionManifest,partitionProofQuery,partitionIntegrityCommands,partitionResourceClaimQuery,
+ assertReviewedDraftRouting,partitionProofProblems,reviewedDraftProofQuery} from '../scripts/lib/corpus-partition-contract.mjs';
 const {corpusRestorationSql}=loadTs('src/services/corpus-restoration-schema.ts');
 const {corpusReviewCacheSql}=loadTs('src/services/corpus-review-cache.ts');
 const {inspectReleaseReadiness}=loadTs('src/services/release-readiness.ts');
@@ -133,5 +135,47 @@ test('successor declarations reject duplicate resources, invalid seal indices an
    tamper(m);
    assert.throws(()=>parseCorpusPartitionManifest(JSON.stringify(m)));
   }
+ }finally{f.close();}
+});
+
+test('a reviewed successor allows one exact sealed draft and preserves zero approvals on inherited partitions',async()=>{
+ const f=await setup({successor:true});try{
+  const raw=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+  let documentId;
+  do documentId='doc_'+crypto.randomUUID(); while (Number.parseInt(hash(documentId).slice(0,8),16)%32!==0);
+  raw.reviewedDraft={partitionIndex:0,documentId,documentRevision:2,reviewSha256:hash('review'),sourceSha256:hash('source')};
+  const manifest=parseCorpusPartitionManifest(JSON.stringify(raw));await assertReviewedDraftRouting(manifest);
+  const {sqlite}=f.stores[0];
+  const proof={...sqlite.prepare(partitionProofQuery).get(),human_approval_rows:1};
+  const claim=sqlite.prepare(partitionResourceClaimQuery).get();
+  const draft={...manifest.reviewedDraft,ownerId:manifest.restoreOwnerId,planSha256:manifest.restorePlanSha256};
+  assert.deepEqual(partitionProofProblems(manifest,0,proof,claim,draft),[]);
+  for(const drift of [{...draft,reviewSha256:hash('another review')},{...draft,sourceSha256:hash('another source')},
+   {...draft,documentRevision:3},{...draft,documentId:'doc_'+crypto.randomUUID()},null]){
+    assert.deepEqual(partitionProofProblems(manifest,0,proof,claim,drift),['partition:0:reviewed_draft_proof']);
+  }
+  assert.deepEqual(partitionProofProblems(manifest,0,{...proof,human_approval_rows:2},claim,draft),['partition:0:restoration_proof']);
+  assert.deepEqual(partitionProofProblems(f.manifest,0,proof,claim,draft),['partition:0:restoration_proof']);
+  const inherited=f.stores[1].sqlite;
+  assert.deepEqual(partitionProofProblems(manifest,1,{...inherited.prepare(partitionProofQuery).get(),human_approval_rows:1},
+   inherited.prepare(partitionResourceClaimQuery).get()),['partition:1:restoration_proof']);
+  const oldDraft={...raw.reviewedDraft,partitionIndex:1};
+  assert.throws(()=>parseCorpusPartitionManifest(JSON.stringify({...raw,reviewedDraft:oldDraft})),/reviewed draft/);
+  await assert.rejects(assertReviewedDraftRouting({...manifest,reviewedDraft:oldDraft}),/route/);
+  sqlite.exec(readFileSync(new URL('../release/reviewed-release-draft.sql',import.meta.url),'utf8'));
+  assert.equal(sqlite.prepare(reviewedDraftProofQuery).get(),undefined);
+  const preview=f.config.env.preview.vars;
+  preview.CORPUS_PARTITIONS_JSON=JSON.stringify(raw);
+  f.config.env.production.vars.CORPUS_PARTITIONS_JSON=preview.CORPUS_PARTITIONS_JSON;
+  const revision='a'.repeat(40);
+  const report={version:1,environment:'preview',passed:true,codeRevision:revision,contractSha256:await fingerprint(contract),
+   configSha256:await targetFingerprint(f.config,'preview'),capability:'lexical_only',partitionContract:corpusPartitionPolicy.id,
+   partitionCount:32,corpusReadOnly:true,publicationPolicy:'reviewed-draft-v1',reviewedDraftSha256:raw.reviewedDraft.reviewSha256,
+   checks:{readiness:true,positive:1,negative:1,filtered:1,source:1,reviewedDraft:true},completedAt:new Date().toISOString()};
+  assert.equal(await validatePreviewEvidence(f.config,revision,report),report);
+  await assert.rejects(validatePreviewEvidence(f.config,revision,{...report,reviewedDraftSha256:hash('different')}),/preview proof/);
+  await assert.rejects(validatePreviewEvidence(f.config,revision,{...report,checks:{...report.checks,reviewedDraft:false}}),/preview proof/);
+  f.config.env.production.vars.CORPUS_PARTITIONS_JSON=JSON.stringify({...raw,reviewedDraft:{...raw.reviewedDraft,sourceSha256:hash('different')}});
+  await assert.rejects(validatePreviewEvidence(f.config,revision,report),/preview proof/);
  }finally{f.close();}
 });

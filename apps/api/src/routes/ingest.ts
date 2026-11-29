@@ -9,7 +9,6 @@ import { readJson, json, toErrorResponse, RequestValidationError } from "../lib/
 import type { Env } from "../lib/types";
 
 const maxIngestUploadBytes = 15 * 1024 * 1024;
-const maxMultipartEnvelopeBytes = maxIngestUploadBytes + 1024 * 1024;
 // The JSON ingest body carries the source file as base64 (~4/3 the binary size) plus small
 // metadata fields. Cap the envelope so an oversized body is rejected before request.json()
 // loads it all into memory. Both JSON and multipart also enforce streamed limits.
@@ -43,10 +42,20 @@ export async function handleIngestMultipart(
   env: Env,
   forcedType?: "decision_docx" | "law_pdf"
 ): Promise<Response> {
+  return handleMultipartUpload(request,(payload,bytes)=>ingestDocumentBytes(env,payload,bytes),forcedType);
+}
+
+export async function handleMultipartUpload(
+  request: Request,
+  upload: (payload: z.output<typeof ingestDocumentMetadataSchema>, bytes: Uint8Array)=>ReturnType<typeof ingestDocumentBytes>,
+  forcedType?: "decision_docx" | "law_pdf",
+  maxFileBytes = maxIngestUploadBytes,
+): Promise<Response> {
   try {
+    const maxMultipartEnvelopeBytes = maxFileBytes + 1024 * 1024;
     const contentLength = Number(request.headers.get("content-length") || "0");
     if (Number.isFinite(contentLength) && contentLength > maxMultipartEnvelopeBytes) {
-      return json({ error: `Upload is too large. Maximum file size is ${maxIngestUploadBytes} bytes.` }, { status: 413 });
+      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.` }, { status: 413 });
     }
 
     const formData = await readLimitedFormData(request, maxMultipartEnvelopeBytes);
@@ -54,8 +63,8 @@ export async function handleIngestMultipart(
     if (!(file instanceof File) || formData.getAll("file").length !== 1) {
       return json({ error: "file is required" }, { status: 400 });
     }
-    if (file.size > maxIngestUploadBytes) {
-      return json({ error: `Upload is too large. Maximum file size is ${maxIngestUploadBytes} bytes.` }, { status: 413 });
+    if (file.size > maxFileBytes) {
+      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.` }, { status: 413 });
     }
 
     const allowed=new Set(['file','filename','mimeType','decisionDate','jurisdiction','title','citation','performVectorUpsert','fileType','idempotencyKey','revisionOf']);
@@ -81,11 +90,11 @@ export async function handleIngestMultipart(
     });
 
     const fileBuffer = await file.arrayBuffer();
-    if (fileBuffer.byteLength > maxIngestUploadBytes) {
-      return json({ error: `Upload is too large. Maximum file size is ${maxIngestUploadBytes} bytes.` }, { status: 413 });
+    if (fileBuffer.byteLength > maxFileBytes) {
+      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.` }, { status: 413 });
     }
 
-    const result = await ingestDocumentBytes(env, payload, new Uint8Array(fileBuffer));
+    const result = await upload(payload, new Uint8Array(fileBuffer));
     return json(result, { status: 201 });
   } catch (error) {
     if(error instanceof IngestionInProgress)return json(ingestionStatus(error.receipt),{status:202,headers:{"retry-after":"3","location":`/ingest/requests/${error.receipt.request_id}`}});
