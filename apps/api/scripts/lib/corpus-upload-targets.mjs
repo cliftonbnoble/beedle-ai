@@ -1,5 +1,5 @@
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-export const corpusUploadStorageGuardBytes = 9_000_000_000;
+export const corpusUploadStorageGuardBytes = 512 * 1024 * 1024;
 export const corpusUploadSourceBinding = 'CORPUS_UPLOAD_SOURCE_BUCKET';
 export const corpusUploadBinding = index => `CORPUS_UPLOAD_DB_${String(index).padStart(2,'0')}`;
 export const corpusUploadClaimQuery = `SELECT partition_index AS partitionIndex, resource_id AS resourceId

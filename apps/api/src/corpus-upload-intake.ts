@@ -26,7 +26,7 @@ function isDatabase(value: unknown): value is D1Database {
         typeof Reflect.get(value,'prepare') === 'function' && typeof Reflect.get(value,'batch') === 'function';
 }
 
-async function intakeEnvironment(env: Env, route: Route, forWrite: boolean): Promise<Env> {
+async function intakeEnvironment(env: Env, route: Route, storageGuard?: number): Promise<Env> {
     let targets: ReturnType<typeof parseCorpusUploadTargets>;
     try {
         const published = parseCorpusPartitionManifest(env.CORPUS_PARTITIONS_JSON ?? '');
@@ -46,20 +46,21 @@ async function intakeEnvironment(env: Env, route: Route, forWrite: boolean): Pro
         result.results[0]?.resourceId !== target.resourceId)
         throw new ServiceUnavailableError('The intake partition is not verified');
     const allocated = result.meta.size_after;
-    if (forWrite && (!Number.isSafeInteger(allocated) || allocated < 1 || allocated >= corpusUploadStorageGuardBytes))
+    if (storageGuard !== undefined && (!Number.isSafeInteger(storageGuard) || !Number.isSafeInteger(allocated) ||
+        allocated < 1 || allocated >= storageGuard))
         throw new ServiceUnavailableError('The intake partition is held for a capacity check');
     return {...env,DB:db,SOURCE_BUCKET:bucket,R2_PUBLIC_BASE_URL:new URL(env.SOURCE_PROXY_BASE_URL).origin,
         AI:undefined,VECTOR_INDEX:undefined,VECTOR_JOBS_QUEUE:undefined};
 }
 
-export async function handleCorpusUploadIntake(request: Request, env: Env): Promise<Response> {
+export async function handleCorpusUploadIntake(request: Request, env: Env, storageGuard = corpusUploadStorageGuardBytes): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (request.method === 'POST' && path === '/ingest/decision-upload') {
         return handleMultipartUpload(request,async (payload,bytes)=>{
             if (!payload.idempotencyKey || payload.revisionOf)
                 throw new RequestValidationError('Corpus intake accepts new documents with an idempotency key');
             const route = await routeCorpusUpload(await ingestionRequestId(decisionType,payload.idempotencyKey,'corpus-intake'));
-            const target = await intakeEnvironment(env,route,true);
+            const target = await intakeEnvironment(env,route,Math.min(storageGuard,corpusUploadStorageGuardBytes));
             const reservation:IntakeReservation = {requestId:route.requestId,documentId:route.documentId};
             return ingestDocumentBytes(target,{...payload,performVectorUpsert:false},bytes,reservation);
         },decisionType);
@@ -70,7 +71,7 @@ export async function handleCorpusUploadIntake(request: Request, env: Env): Prom
             const supplied = status[1];
             const id = keyShape.test(supplied) ? await ingestionRequestId(decisionType,supplied,'corpus-intake') : supplied;
             const route = await routeCorpusUpload(id);
-            const target = await intakeEnvironment(env,route,false);
+            const target = await intakeEnvironment(env,route);
             const receipt = await readIngestionStatus(target,id);
             if (receipt && receipt.documentId !== route.documentId)
                 throw new ServiceUnavailableError('The stored intake identity does not match the upload');

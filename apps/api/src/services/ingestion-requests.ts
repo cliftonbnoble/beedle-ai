@@ -72,6 +72,41 @@ export interface IngestionAttempt {
         extractionStatus: string;
     }): D1PreparedStatement[];
 }
+
+// A retained intake may have thousands of index entries. Remove its leaves in
+// bounded statements so a single cascading delete does not have to rewrite all
+// of its indexes at once. Every caller supplies the current attempt's fenced DB.
+async function removeIntakePreparingDocument(db: D1Database, documentId: string): Promise<boolean> {
+    const sql = [
+        'DELETE FROM document_chunks WHERE id IN (SELECT id FROM document_chunks WHERE document_id=? ORDER BY id LIMIT 64)',
+        `DELETE FROM section_paragraphs WHERE id IN (SELECT p.id FROM section_paragraphs p
+         JOIN document_sections s ON s.id=p.section_id WHERE s.document_id=? ORDER BY p.id LIMIT 64)`,
+        'DELETE FROM document_sections WHERE id IN (SELECT id FROM document_sections WHERE document_id=? ORDER BY id LIMIT 64)',
+    ];
+    const preparing = await db.prepare("SELECT id FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1")
+        .bind(documentId).first<{id:string}>();
+    if (!preparing) return false;
+    let pagesWritten = 0;
+    for (const statement of sql) {
+        const page = db.prepare(statement + ' RETURNING id').bind(documentId);
+        for (;;) {
+            const result = await page.all<{id:string}>();
+            const count = result.results.length;
+            if (!result.success || count > 64)
+                throw new Error('Intake cleanup was not acknowledged');
+            if (count > 0) {
+                if (++pagesWritten > 64) throw new Error('Intake cleanup reached its per-attempt budget');
+                // D1 can reject bursts of index maintenance within a rolling ten-second window.
+                await new Promise<void>(resolve=>setTimeout(resolve,1500));
+            }
+            if (count < 64) break;
+        }
+    }
+    const removed = await db.prepare("DELETE FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1 RETURNING id")
+        .bind(documentId).first<{id:string}>();
+    return removed?.id === documentId;
+}
+
 export async function beginIngestion(env: Env, input: Input, sourceSha256: string, intake?: IntakeReservation): Promise<IngestionAttempt> {
     const requestId = await ingestionRequestId(input.fileType, input.idempotencyKey!, intake ? 'corpus-intake' : 'deployment');
     if (intake && (intake.requestId !== requestId || input.revisionOf))
@@ -180,7 +215,17 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
             await env.DB.prepare("UPDATE ingestion_requests SET state='conflict',owner_token=NULL,lease_expires_at=NULL WHERE request_id=? AND owner_token=?").bind(requestId, token).run();
             throw new RequestConflictError('Unfinished ingestion was edited; preserve it for manual reconciliation');
         }
-        await DB.prepare("DELETE FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1").bind(receipt.document_id).run();
+        if (intake) {
+            try {
+                if (!await removeIntakePreparingDocument(DB,receipt.document_id))
+                    throw new RequestConflictError('The staged intake changed during recovery');
+            } catch (error) {
+                await releaseIngestion(env,receipt);
+                throw error;
+            }
+        } else {
+            await DB.prepare("DELETE FROM documents WHERE id=? AND ingestion_state='preparing' AND document_revision=1").bind(receipt.document_id).run();
+        }
     }
     if (receipt.predecessor_document_id) {
         const parent = await env.DB.prepare(`SELECT d.document_revision,r.source_revision,(SELECT MAX(source_revision) FROM document_source_revisions WHERE record_id=r.record_id) AS latest FROM documents d JOIN document_source_revisions r ON r.document_id=d.id WHERE d.id=?`).bind(receipt.predecessor_document_id).first<{

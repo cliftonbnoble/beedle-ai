@@ -147,6 +147,84 @@ test('the intake hash uses the published routing function for all partitions',as
     assert.equal(coverage.size,32);
 });
 
+test('a genuine SQLite page allocation failure keeps the receipt retryable and search unpublished',async()=>{
+    const target={shard:0,resource:id(460),...database(0,id(460))};
+    const {sqlite,DB}=target;
+    const sources=bucket();
+    const env=staged([target],sources);
+    const {key,requestId}=await keyFor(0);
+    sqlite.exec('CREATE TABLE storage_pressure (payload BLOB)');
+    let oneLimit=true;
+    let fullExtendedCode;
+    DB.batch=async statements=>{
+        const pressure=oneLimit&&statements.some(s=>/UPDATE documents SET ingestion_state = 'ready'/.test(s.sql));
+        if(pressure) {
+            oneLimit=false;
+            const {page_count:count}=sqlite.prepare('PRAGMA page_count').get();
+            assert.equal(sqlite.prepare(`PRAGMA max_page_count=${count}`).get().max_page_count,count);
+        }
+        sqlite.exec('BEGIN');
+        try {
+            const rows=statements.map(stmt=>stmt._run());
+            if(pressure)sqlite.exec('INSERT INTO storage_pressure VALUES (zeroblob(8000000))');
+            sqlite.exec('COMMIT');
+            return rows;
+        } catch(error) {
+            if(error.errcode===13)fullExtendedCode=error.errcode;
+            if(sqlite.isTransaction)sqlite.exec('ROLLBACK');
+            throw error;
+        }
+    };
+    try {
+        const failed=await handleCorpusUploadIntake(upload(key),env);
+        assert.equal(failed.status,500);
+        assert.equal(fullExtendedCode,13);
+        assert.equal(count(sqlite,'documents'),0);
+        const status=new Request(origin+'/ingest/requests/'+requestId);
+        assert.equal((await (await handleCorpusUploadIntake(status,env)).json()).state,'retryable');
+        assert.equal(sources.writes,1);
+        assert.equal(count(sqlite,'storage_pressure'),0);
+        sqlite.prepare('PRAGMA max_page_count=2147483646').get();
+        const result=await handleCorpusUploadIntake(upload(key),env);
+        assert.equal(result.status,201);
+        assert.equal((await result.json()).searchable,false);
+        assert.equal(count(sqlite,'documents'),1);
+        assert.equal(sources.writes,1);
+        assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+    } finally { sqlite.close(); }
+});
+
+test('an exact intake retry removes retained text in order and reuses the original source',async()=>{
+    const target={shard:0,resource:id(461),...database(0,id(461))};
+    const {sqlite}=target;
+    const sources=bucket();
+    const env=staged([target],sources);
+    const {key,requestId}=await keyFor(0);
+    sqlite.exec(`CREATE TRIGGER test_abort_completion BEFORE UPDATE OF state ON ingestion_requests
+        WHEN NEW.state='complete' BEGIN SELECT RAISE(ABORT,'late staging write rejected'); END;
+        CREATE TRIGGER test_require_chunks_removed BEFORE DELETE ON documents
+        WHEN EXISTS(SELECT 1 FROM document_chunks WHERE document_id=OLD.id)
+        BEGIN SELECT RAISE(ABORT,'cleanup must remove chunks first'); END;`);
+    try {
+        const failure=await handleCorpusUploadIntake(upload(key),env);
+        assert.equal(failure.status,500);
+        assert.equal(count(sqlite,'documents'),1);
+        assert.equal(sqlite.prepare('SELECT ingestion_state FROM documents').get().ingestion_state,'preparing');
+        assert.equal(sqlite.prepare('SELECT result_json FROM ingestion_requests').get().result_json,null);
+        assert.equal(sources.writes,1);
+        // Let this fixture's already-stopped attempt become stale before the next request.
+        sqlite.exec(`UPDATE ingestion_requests SET lease_expires_at='2000-01-01T00:00:00.000Z'; DROP TRIGGER test_abort_completion`);
+        const response=await handleCorpusUploadIntake(upload(key),env);
+        assert.equal(response.status,201);
+        const completed=await response.json();
+        assert.equal(completed.ingestionRequestId,requestId);
+        assert.equal(completed.searchable,false);
+        assert.equal(count(sqlite,'documents'),1);
+        assert.equal(sources.writes,1);
+        assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+    } finally {sqlite.close();}
+});
+
 test('the public Worker stays read-only even when intake bindings are present',async()=>{
     const {default:publicWorker}=loadTs('src/index.ts');
     const isolated = new Proxy({}, {get(){throw new Error('No intake storage call is allowed');}});
