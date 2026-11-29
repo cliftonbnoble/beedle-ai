@@ -19,7 +19,7 @@ test("document text artifact rebuild mutations use ordered D1 batches", async ()
   const src = await fs.readFile(ingestPath, "utf8");
 
   assert.match(src, /const textArtifactBatchSize = 50/);
-  assert.match(src, /export async function executeTextArtifactStatementBatches\(env: Env, statements: D1PreparedStatement\[\]\)/);
+  assert.match(src, /export async function executeTextArtifactStatementBatches\(env: Env, statements: D1PreparedStatement\[\], batchSize = textArtifactBatchSize\)/);
   assert.match(src, /await env\.DB\.batch\(batch\)/);
 
   const deleteFn = sliceBetween(src, /function buildDeleteDocumentTextArtifactStatements/, /export function buildDocumentTextArtifactStatements/);

@@ -4,6 +4,7 @@ import { json, RequestValidationError, ServiceUnavailableError, toErrorResponse 
 import type { Env } from './lib/types';
 import { handleMultipartUpload } from './routes/ingest';
 import { corpusPartitionIndex } from './services/corpus-partitions';
+import { corpusUploadBudget } from './services/corpus-upload-budget';
 import { ingestDocumentBytes } from './services/ingest';
 import { ingestionRequestId, readIngestionStatus, type IntakeReservation } from './services/ingestion-requests';
 import { sourceDownloadHeaders } from './services/source-format';
@@ -60,10 +61,11 @@ export async function handleCorpusUploadIntake(request: Request, env: Env, stora
             if (!payload.idempotencyKey || payload.revisionOf)
                 throw new RequestValidationError('Corpus intake accepts new documents with an idempotency key');
             const route = await routeCorpusUpload(await ingestionRequestId(decisionType,payload.idempotencyKey,'corpus-intake'));
-            const target = await intakeEnvironment(env,route,Math.min(storageGuard,corpusUploadStorageGuardBytes));
-            const reservation:IntakeReservation = {requestId:route.requestId,documentId:route.documentId};
+            const storageGuardBytes = Math.min(storageGuard,corpusUploadStorageGuardBytes);
+            const target = await intakeEnvironment(env,route,storageGuardBytes);
+            const reservation:IntakeReservation = {requestId:route.requestId,documentId:route.documentId,storageGuardBytes};
             return ingestDocumentBytes(target,{...payload,performVectorUpsert:false},bytes,reservation);
-        },decisionType);
+        },decisionType,corpusUploadBudget.sourceBytes);
     }
     const status = /^\/ingest\/requests\/([^/]+)(\/source)?$/.exec(path);
     if (request.method === 'GET' && status?.[1]) {

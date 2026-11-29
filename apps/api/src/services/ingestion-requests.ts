@@ -1,6 +1,6 @@
 import {validatedStoredJson} from '../lib/stored-json';
 import { sha256Bytes } from '../lib/digests';
-import { RequestConflictError, RequestValidationError } from '../lib/http';
+import { RequestConflictError, RequestQuotaError, RequestValidationError, ServiceUnavailableError } from '../lib/http';
 import type { Env } from '../lib/types';
 import { ingestionKeySchema,ingestionReceiptResultSchemaV1,type IngestionReceiptResultV1,type IngestDocumentInput } from '@beedle/shared';
 type Input = Omit<IngestDocumentInput, 'sourceFile'> & {
@@ -35,6 +35,7 @@ export async function ingestionRequestId(operation: string, key: string, scope: 
 export interface IntakeReservation {
     requestId: string;
     documentId: string;
+    storageGuardBytes: number;
 }
 export function parseIngestionReceiptResult(raw:string,receipt:Pick<IngestionReceipt,'document_id'|'request_id'|'record_id'|'source_revision'|'source_sha256'|'predecessor_document_id'>):IngestionReceiptResultV1 {
     const value=validatedStoredJson(ingestionReceiptResultSchemaV1,raw);
@@ -152,12 +153,33 @@ export async function beginIngestion(env: Env, input: Input, sourceSha256: strin
     if (receipt.state === 'conflict')
         throw new RequestConflictError('Ingestion predecessor changed; use a new key after reviewing the current source revision');
     const token = crypto.randomUUID(), now = new Date().toISOString(), expires = new Date(Date.now() + 180000).toISOString();
-    const claimed = await env.DB.prepare(`UPDATE ingestion_requests SET owner_token=?,lease_expires_at=?,state='processing',updated_at=?
- WHERE request_id=? AND (state='retryable' OR (state='processing' AND COALESCE(julianday(lease_expires_at),0)<=julianday(?))) RETURNING *`)
-        .bind(token, expires, now, requestId, now).first<IngestionReceipt>();
+    const exclusive = intake ? `AND NOT EXISTS(SELECT 1 FROM ingestion_requests active
+        WHERE active.state='processing' AND active.request_id!=? AND julianday(active.lease_expires_at)>julianday(?))` : '';
+    const claim = env.DB.prepare(`UPDATE ingestion_requests SET owner_token=?,lease_expires_at=?,state='processing',updated_at=?
+ WHERE request_id=? AND (state='retryable' OR (state='processing' AND COALESCE(julianday(lease_expires_at),0)<=julianday(?)))
+ ${exclusive} RETURNING *`).bind(token, expires, now, requestId, now, ...(intake ? [requestId, now] : []));
+    const admitted = intake ? await claim.all<IngestionReceipt>() : undefined;
+    const claimed = admitted ? admitted.results[0] : await claim.first<IngestionReceipt>();
+    if (admitted && (!admitted.success || admitted.results.length > 1))
+        throw new ServiceUnavailableError('The intake writer was not acknowledged');
+    if (intake && !claimed) {
+        const current = await env.DB.prepare('SELECT * FROM ingestion_requests WHERE request_id=?').bind(requestId).first<IngestionReceipt>();
+        if (current?.state === 'complete') return { receipt:current, env, intake, completion:()=>[] };
+        if (current?.state === 'processing' && (current.lease_expires_at ?? '') > now)
+            throw new IngestionInProgress(current);
+        throw new RequestQuotaError('Another upload owns this intake partition. Try again once it finishes.', 15);
+    }
     if (!claimed)
         throw new IngestionInProgress(receipt);
     receipt = claimed;
+    if (intake) {
+        // A previous writer may have grown the shard between the first read and this claim.
+        const bytes = admitted?.meta.size_after;
+        if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1 || bytes >= intake.storageGuardBytes) {
+            await releaseIngestion(env,receipt);
+            throw new ServiceUnavailableError('The intake partition is held for a capacity check');
+        }
+    }
     const guard = () => env.DB.prepare(`INSERT INTO ingestion_write_guard(singleton) SELECT CASE WHEN EXISTS(
  SELECT 1 FROM ingestion_requests WHERE request_id=? AND owner_token=? AND state='processing'
  AND julianday(lease_expires_at)>julianday('now')) THEN 1 ELSE 0 END ON CONFLICT(singleton) DO NOTHING`).bind(requestId, token);

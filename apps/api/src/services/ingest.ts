@@ -12,6 +12,7 @@ import { inferTaxonomySuggestion } from "./taxonomy-inference";
 import { enqueueVectorJob } from "./vector-jobs";
 import { ExtractionReviewRequired } from "./text-extraction";
 import { detectSourceFormat } from "./source-format";
+import { corpusUploadBudget, requireBoundedIntakeText } from "./corpus-upload-budget";
 import {
   buildDocumentReferenceValidationStatements,
   inferIndexCodesFromReferences,
@@ -145,9 +146,9 @@ function buildSectionAwareChunks(params: { citation: string; paragraphs: Persist
 
 const textArtifactBatchSize = 50;
 
-export async function executeTextArtifactStatementBatches(env: Env, statements: D1PreparedStatement[]) {
-  for (let i = 0; i < statements.length; i += textArtifactBatchSize) {
-    const batch = statements.slice(i, i + textArtifactBatchSize);
+export async function executeTextArtifactStatementBatches(env: Env, statements: D1PreparedStatement[], batchSize = textArtifactBatchSize) {
+  for (let i = 0; i < statements.length; i += batchSize) {
+    const batch = statements.slice(i, i + batchSize);
     if (batch.length > 0) {
       try{await env.DB.batch(batch);}catch(error){if(String(error).includes("catalog_revision_conflict"))throw new RequestConflictError("Legal catalog changed; reload and retry validation");throw error;}
     }
@@ -355,6 +356,7 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
     }
 
   }
+  if (attempt?.intake) requireBoundedIntakeText(extracted.sections);
   env.TELEMETRY?.count('ingest_warnings',extracted.warnings.length);
 
   const now = new Date().toISOString();
@@ -499,6 +501,9 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
     citation: parsedInput.citation,
     sections: extracted.sections
   });
+  if (attempt?.intake && (artifacts.chunkCount > corpusUploadBudget.chunks ||
+      1 + referenceValidationStatements.length + artifacts.statements.length > corpusUploadBudget.statements))
+    throw new RequestValidationError('The upload exceeds the private intake indexing budget');
   const durableResult:PersistResult={documentId,qc:qcFlags,sourceLink:intakeSource??reviewSourceLink(env,documentId),chunkCount:artifacts.chunkCount,searchable,
    warnings:Array.from(new Set(warnings)),extractionConfidence:extractedMetadata.extractionConfidence,extractionStatus:"extracted",
    vectorJobStatus:parsedInput.performVectorUpsert?"queued":"not_requested",...(sourceIdentity?{sourceIdentity,ingestionRequestId:attempt!.receipt.request_id}:{})};
@@ -509,7 +514,7 @@ async function persistIngestion(env:Env,parsedInput:ReturnType<typeof ingestDocu
       documentInsertStatement,
       ...referenceValidationStatements,
       ...artifacts.statements
-    ]);
+    ], attempt?.intake ? corpusUploadBudget.batchStatements : textArtifactBatchSize);
     await storeSourceFile(env, sourceKey, bytes, sourceFormat, attempt?.intake ? sourceSha256 : undefined);
     sourceStored = true;
 

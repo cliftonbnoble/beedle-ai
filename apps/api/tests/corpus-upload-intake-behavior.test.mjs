@@ -18,9 +18,10 @@ const sql = readFileSync(new URL('../release/corpus-upload-target.sql',import.me
 const origin='https://intake.example.test';
 const body=new TextEncoder().encode('# Findings of Fact\n\nThe tenant presented a written notice about necessary repairs. The record describes the facts and explains the court’s reasoning on the requested relief.\n\n# Conclusions of Law\n\nThe issue is resolved on the written record.');
 
-async function keyFor(shard) {
+async function keyFor(shard, skip = '') {
     for (let i=1;i<=1024;i++) {
         const key=id(i);
+        if (key===skip) continue;
         const route=await routeCorpusUpload(await ingestionRequestId('decision_docx',key,'corpus-intake'));
         if (route.partitionIndex===shard) return {key,...route};
     }
@@ -31,21 +32,25 @@ function upload(key, options={}) {
     form.set('title',options.title??'Intake fixture');
     form.set('jurisdiction','Fixture');
     form.set('citation','INTAKE-1');
-    form.set('file',new File([body],'fixture.md',{type:'text/markdown'}));
+    form.set('file',new File([options.bytes??body],'fixture.md',{type:'text/markdown'}));
     if(options.revisionOf)form.set('revisionOf',JSON.stringify(options.revisionOf));
     return new Request(origin+'/ingest/decision-upload',{method:'POST',headers:{'Idempotency-Key':key},body:form});
 }
-function database(shard, resourceId, capacity=1_000_000) {
+function database(shard, resourceId, capacity=1_000_000, claimedCapacity=capacity) {
     const {sqlite,DB} = memoryD1();
     sqlite.exec(sql);
     sqlite.prepare('INSERT INTO corpus_upload_target VALUES(1,?,?)').run(shard,resourceId);
     const prepare=DB.prepare.bind(DB);
     DB.prepare=(query)=>{
         const stmt=prepare(query);
-        if(!query.includes('FROM corpus_upload_target'))return stmt;
-        const all=stmt.all.bind(stmt);
-        stmt.all=async()=>{const result=await all();return {...result,meta:{...result.meta,size_after:capacity}};};
-        return stmt;
+        const sampled = query.includes('FROM corpus_upload_target') ? capacity :
+            query.includes("SET owner_token=?,lease_expires_at=?,state='processing'") ? claimedCapacity : undefined;
+        if(sampled===undefined)return stmt;
+        return { ...stmt, bind(...values) { return withSize(stmt.bind(...values)); },
+            async all() { return withSize(stmt).all(); } };
+        function withSize(bound) {
+            return { ...bound, async all() { const result=await bound.all();return {...result,meta:{...result.meta,size_after:sampled}}; } };
+        }
     };
     return {sqlite,DB};
 }
@@ -145,6 +150,48 @@ test('the intake hash uses the published routing function for all partitions',as
         coverage.add(expected);
     }
     assert.equal(coverage.size,32);
+});
+
+test('one shard has one writer and gates actual allocation again after taking its lease',async()=>{
+    const owner={shard:0,resource:id(480),...database(0,id(480))};
+    const grown={shard:0,resource:id(481),...database(0,id(481),1_000_000,512*1024*1024)};
+    const sources=bucket();
+    const first=await keyFor(0), second=await keyFor(0,first.key);
+    const entered=Promise.withResolvers(), unblock=Promise.withResolvers();
+    const store=sources.binding.put;
+    sources.binding.put=async (...args)=>{entered.resolve();await unblock.promise;return store(...args);};
+    const env=staged([owner],sources);
+    const active=handleCorpusUploadIntake(upload(first.key),env);
+    try {
+        assert.equal(await Promise.race([entered.promise.then(()=>true),active.then(()=>false)]),true);
+        assert.equal((await handleCorpusUploadIntake(upload(second.key),env)).status,429);
+        assert.equal((await handleCorpusUploadIntake(upload(first.key),env)).status,202);
+        assert.equal(owner.sqlite.prepare('SELECT state FROM ingestion_requests WHERE request_id=?').get(second.requestId).state,'retryable');
+        assert.equal(owner.sqlite.prepare('SELECT COUNT(*) n FROM documents WHERE id=?').get(second.documentId).n,0);
+        assert.equal(sources.writes,0);
+        unblock.resolve();
+        assert.equal((await active).status,201);
+        assert.equal((await handleCorpusUploadIntake(upload(second.key),env)).status,201);
+        assert.equal((await handleCorpusUploadIntake(upload(first.key),staged([grown],sources))).status,503);
+        assert.equal(count(grown.sqlite,'documents'),0);
+        assert.equal(grown.sqlite.prepare('SELECT state FROM ingestion_requests').get().state,'retryable');
+        assert.equal(sources.writes,2);
+    } finally { unblock.resolve(); await active; owner.sqlite.close(); grown.sqlite.close(); }
+});
+
+test('private intake caps source size and extracted paragraph fanout before creating a draft',async()=>{
+    const target={shard:0,resource:id(482),...database(0,id(482))};
+    const sources=bucket();
+    const fixture=await keyFor(0);
+    const env=staged([target],sources);
+    try {
+        assert.equal((await handleCorpusUploadIntake(upload(fixture.key,{bytes:new Uint8Array(512*1024+1)}),env)).status,413);
+        assert.equal(count(target.sqlite,'ingestion_requests'),0);
+        const text='# Findings of Fact\n\n'+Array.from({length:2350},(_,i)=>`The synthetic facts for paragraph ${i}.`).join('\n\n');
+        assert.equal((await handleCorpusUploadIntake(upload(fixture.key,{bytes:new TextEncoder().encode(text)}),env)).status,400);
+        assert.equal(count(target.sqlite,'documents'),0);
+        assert.equal(sources.writes,0);
+    } finally {target.sqlite.close();}
 });
 
 test('a genuine SQLite page allocation failure keeps the receipt retryable and search unpublished',async()=>{
