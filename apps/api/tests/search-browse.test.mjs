@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import { memoryD1 } from "./helpers/d1-memory.mjs";
 import { createPartitionFixture } from "./helpers/corpus-partitions.mjs";
 import { loadTs } from "./helpers/load-ts.mjs";
 
@@ -7,6 +10,8 @@ const { corpusPartitionIndex } = loadTs("src/services/corpus-partitions.ts");
 const { buildDocumentTextArtifactStatements } = loadTs("src/services/ingest.ts");
 const { browseSearch } = loadTs("src/services/search-browse.ts");
 const { search } = loadTs("src/services/search.ts");
+const { createSearchSession, readSearchSession, searchSessionPolicy, searchSnapshotPage } =
+  loadTs("src/services/search-sessions.ts");
 const request = { query: "eviction", limit: 25, corpusMode: "trusted_plus_provisional", filters: { approvedOnly: false } };
 
 test("browse traverses the full published set with the tested date order and skips discovery on following pages", async () => {
@@ -36,13 +41,14 @@ test("browse traverses the full published set with the tested date order and ski
         sqlite.prepare("UPDATE documents SET ingestion_state='ready' WHERE id=?").run(id);
         manifest.partitions[part].publishedDocuments++;
         manifest.publishedDocuments++;
-        expected.push({ id, date });
+        expected.push({ documentId: id, decisionDate: date, title: "Decision " + i, citation: "Test", corpusTier: "provisional" });
       }
     }
     for (const [index, store] of stores.entries()) manifest.partitions[index].revision =
       store.sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
     env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
-    expected.sort((a,b)=>(b.date??"").localeCompare(a.date??"") || (a.id < b.id ? -1 : 1));
+    expected.sort((a, b) => (b.decisionDate ?? "").localeCompare(a.decisionDate ?? "") ||
+      (a.documentId < b.documentId ? -1 : 1));
 
     let discoveries = 0;
     for (const store of stores) {
@@ -56,6 +62,10 @@ test("browse traverses the full published set with the tested date order and ski
     assert.equal(first.total, expected.length);
     assert.ok(discoveries >= 32);
     const firstPageDiscoveries = discoveries;
+    const coordinator = stores[0].sqlite;
+    const current = coordinator.prepare("SELECT * FROM search_sessions WHERE id=?").get(first.nextCursor.split(".")[1]);
+    assert.equal(current.scope, "public-browse-index-v2");
+    assert.deepEqual(JSON.parse(current.payload_json).results, expected.map(({ documentId }) => ({ documentId })));
     const all = [...first.results];
     let page = first;
     let pages = 1;
@@ -67,7 +77,7 @@ test("browse traverses the full published set with the tested date order and ski
       pages++;
     }
     assert.equal(pages, 9);
-    assert.deepEqual(all.map(row => ({ id: row.documentId, date: row.decisionDate })), expected);
+    assert.deepEqual(all, expected);
     assert.equal(discoveries, firstPageDiscoveries);
     await assert.rejects(browseSearch(env, { ...request, query: "repair", cursor: first.nextCursor }), /does not match/);
     await assert.rejects(search(env, { ...request, cursor: first.nextCursor }), /does not match/);
@@ -76,8 +86,24 @@ test("browse traverses the full published set with the tested date order and ski
     assert.equal(limited.total, 4);
     assert.ok(limited.results.every(row => row.corpusTier === "provisional"));
 
-    const count = () => stores[0].sqlite.prepare("SELECT COUNT(*) AS n FROM search_sessions").get().n;
-    for (let i=0; i<15; i++) {
+    // A signed cursor issued before the upgrade keeps its original ordered results.
+    const legacyId = "00000000-0000-4000-8000-000000000001";
+    const legacyScope = "public-browse-corpus-v1";
+    const legacyPayload = JSON.stringify({ results: expected });
+    coordinator.prepare(`INSERT INTO search_sessions
+      (id,secret,request_hash,scope,ranking_version,corpus_revision,payload_json,payload_bytes,created_at,expires_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
+      legacyId, current.secret, current.request_hash, legacyScope, current.ranking_version, current.corpus_revision,
+      legacyPayload, Buffer.byteLength(legacyPayload), current.created_at, current.expires_at
+    );
+    const signature = createHmac("sha256", current.secret).update(
+      `${legacyId}|25|${current.request_hash}|${current.corpus_revision}|${current.ranking_version}|${legacyScope}`
+    ).digest("hex");
+    const legacyPage = await browseSearch(env, { ...request, cursor: `s1.${legacyId}.25.${signature}` });
+    assert.deepEqual(legacyPage.results, expected.slice(25, 50));
+
+    const count = () => coordinator.prepare("SELECT COUNT(*) AS n FROM search_sessions").get().n;
+    for (let i=0; i<14; i++) {
       // Populate the remaining reservations without repeating shard reads.
       stores[0].sqlite.prepare(`INSERT INTO search_sessions
         SELECT ?,secret,request_hash,scope,ranking_version,corpus_revision,payload_json,payload_bytes,created_at,expires_at
@@ -91,5 +117,32 @@ test("browse traverses the full published set with the tested date order and ski
     assert.equal(count(),17);
   } finally {
     fixture.close();
+  }
+});
+
+test("a full-corpus browse index fits the existing snapshot limit and round-trips signed offsets", async () => {
+  const { DB, sqlite } = memoryD1();
+  try {
+    const env = { DB };
+    const revision = sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
+    const fullResults = Array.from({ length: 13_921 }, (_, index) => {
+      const hash = createHash("sha256").update(String(index)).digest("hex");
+      const uuid = [hash.slice(0, 8), hash.slice(8, 12), hash.slice(12, 16),
+        hash.slice(16, 20), hash.slice(20, 32)].join("-");
+      return { documentId: "doc_" + uuid, title: "Decision " + hash.slice(32), citation: "Case " + index,
+        decisionDate: "2026-01-01", corpusTier: "provisional" };
+    });
+    const storedFull = JSON.stringify(gzipSync(JSON.stringify({ results: fullResults })).toString("base64"));
+    assert.ok(Buffer.byteLength(storedFull) > searchSessionPolicy.maxBytes);
+    const snapshot = { results: fullResults.map(({ documentId }) => ({ documentId })) };
+    const row = await createSearchSession(env, request, "browse", snapshot, revision);
+    assert.equal(row.scope, "public-browse-index-gzip-v2");
+    assert.ok(Buffer.byteLength(row.payload_json) <= searchSessionPolicy.maxBytes);
+    const page = await searchSnapshotPage(env, request, snapshot, 9_975, revision, row);
+    const saved = await readSearchSession(env, { ...request, cursor: page.nextCursor }, "browse");
+    assert.equal(saved.position, 10_000);
+    assert.deepEqual(saved.snapshot, snapshot);
+  } finally {
+    sqlite.close();
   }
 });
