@@ -64,7 +64,7 @@ test("browse traverses the full published set with the tested date order and ski
     const firstPageDiscoveries = discoveries;
     const coordinator = stores[0].sqlite;
     const current = coordinator.prepare("SELECT * FROM search_sessions WHERE id=?").get(first.nextCursor.split(".")[1]);
-    assert.equal(current.scope, "public-browse-index-v2");
+    assert.equal(current.scope, "public-browse-index-v3");
     assert.deepEqual(JSON.parse(current.payload_json).results, expected.map(({ documentId }) => ({ documentId })));
     const all = [...first.results];
     let page = first;
@@ -136,12 +136,77 @@ test("a full-corpus browse index fits the existing snapshot limit and round-trip
     assert.ok(Buffer.byteLength(storedFull) > searchSessionPolicy.maxBytes);
     const snapshot = { results: fullResults.map(({ documentId }) => ({ documentId })) };
     const row = await createSearchSession(env, request, "browse", snapshot, revision);
-    assert.equal(row.scope, "public-browse-index-gzip-v2");
+    assert.equal(row.scope, "public-browse-index-gzip-v3");
     assert.ok(Buffer.byteLength(row.payload_json) <= searchSessionPolicy.maxBytes);
     const page = await searchSnapshotPage(env, request, snapshot, 9_975, revision, row);
     const saved = await readSearchSession(env, { ...request, cursor: page.nextCursor }, "browse");
     assert.equal(saved.position, 10_000);
     assert.deepEqual(saved.snapshot, snapshot);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("a 557-page browse renews signed idle deadlines through the final page", async t => {
+  const { DB, sqlite } = memoryD1();
+  let now = Date.parse("2026-11-30T00:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  try {
+    const env = { DB };
+    const revision = sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
+    const snapshot = { results: Array.from({ length: 13_914 }, (_, index) => {
+      const hash = createHash("sha256").update(String(index)).digest("hex");
+      return { documentId: "doc_" + hash.slice(0, 36) };
+    }) };
+    const row = await createSearchSession(env, request, "browse", snapshot, revision);
+    const started = now;
+    const saved = [];
+    let page = await searchSnapshotPage(env, request, snapshot, 0, revision, row);
+    const firstCursor = page.nextCursor;
+    let pages = 1;
+    while (page.nextCursor) {
+      saved.push(...page.results);
+      now += 3_000;
+      const part = await readSearchSession(env, { ...request, cursor: page.nextCursor }, "browse");
+      assert.equal(part.position, saved.length);
+      page = await searchSnapshotPage(env, request, part.snapshot, part.position, revision, part.row, part.cursorExpiresAt);
+      pages++;
+    }
+    saved.push(...page.results);
+    assert.equal(pages, 557);
+    assert.equal(now - started, 1_668_000);
+    assert.deepEqual(saved, snapshot.results);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM search_sessions").get().n, 1);
+    assert.equal(sqlite.prepare("SELECT expires_at FROM search_sessions").get().expires_at, started + 1_800_000);
+    await assert.rejects(readSearchSession(env, { ...request, cursor: firstCursor }, "browse"), /has expired/);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("browse idle deadlines are signed and clamped by the hard expiration", async t => {
+  const { DB, sqlite } = memoryD1();
+  let now = Date.parse("2026-11-30T00:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  try {
+    const env = { DB };
+    const revision = sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
+    const snapshot = { results: Array.from({ length: 150 }, (_, index) => ({ documentId: "fixture-" + index })) };
+    const row = await createSearchSession(env, request, "browse", snapshot, revision);
+    let page = await searchSnapshotPage(env, request, snapshot, 0, revision, row);
+
+    const parts = page.nextCursor.split(".");
+    parts[3] = String(Number(parts[3]) + 60_000);
+    await assert.rejects(readSearchSession(env, { ...request, cursor: parts.join(".") }, "browse"), /Invalid search cursor/);
+
+    for (let steps = 0; steps < 3; steps++) {
+      now += 590_000;
+      const prior = await readSearchSession(env, { ...request, cursor: page.nextCursor }, "browse");
+      page = await searchSnapshotPage(env, request, prior.snapshot, prior.position, revision, prior.row, prior.cursorExpiresAt);
+    }
+    assert.equal(Number(page.nextCursor.split(".")[3]), row.expires_at);
+    now = row.expires_at;
+    await assert.rejects(readSearchSession(env, { ...request, cursor: page.nextCursor }, "browse"), /has expired/);
   } finally {
     sqlite.close();
   }
