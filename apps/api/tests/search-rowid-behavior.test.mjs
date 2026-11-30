@@ -7,6 +7,7 @@ import {loadTs} from './helpers/load-ts.mjs';
 const {advancePhraseIndex,phraseIndexStatus}=loadTs('src/services/search-phrase-build.ts');
 const {buildDocumentTextArtifactStatements}=loadTs('src/services/ingest.ts');
 const {search}=loadTs('src/services/search.ts');
+const {ftsSearch}=loadTs('src/services/search-fts.ts');
 async function doc(env,id,text='The tenant gave the landlord written notice of necessary repairs.'){
  await env.DB.prepare(`INSERT INTO documents(id,file_type,jurisdiction,title,citation,source_r2_key,source_link,created_at,updated_at,ingestion_state,ingestion_completed_at,expected_chunk_count) VALUES (?,'decision_docx','Test',?,?,'source','https://example.invalid','now','now','preparing','now',1)`).bind(id,id,id).run();
  await env.DB.batch(buildDocumentTextArtifactStatements(env,{documentId:id,citation:id,sections:[{canonicalKey:'conclusions_of_law',heading:'Conclusions of Law',order:0,paragraphs:[{anchor:'p1',order:0,text}]}]}).statements);
@@ -31,7 +32,22 @@ test('empty install cutover is atomic/idempotent and rowid maintenance survives 
   assert.equal(sqlite.prepare("SELECT row_id FROM search_body_identity WHERE source_kind='document' AND chunk_id=?").get(id+'-renamed').row_id,row);
   assert.deepEqual(matched(sqlite,'replacement'),[id+'-renamed']);
 
+  const legacyEnv={...env,SEARCH_CAPABILITIES:{schemaVersion:28,fts:true,vocabulary:true}};
+  const restoredEnv={...legacyEnv,CORPUS_LOCAL_PARTITION:0};
+  const phrase=(target, options={})=>ftsSearch(target,"WHERE d.id=?",["primary"],"remedy",10,["primary"],
+    {ftsQuery:"replacement OR activated",...options});
+  const activated=await phrase(restoredEnv);
+  assert.deepEqual(activated,await phrase(legacyEnv));
+  assert.deepEqual(activated.map(row=>row.chunkId),[id]);
+  const scanParity={allowActiveDocumentChunkSearch:true,scanParityRankTerms:["replacement","activated"]};
+  const both=await phrase(restoredEnv,scanParity);
+  assert.deepEqual(both,await phrase(legacyEnv,scanParity));
+  assert.deepEqual(new Set(both.map(row=>row.chunkId)),new Set([id,id+'-renamed']));
+
   sqlite.prepare('UPDATE retrieval_search_chunks SET active=0 WHERE chunk_id=?').run(id);assert.equal(sqlite.prepare("SELECT active FROM search_chunks_fts WHERE source_kind='retrieval' AND chunk_id=?").get(id).active,0);
+  const inactive=await phrase(restoredEnv);
+  assert.deepEqual(inactive,await phrase(legacyEnv));
+  assert.deepEqual(inactive.map(row=>row.chunkId),[id+'-renamed']);
   sqlite.prepare('DELETE FROM documents WHERE id=?').run('primary');assert.deepEqual(matched(sqlite,'remedy'),[]);assert.equal(sqlite.prepare('SELECT count(*) n FROM search_body_identity').get().n,0);
   sqlite.exec("INSERT INTO search_chunks_fts(search_chunks_fts,rank) VALUES('integrity-check',1)");
   await advancePhraseIndex(env);assert.equal((await phraseIndexStatus(env)).phase,'ready');

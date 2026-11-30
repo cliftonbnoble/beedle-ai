@@ -395,6 +395,16 @@ export async function ftsSearch(
   const ftsQuery = options?.ftsQuery ?? phraseSearchFtsQuery(query);
   if (!ftsQuery) return [];
 
+  // Restored shards use the stable phrase index. Check the posting's document
+  // scope through its identity row before loading external FTS content.
+  const stableIdentities = env.CORPUS_LOCAL_PARTITION !== undefined && env.SEARCH_CAPABILITIES.schemaVersion >= 28;
+  const identity = stableIdentities ? "phrase_identity" : "search_chunks_fts";
+  const from = stableIdentities
+    ? `search_chunks_fts
+       CROSS JOIN search_body_identity phrase_identity ON phrase_identity.row_id = search_chunks_fts.rowid
+       CROSS JOIN documents d ON d.id = phrase_identity.document_id`
+    : "search_chunks_fts JOIN documents d ON d.id = search_chunks_fts.document_id";
+
   const noActiveRetrievalChunksClause =
     "NOT EXISTS (SELECT 1 FROM retrieval_search_chunks rs_active WHERE rs_active.document_id = d.id AND rs_active.active = 1)";
   const primaryActiveClause = options?.allowActiveDocumentChunkSearch ? "1 = 1" : noActiveRetrievalChunksClause;
@@ -446,7 +456,7 @@ export async function ftsSearch(
   try {
     const rows = await env.DB.prepare(
       `SELECT
-         search_chunks_fts.chunk_id as chunkId,
+         ${identity}.chunk_id as chunkId,
          d.id as documentId, d.document_revision as documentRevision, d.retrieval_revision as retrievalRevision,
          d.title,
          d.citation,
@@ -467,13 +477,12 @@ export async function ftsSearch(
          d.searchable_at as searchableAt,
          CAST(search_chunks_fts.order_rank AS INTEGER) as orderRank,
          ${lexicalRankExpr} as lexicalRank
-       FROM search_chunks_fts
-       JOIN documents d ON d.id = search_chunks_fts.document_id
+       FROM ${from}
        ${documentScopeClause}
          AND search_chunks_fts MATCH ?
          AND (
-           (search_chunks_fts.source_kind = 'document' AND ${primaryActiveClause})
-           OR (search_chunks_fts.source_kind = 'retrieval' AND CAST(search_chunks_fts.active AS INTEGER) = 1)
+           (${identity}.source_kind = 'document' AND ${primaryActiveClause})
+           OR (${identity}.source_kind = 'retrieval' AND CAST(search_chunks_fts.active AS INTEGER) = 1)
          )
          ${parityMatch ? `AND ${parityMatch.clause}` : ""}
        ORDER BY ${orderByExpr}

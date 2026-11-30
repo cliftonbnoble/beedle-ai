@@ -82,9 +82,13 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // index-code decision to make. Each completed shard frees a slot immediately.
   const groups = await mapPartitions(parts, async part => {
     const child = ready.get(part.index) ?? await checkReady(part);
+    // Retrieval document IDs are non-null. Build their exclusion set once
+    // rather than probing for active retrieval on every matching posting.
     const text=match?`AND (d.id IN (SELECT m.document_id FROM search_body_substrings
       JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid WHERE search_body_substrings MATCH ?
-      AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
+      AND ((m.source_kind='document' AND m.document_id NOT IN (
+          SELECT document_id FROM retrieval_search_chunks WHERE active=1
+        ))
         OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1))))
       OR d.id IN (SELECT m.document_id FROM search_metadata_substrings JOIN search_document_identity m
         ON m.row_id=search_metadata_substrings.rowid WHERE search_metadata_substrings MATCH ?))`:'';
