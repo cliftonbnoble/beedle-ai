@@ -2,6 +2,7 @@ import {operationalReason} from "../lib/telemetry";
 import { isSearchSchemaError } from "./search-readiness";
 import { SearchIndexUnavailableError } from "../lib/http";
 import { indexedLexicalSearch } from "./search-indexed-lexical";
+import { searchDocumentIdSetSql } from "./search-filter-policy";
 import { withinProviderDeadline } from "../lib/provider-operation";
 import { planVectorFilters, type VectorSearchScope } from "./vector-filter-metadata";
 import { vectorProfile } from "./vector-profile";
@@ -395,9 +396,9 @@ export async function ftsSearch(
   const ftsQuery = options?.ftsQuery ?? phraseSearchFtsQuery(query);
   if (!ftsQuery) return [];
 
-  // Restored shards use the stable phrase index. Check the posting's document
-  // scope through its identity row before loading external FTS content.
-  const stableIdentities = env.CORPUS_LOCAL_PARTITION !== undefined && env.SEARCH_CAPABILITIES.schemaVersion >= 28;
+  const useScopedDocumentIds = scopedDocumentIds.length > 0;
+  const hasBoundedScope = useScopedDocumentIds || where.includes(searchDocumentIdSetSql);
+  const stableIdentities = hasBoundedScope && env.CORPUS_LOCAL_PARTITION !== undefined && env.SEARCH_CAPABILITIES.schemaVersion >= 28;
   const identity = stableIdentities ? "phrase_identity" : "search_chunks_fts";
   const from = stableIdentities
     ? `search_chunks_fts
@@ -408,8 +409,12 @@ export async function ftsSearch(
   const noActiveRetrievalChunksClause =
     "NOT EXISTS (SELECT 1 FROM retrieval_search_chunks rs_active WHERE rs_active.document_id = d.id AND rs_active.active = 1)";
   const primaryActiveClause = options?.allowActiveDocumentChunkSearch ? "1 = 1" : noActiveRetrievalChunksClause;
-  const useScopedDocumentIds = scopedDocumentIds.length > 0;
-  const documentScopeClause = where+(useScopedDocumentIds?" AND d.id IN (SELECT value FROM json_each(?))":"");
+  const fullScope = where + (useScopedDocumentIds ? ` AND ${searchDocumentIdSetSql}` : "");
+  // Apply the existing ID filter to the posting identity. SQLite can reject
+  // unscoped hits before opening their external FTS content or document rows.
+  const documentScopeClause = stableIdentities
+    ? fullScope.replaceAll(searchDocumentIdSetSql, "phrase_identity.document_id IN (SELECT value FROM json_each(?))")
+    : fullScope;
   const documentScopeParams = [...params,...(useScopedDocumentIds?[JSON.stringify(scopedDocumentIds)]:[])];
 
   // Scan-parity mode (NS-30): callers replacing the substring fallback scan pass its execution terms,
