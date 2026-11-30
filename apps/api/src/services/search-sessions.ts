@@ -13,8 +13,13 @@ const browseScope = 'public-browse-corpus-v1';
 const compressedBrowseScope = 'public-browse-corpus-gzip-v1';
 const browseIndexScope = 'public-browse-index-v2';
 const compressedBrowseIndexScope = 'public-browse-index-gzip-v2';
-const browseScopes = [browseScope, compressedBrowseScope, browseIndexScope, compressedBrowseIndexScope];
+const renewableBrowseScope = 'public-browse-index-v3';
+const compressedRenewableBrowseScope = 'public-browse-index-gzip-v3';
+const browseScopes = [browseScope, compressedBrowseScope, browseIndexScope, compressedBrowseIndexScope,
+  renewableBrowseScope, compressedRenewableBrowseScope];
 const browseCapacity = { sessions: 16, bytes: 2 * 1024 * 1024 };
+const browseLifetime = { idleMs: 10 * 60_000, maximumMs: 30 * 60_000 };
+const isRenewableBrowse = (scope: string) => scope === renewableBrowseScope || scope === compressedRenewableBrowseScope;
 type SessionKind = 'search' | 'debug' | 'browse';
 type Row={id:string;secret:string;request_hash:string;scope:string;ranking_version:string;corpus_revision:number;payload_json:string;expires_at:number};
 type Snapshot={results:Array<{documentId:string;corpusTier?:string;[key:string]:unknown}>;[key:string]:unknown};
@@ -54,7 +59,7 @@ async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>, k
   const json = JSON.stringify(payload);
   const raw = encode.encode(json);
   if (raw.byteLength <= searchSessionPolicy.maxBytes) {
-    return { json, bytes: raw.byteLength, scope: kind === 'browse' ? browseIndexScope : searchSessionPolicy.scope };
+    return { json, bytes: raw.byteLength, scope: kind === 'browse' ? renewableBrowseScope : searchSessionPolicy.scope };
   }
   if (raw.byteLength > searchSessionPolicy.maxExpandedBytes) throw snapshotTooLarge();
 
@@ -69,11 +74,12 @@ async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>, k
     binary.push(String.fromCharCode(...compressed.subarray(offset, offset + 8192)));
   }
   const stored = JSON.stringify(btoa(binary.join('')));
-  return { json: stored, bytes: stored.length, scope: kind === 'browse' ? compressedBrowseIndexScope : compressedScope };
+  return { json: stored, bytes: stored.length, scope: kind === 'browse' ? compressedRenewableBrowseScope : compressedScope };
 }
 
 async function parseSnapshot(row: Row): Promise<Snapshot> {
-  if (row.scope === searchSessionPolicy.scope || row.scope === browseScope || row.scope === browseIndexScope) return JSON.parse(row.payload_json) as Snapshot;
+  if (row.scope === searchSessionPolicy.scope || row.scope === browseScope ||
+      row.scope === browseIndexScope || row.scope === renewableBrowseScope) return JSON.parse(row.payload_json) as Snapshot;
   try {
     const encoded: unknown = JSON.parse(row.payload_json);
     if (typeof encoded !== 'string') throw new Error('Invalid compressed snapshot');
@@ -89,7 +95,18 @@ async function parseSnapshot(row: Row): Promise<Snapshot> {
 }
 
 function randomKey(){return [...crypto.getRandomValues(new Uint8Array(32))].map(n=>n.toString(16).padStart(2,'0')).join('');}
-async function hmac(secret:string,value:string){const key=await crypto.subtle.importKey('raw',encode.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return [...new Uint8Array(await crypto.subtle.sign('HMAC',key,encode.encode(value)))].map(n=>n.toString(16).padStart(2,'0')).join('');}
+function hmacKey(secret: string, usage: 'sign' | 'verify') {
+  return crypto.subtle.importKey('raw', encode.encode(secret), {name: 'HMAC', hash: 'SHA-256'}, false, [usage]);
+}
+async function hmac(secret: string, value: string) {
+  const signature = await crypto.subtle.sign('HMAC', await hmacKey(secret, 'sign'), encode.encode(value));
+  return [...new Uint8Array(signature)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+async function verifyHmac(secret: string, value: string, signature: string) {
+  if (!/^[a-f0-9]{64}$/.test(signature)) return false;
+  const bytes = Uint8Array.from({length: 32}, (_, index) => parseInt(signature.slice(index * 2, index * 2 + 2), 16));
+  return crypto.subtle.verify('HMAC', await hmacKey(secret, 'verify'), bytes, encode.encode(value));
+}
 function canonical(value:unknown):string {
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
   if(value&&typeof value==='object')return '{'+Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
@@ -106,9 +123,14 @@ export async function searchCorpusRevision(env:DatabaseEnv & Pick<Env,'CORPUS_PA
 export async function expireSearchSessions(env:Env,now=Date.now()) {
   await env.DB.prepare('DELETE FROM search_sessions WHERE id IN (SELECT id FROM search_sessions WHERE expires_at<=? ORDER BY expires_at,id LIMIT 32)').bind(now).run();
 }
-async function cursor(row:Row,position:number) {
-  const signature=await hmac(row.secret,`${row.id}|${position}|${row.request_hash}|${row.corpus_revision}|${row.ranking_version}|${row.scope}`);
-  return `s1.${row.id}.${position}.${signature}`;
+function cursorIdentity(row: Row, position: number, expiresAt?: number) {
+  const identity = `${row.id}|${position}|${row.request_hash}|${row.corpus_revision}|${row.ranking_version}|${row.scope}`;
+  return expiresAt === undefined ? identity : `b2|${identity}|${expiresAt}`;
+}
+async function cursor(row: Row, position: number, expiresAt?: number) {
+  const signature = await hmac(row.secret, cursorIdentity(row, position, expiresAt));
+  return expiresAt === undefined ? `s1.${row.id}.${position}.${signature}` :
+    `b2.${row.id}.${position}.${expiresAt}.${signature}`;
 }
 function expired():never{throw new RequestConflictError('This search has expired or the corpus changed. Run the search again.');}
 export async function createSearchSession(env:Env,input:Input,kind:SessionKind,snapshot:Snapshot,revision:number) {
@@ -118,12 +140,12 @@ export async function createSearchSession(env:Env,input:Input,kind:SessionKind,s
   const { json, bytes, scope } = await serializeSnapshot(payload, kind);
   env.SEARCH_WORK_BUDGET?.assertAvailable();
   const now=Date.now();const secret=randomKey();const id=crypto.randomUUID();
-  const row:Row={id,secret,request_hash:await hmac(secret,requestIdentity(input,kind,env)),scope,ranking_version:rankingVersionFor(env),corpus_revision:revision,payload_json:json,expires_at:now+searchSessionPolicy.ttlMs};
+  const row:Row={id,secret,request_hash:await hmac(secret,requestIdentity(input,kind,env)),scope,ranking_version:rankingVersionFor(env),corpus_revision:revision,payload_json:json,expires_at:now+(kind==='browse'?browseLifetime.maximumMs:searchSessionPolicy.ttlMs)};
   // Browse snapshots share the existing housekeeping but can reserve only a small
   // fraction of the coordinator's storage and session capacity.
   const browseLimit=kind==='browse'?` AND EXISTS(SELECT 1 FROM (
     SELECT COUNT(*) AS sessions, COALESCE(SUM(payload_bytes),0) AS bytes
-    FROM search_sessions WHERE scope IN (?,?,?,?)
+    FROM search_sessions WHERE scope IN (${browseScopes.map(()=>'?').join(',')})
   ) WHERE sessions < ? AND bytes+? <= ?)`:'';
   const capacityBindings=kind==='browse'?[...browseScopes,browseCapacity.sessions,bytes,browseCapacity.bytes]:[];
   const inserted=await env.DB.prepare(`INSERT INTO search_sessions(id,secret,request_hash,scope,ranking_version,corpus_revision,payload_json,payload_bytes,created_at,expires_at)
@@ -131,25 +153,42 @@ export async function createSearchSession(env:Env,input:Input,kind:SessionKind,s
   if(!inserted){if(await searchCorpusRevision(env)!==revision)expired();throw new SearchIndexUnavailableError('Search pagination is temporarily at capacity. Please retry shortly.');}
   return row;
 }
-export async function readSearchSession(env:Env,input:Input,kind:SessionKind) {
-  const parts=/^s1\.([a-f0-9-]{36})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(input.cursor||'');
-  if(!parts)throw new RequestValidationError('Invalid search cursor');
-  const row=await env.DB.prepare('SELECT * FROM search_sessions WHERE id=? AND expires_at>?').bind(parts[1],Date.now()).first<Row>();
-  if(!row||row.ranking_version!==rankingVersionFor(env))expired();
-  if(row.request_hash!==await hmac(row.secret,requestIdentity(input,kind,env)))throw new RequestConflictError('Search cursor does not match this query, filters, or result format. Run the search again.');
-  const scopes=kind==='browse'?browseScopes:[searchSessionPolicy.scope,compressedScope];
-  if(!scopes.includes(row.scope))expired();
-  if(await cursor(row,Number(parts[2]))!==input.cursor)throw new RequestValidationError('Invalid search cursor');
-  if(await searchCorpusRevision(env)!==row.corpus_revision)expired();
-  const snapshot=await parseSnapshot(row);
-  if(kind==='debug')snapshot.filters=input.filters;
-  const position=Number(parts[2]);if(position>snapshot.results.length)throw new RequestValidationError('Invalid search cursor position');
-  return {row,snapshot,position};
+export async function readSearchSession(env: Env, input: Input, kind: SessionKind) {
+  const value = input.cursor || '';
+  const renewable = /^b2\.([a-f0-9-]{36})\.(\d{1,5})\.(\d{13})\.([a-f0-9]{64})$/.exec(value);
+  const parts = renewable ?? /^s1\.([a-f0-9-]{36})\.(\d{1,5})\.([a-f0-9]{64})$/.exec(value);
+  if (!parts) throw new RequestValidationError('Invalid search cursor');
+  const cursorExpiresAt = renewable ? Number(renewable[3]) : undefined;
+  const now = Date.now();
+  const row = await env.DB.prepare('SELECT * FROM search_sessions WHERE id=? AND expires_at>?')
+    .bind(parts[1], now).first<Row>();
+  if (!row || row.ranking_version !== rankingVersionFor(env)) expired();
+  if (!await verifyHmac(row.secret, requestIdentity(input, kind, env), row.request_hash)) {
+    throw new RequestConflictError('Search cursor does not match this query, filters, or result format. Run the search again.');
+  }
+  const scopes = kind === 'browse' ? browseScopes : [searchSessionPolicy.scope, compressedScope];
+  if (!scopes.includes(row.scope) || Boolean(renewable) !== isRenewableBrowse(row.scope)) expired();
+  const position = Number(parts[2]);
+  if (String(position) !== parts[2] ||
+      !await verifyHmac(row.secret, cursorIdentity(row, position, cursorExpiresAt), parts.at(-1)!)) {
+    throw new RequestValidationError('Invalid search cursor');
+  }
+  if (cursorExpiresAt !== undefined && (cursorExpiresAt <= now || cursorExpiresAt > row.expires_at)) expired();
+  if (await searchCorpusRevision(env) !== row.corpus_revision) expired();
+  const snapshot = await parseSnapshot(row);
+  if (kind === 'debug') snapshot.filters = input.filters;
+  if (position > snapshot.results.length) throw new RequestValidationError('Invalid search cursor position');
+  return {row, snapshot, position, cursorExpiresAt};
 }
-export async function searchSnapshotPage(env:Env,input:Input,snapshot:Snapshot,position:number,revision:number,row?:Row) {
+export async function searchSnapshotPage(env:Env,input:Input,snapshot:Snapshot,position:number,revision:number,row?:Row,cursorExpiresAt?:number) {
   const results=snapshot.results.slice(position,position+input.limit);const next=position+results.length;const hasMore=next<snapshot.results.length;
-  const nextCursor=hasMore&&row?await cursor(row,next):null;
-  if(await searchCorpusRevision(env)!==revision || (row && row.expires_at<=Date.now()))expired();
+  if (await searchCorpusRevision(env) !== revision) expired();
+  const now = Date.now();
+  if ((row && row.expires_at <= now) || (cursorExpiresAt !== undefined && cursorExpiresAt <= now)) expired();
+  // Each valid page signs a fresh idle deadline without modifying its immutable
+  // snapshot. The stored expiry limits both renewal and the storage reservation.
+  const nextExpiry = row && isRenewableBrowse(row.scope) ? Math.min(row.expires_at, now + browseLifetime.idleMs) : undefined;
+  const nextCursor=hasMore&&row?await cursor(row,next,nextExpiry):null;
   env.SEARCH_WORK_BUDGET?.assertAvailable();
   return {...snapshot,query:input.query,...('filters' in snapshot?{filters:input.filters}:{}),offset:position,limit:input.limit,total:snapshot.results.length,results,hasMore:hasMore&&Boolean(row),nextCursor,sessionExpiresAt:row?new Date(row.expires_at).toISOString():null,countKind:'bounded_candidates' as const,corpusExhaustive:false as const,candidateExhausted:!hasMore,rankingVersion:rankingVersionFor(env),corpusRevision:String(revision),tierCounts:{trusted:results.filter(result=>result.corpusTier==='trusted').length,provisional:results.filter(result=>result.corpusTier!=='trusted').length}};
 }

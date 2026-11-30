@@ -23,7 +23,8 @@ async function serveBrowsePage(
   snapshot: { results: BrowseIdentity[] },
   position: number,
   revision: number,
-  row?: BrowseSession
+  row?: BrowseSession,
+  cursorExpiresAt?: number
 ): Promise<BrowseSearchResponse> {
   const ids = snapshot.results.slice(position, position + input.limit).map(match => match.documentId);
   const grouped = new Map<number, string[]>();
@@ -55,7 +56,7 @@ async function serveBrowsePage(
   });
 
   // Check the revision again after reading page metadata before issuing the next cursor.
-  const page = await searchSnapshotPage(env, input, snapshot, position, revision, row);
+  const page = await searchSnapshotPage(env, input, snapshot, position, revision, row, cursorExpiresAt);
   return browseSearchResponseSchema.parse({ ...page, results });
 }
 
@@ -68,8 +69,8 @@ export async function browseSearch(original: Env, body: unknown): Promise<Browse
   const layout = corpusPartitions(env);
   if (!layout) throw new SearchIndexUnavailableError("Browse all matches requires the restored corpus.");
   if (input.cursor) {
-    const { row, snapshot, position } = await readSearchSession(env, input, "browse");
-    return serveBrowsePage(env, layout, input, snapshot, position, row.corpus_revision, row);
+    const { row, snapshot, position, cursorExpiresAt } = await readSearchSession(env, input, "browse");
+    return serveBrowsePage(env, layout, input, snapshot, position, row.corpus_revision, row, cursorExpiresAt);
   }
 
   const terms = [...new Set(tokenize(expandQueryForRetrieval(enhanceQueryWithIndexCodeContext(input.query, input.filters)))
