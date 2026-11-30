@@ -1,6 +1,6 @@
 import type { Env } from "../lib/types";
 import { RequestConflictError, SearchIndexUnavailableError } from "../lib/http";
-import {parseCorpusPartitionManifest,corpusPartitionBinding as bindingName,type CorpusPartitionManifest} from '../../scripts/lib/corpus-partition-contract.mjs';
+import {corpusPartitionPolicy,parseCorpusPartitionManifest,corpusPartitionBinding as bindingName,type CorpusPartitionManifest} from '../../scripts/lib/corpus-partition-contract.mjs';
 export type {CorpusPartitionManifest};
 export type CorpusPartition = CorpusPartitionManifest["partitions"][number] & { database: Env["DB"] };
 type PartitionEnvironment = Pick<Env, "DB"> & {
@@ -61,8 +61,8 @@ export async function assertCorpusPartitionRevisions(env: PartitionEnvironment):
   const layout = corpusPartitions(env);
   if (!layout) return null;
   const revisions: number[] = [];
-  for (let at = 0; at < layout.partitions.length; at += 4) {
-    const values = await Promise.all(layout.partitions.slice(at, at + 4).map(async part => {
+  for (let at = 0; at < layout.partitions.length; at += corpusPartitionPolicy.fanout) {
+    const values = await Promise.all(layout.partitions.slice(at, at + corpusPartitionPolicy.fanout).map(async part => {
       let revision: number | null;
       try { revision = await part.database.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").first<number>("revision"); }
       catch { throw new SearchIndexUnavailableError("Restored corpus revision is unavailable."); }

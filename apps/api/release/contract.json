@@ -2033,7 +2033,7 @@
     "lexicalOnly": true,
     "routing": "sha256-utf8-first-u32be-modulo-32",
     "candidateDocuments": 200,
-    "fanout": 4,
+    "fanout": 6,
     "rankingVersion": "partitioned-search-m08-v1",
     "integrityCommands": {
       "metadata": "999e91bb137511dcb40d4c2c2dfcbcf7d571ab4c908a381b0ff34ec6d4d3a291",

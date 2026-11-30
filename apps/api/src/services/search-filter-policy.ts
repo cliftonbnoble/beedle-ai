@@ -304,6 +304,8 @@ function buildRequestedIndexCodeClause(
 }
 
 
+export const searchDocumentIdSetSql = "d.id IN (SELECT value FROM json_each(?))";
+
 export function buildSearchScope(
   parsed: SearchRequest,
   corpusMode: SearchRequest["corpusMode"],
@@ -322,7 +324,7 @@ export function buildSearchScope(
     params.push(parsed.filters.documentId);
   }
 
-  if(parsed.filters.documentIds?.length){clauses.push("d.id IN (SELECT value FROM json_each(?))");params.push(JSON.stringify(parsed.filters.documentIds));}
+  if(parsed.filters.documentIds?.length){clauses.push(searchDocumentIdSetSql);params.push(JSON.stringify(parsed.filters.documentIds));}
 
   if (parsed.filters.fileType) {
     clauses.push("d.file_type = ?");

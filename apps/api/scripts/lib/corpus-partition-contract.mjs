@@ -8,7 +8,7 @@ export const partitionIntegrityCommands={
   source_sha:{command:'sha256-original-source-readback-v1',sha256:'9c94e294d89317c6db78d494eb00a4be9ebc73802cfa6af1f60b439cef7d8ad2'}
 };
 export const corpusPartitionPolicy={id:'restored-corpus-32-v1',partitions:32,readOnly:true,lexicalOnly:true,
-  routing:'sha256-utf8-first-u32be-modulo-32',candidateDocuments:200,fanout:4,rankingVersion:'partitioned-search-m08-v1',
+  routing:'sha256-utf8-first-u32be-modulo-32',candidateDocuments:200,fanout:6,rankingVersion:'partitioned-search-m08-v1',
   integrityCommands:Object.fromEntries(Object.entries(partitionIntegrityCommands).map(([kind,row])=>[kind,row.sha256]))};
 const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const integer=(value,min=0)=>Number.isSafeInteger(value)&&value>=min;

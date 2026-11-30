@@ -2,6 +2,7 @@ import {operationalReason} from "../lib/telemetry";
 import { isSearchSchemaError } from "./search-readiness";
 import { SearchIndexUnavailableError } from "../lib/http";
 import { indexedLexicalSearch } from "./search-indexed-lexical";
+import { searchDocumentIdSetSql } from "./search-filter-policy";
 import { withinProviderDeadline } from "../lib/provider-operation";
 import { planVectorFilters, type VectorSearchScope } from "./vector-filter-metadata";
 import { vectorProfile } from "./vector-profile";
@@ -395,11 +396,25 @@ export async function ftsSearch(
   const ftsQuery = options?.ftsQuery ?? phraseSearchFtsQuery(query);
   if (!ftsQuery) return [];
 
+  const useScopedDocumentIds = scopedDocumentIds.length > 0;
+  const hasBoundedScope = useScopedDocumentIds || where.includes(searchDocumentIdSetSql);
+  const stableIdentities = hasBoundedScope && env.CORPUS_LOCAL_PARTITION !== undefined && env.SEARCH_CAPABILITIES.schemaVersion >= 28;
+  const identity = stableIdentities ? "phrase_identity" : "search_chunks_fts";
+  const from = stableIdentities
+    ? `search_chunks_fts
+       CROSS JOIN search_body_identity phrase_identity ON phrase_identity.row_id = search_chunks_fts.rowid
+       CROSS JOIN documents d ON d.id = phrase_identity.document_id`
+    : "search_chunks_fts JOIN documents d ON d.id = search_chunks_fts.document_id";
+
   const noActiveRetrievalChunksClause =
     "NOT EXISTS (SELECT 1 FROM retrieval_search_chunks rs_active WHERE rs_active.document_id = d.id AND rs_active.active = 1)";
   const primaryActiveClause = options?.allowActiveDocumentChunkSearch ? "1 = 1" : noActiveRetrievalChunksClause;
-  const useScopedDocumentIds = scopedDocumentIds.length > 0;
-  const documentScopeClause = where+(useScopedDocumentIds?" AND d.id IN (SELECT value FROM json_each(?))":"");
+  const fullScope = where + (useScopedDocumentIds ? ` AND ${searchDocumentIdSetSql}` : "");
+  // Apply the existing ID filter to the posting identity. SQLite can reject
+  // unscoped hits before opening their external FTS content or document rows.
+  const documentScopeClause = stableIdentities
+    ? fullScope.replaceAll(searchDocumentIdSetSql, "phrase_identity.document_id IN (SELECT value FROM json_each(?))")
+    : fullScope;
   const documentScopeParams = [...params,...(useScopedDocumentIds?[JSON.stringify(scopedDocumentIds)]:[])];
 
   // Scan-parity mode (NS-30): callers replacing the substring fallback scan pass its execution terms,
@@ -446,7 +461,7 @@ export async function ftsSearch(
   try {
     const rows = await env.DB.prepare(
       `SELECT
-         search_chunks_fts.chunk_id as chunkId,
+         ${identity}.chunk_id as chunkId,
          d.id as documentId, d.document_revision as documentRevision, d.retrieval_revision as retrievalRevision,
          d.title,
          d.citation,
@@ -467,13 +482,12 @@ export async function ftsSearch(
          d.searchable_at as searchableAt,
          CAST(search_chunks_fts.order_rank AS INTEGER) as orderRank,
          ${lexicalRankExpr} as lexicalRank
-       FROM search_chunks_fts
-       JOIN documents d ON d.id = search_chunks_fts.document_id
+       FROM ${from}
        ${documentScopeClause}
          AND search_chunks_fts MATCH ?
          AND (
-           (search_chunks_fts.source_kind = 'document' AND ${primaryActiveClause})
-           OR (search_chunks_fts.source_kind = 'retrieval' AND CAST(search_chunks_fts.active AS INTEGER) = 1)
+           (${identity}.source_kind = 'document' AND ${primaryActiveClause})
+           OR (${identity}.source_kind = 'retrieval' AND CAST(search_chunks_fts.active AS INTEGER) = 1)
          )
          ${parityMatch ? `AND ${parityMatch.clause}` : ""}
        ORDER BY ${orderByExpr}

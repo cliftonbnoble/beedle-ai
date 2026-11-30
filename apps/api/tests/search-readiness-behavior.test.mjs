@@ -34,6 +34,18 @@ test('normal cold/concurrent searches perform read-only readiness and no schema/
   await Promise.all([search(env,query,{session:false}),search(env,query,{session:false})]);assert.deepEqual(writes,[]);assert.equal((await inspectSearchReadiness(env)).ready,true);
  }finally{sqlite.close();}
 });
+test('search readiness uses one read and still requires the expected object types',async()=>{
+ const {DB,sqlite}=memoryD1();try{
+  const prepare=DB.prepare;
+  let statements=0;
+  DB.prepare=sql=>{statements++;return prepare(sql);};
+  assert.equal((await searchReadyEnvironment({DB})).SEARCH_CAPABILITIES.fts,true);
+  assert.equal(statements,1);
+  sqlite.exec('DROP INDEX idx_document_chunks_doc; CREATE VIEW idx_document_chunks_doc AS SELECT 1');
+  await assert.rejects(searchReadyEnvironment({DB}),/schema is incomplete/);
+  assert.equal(statements,2);
+ }finally{sqlite.close();}
+});
 test('transient readiness/vocabulary errors affect only their operation, without isolate poison',async()=>{
  const {DB,sqlite}=memoryD1();try{
   const env={DB,VECTOR_NAMESPACE:'test',AI_EMBEDDING_MODEL:'test'};const prepare=DB.prepare;let failed=false;
