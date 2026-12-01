@@ -6,7 +6,9 @@ The intake service accepts multipart decision uploads through `/ingest/decision-
 
 ## Private upload and review in staging
 
-Open `/ingest/upload` on the Access-protected staging operator gateway. Choose a Word `.docx` or Markdown file and enter its title, citation, and jurisdiction. The browser opens `/ingest/review/<request-id>` after the upload completes. Save that URL to return to the draft. If the connection drops or the receipt is still processing, use **Check upload receipt** in the original tab before starting another upload.
+Open **Uploads** from the deployed app, then sign in to its Access-protected operator portal. Choose up to ten Word `.docx` or Markdown files and enter each title, citation, and jurisdiction. **Upload ready files** sends one file at a time. Each completed item has a **Review draft** link. Save those links if you plan to close the tab.
+
+A busy shard gives the browser a retry interval. The queue retries once with the same upload key after checking the receipt. If the response is interrupted, use **Check receipt**. A refresh retains the queue details and receipt keys in that tab. Reselect the same original to resume an unfinished transfer. The recovering upload uses the same file hash, metadata, and key.
 
 Compare the original text on the left with the saved extraction on the right. Use **Download original** for formatting, tables, or content beyond the text preview. Original previews are read from the stored file and matched to the upload’s source hash. The review page can show an original that needs manual extraction. Every draft stays private while a separate publication is considered.
 
