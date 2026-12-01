@@ -110,7 +110,7 @@ jobs:
           JS
           fi
           pnpm --filter @beedle/web build
-          node apps/api/scripts/build-assistant-portal.mjs "$RUNNER_TEMP/assistant-portal.mjs"
+          pnpm --filter @beedle/api build:assistant-portal "$RUNNER_TEMP/assistant-portal.mjs"
       - name: Retain the prior deployment for reviewed rollback
         if: ${{ !inputs.prepare_preview }}
         working-directory: apps/api
@@ -145,7 +145,7 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
           ASSISTANT_OPENROUTER_KEY: ${{ secrets.ASSISTANT_OPENROUTER_KEY }}
-        run: node apps/api/scripts/deploy-assistant-portal.mjs
+        run: pnpm --filter @beedle/api deploy:assistant-portal
       - name: Retain release and rollback evidence
         if: always()
         uses: actions/upload-artifact@v4
