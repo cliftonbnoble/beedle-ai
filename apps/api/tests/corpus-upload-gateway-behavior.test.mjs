@@ -66,6 +66,8 @@ test('serves owner-only upload and review pages without adding a publication end
         const html = await page.text();
         assert.match(html, /Original text/);
         assert.match(html, /Extracted draft/);
+        assert.match(html, /<input type="file"[^>]+ multiple /);
+        assert.match(html, /aria-label="Upload queue"/);
         assert.doesNotThrow(() => new Function(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1]));
     }
     assert.equal((await gateway.fetch(new Request(origin+'/ingest/requests/'+'a'.repeat(64)+'/publish',{

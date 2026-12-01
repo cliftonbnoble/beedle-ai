@@ -1,6 +1,14 @@
 type Configuration = { environment?: string; apiUrl?: string; pagesBranch?: string; productionBranch?: string; onPages?: string };
 const productionApi = "https://beedle-api.clifton23.workers.dev";
 
+export function resolvePrivateUploadPortal(environment: string | undefined): string | null {
+  if (environment === "production") return "https://beedle-upload-operator.clifton23.workers.dev/ingest/upload";
+  if (environment === "preview") return "https://beedle-upload-staging.clifton23.workers.dev/ingest/upload";
+  return null;
+}
+
+export const privateUploadPortal = resolvePrivateUploadPortal(process.env.NEXT_PUBLIC_APP_ENV);
+
 export function resolveApiBase(config: Configuration): string {
   const { environment, apiUrl } = config;
   if (!["local", "preview", "production"].includes(environment || "")) {
