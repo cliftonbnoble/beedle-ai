@@ -31,7 +31,7 @@ import {
 
 export type { DashboardSummary, RetrievalPreviewResponse };
 
-import { resolveApiBase } from "./deployment";
+import { protectedAssistant, privateAssistantPortal, resolveApiBase } from "./deployment";
 export const apiBase = resolveApiBase({
   environment: process.env.NEXT_PUBLIC_APP_ENV,
   apiUrl: process.env.NEXT_PUBLIC_API_BASE_URL
@@ -73,8 +73,8 @@ function parseResponse<T>(schema: { parse: (value: unknown) => T }, json: unknow
   }
 }
 
-async function fetchJson(path: string, init?: RequestInit) {
-  const response = await fetch(`${apiBase}${path}`, {
+async function fetchJson(path: string, init?: RequestInit, base=apiBase) {
+  const response = await fetch(`${base}${path}`, {
     credentials: "include",
     ...init
   });
@@ -138,11 +138,26 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
 
 export async function runAssistantChat(input: AssistantChatRequest): Promise<AssistantChatResponse> {
   const payload = assistantChatRequestSchema.parse(input);
-  const json = await fetchJson("/api/assistant/chat", {
+  const base=protectedAssistant && privateAssistantPortal ? new URL(privateAssistantPortal).origin : apiBase;
+  const send=()=>fetchJson(protectedAssistant ? "/ingest/assistant/chat" : "/api/assistant/chat", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    ...(protectedAssistant ? {redirect:"manual" as const} : {}),
+    headers: { "content-type": "application/json", ...(protectedAssistant ? { "X-Beedle-Assistant": "1" } : {}) },
     body: JSON.stringify(payload)
-  });
+  },base);
+  let json:unknown;
+  try {
+    json=await send();
+  } catch(error) {
+    // This exact gateway refusal happens before reading the question or
+    // reserving model budget. A fresh, independent operator check must pass
+    // before a single resubmission, which the gateway authenticates again.
+    if(!protectedAssistant || !(error instanceof ApiError) || error.status!==403 ||
+       error.message!=="Operator access required")throw error;
+    const session=await fetch(base+"/ingest/session",{credentials:"include",cache:"no-store",redirect:"manual"});
+    if(session.status!==204)throw error;
+    json=await send();
+  }
   return parseResponse(assistantChatResponseSchema, json, "assistant chat");
 }
 

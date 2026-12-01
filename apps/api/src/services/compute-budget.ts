@@ -11,7 +11,9 @@ export const defaultComputeBudgets = {
 } as const;
 export type ComputeCategory = keyof typeof defaultComputeBudgets;
 
-function policy(env:Env) {
+type ComputeBudgetEnvironment = Pick<Env, "APP_ENV" | "DB" | "COMPUTE_BUDGETS_JSON" | "TELEMETRY">;
+
+function policy(env:ComputeBudgetEnvironment) {
   try {
     // Deployed environments must declare their own reviewed limits. Defaults
     // also let isolated service fixtures exercise the real counter behavior.
@@ -25,7 +27,7 @@ export function computeBudgetBatchLimit(env:Env,category:ComputeCategory,request
   return Math.min(requested,limits.perMinute,limits.perDay);
 }
 
-export async function reserveComputeBudget(env:Env,category:ComputeCategory,units=1) {
+export async function reserveComputeBudget(env:ComputeBudgetEnvironment,category:ComputeCategory,units=1) {
   const limits=policy(env)[category];
   if(!Number.isSafeInteger(units)||units<1||units>1000) throw new ServiceUnavailableError("Invalid compute reservation");
   if(units>limits.perMinute || units>limits.perDay) throw new ServiceUnavailableError("Compute batch exceeds configured policy");

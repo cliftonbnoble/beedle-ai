@@ -3,12 +3,45 @@ import { extractCitations } from "./legal-citations";
 import type { AssistantChatResponse, SearchResponse } from "@beedle/shared";
 
 export type AssistantDecision = Pick<SearchResponse['results'][number],
- 'documentId'|'title'|'citation'|'authorName'|'sourceLink'|'primaryAuthorityPassage'|'supportingFactPassage'|'matchedPassage'|'snippet'|'score'> & {additionalPassages?:Array<NonNullable<SearchResponse['results'][number]['matchedPassage']>>};
+ 'documentId'|'title'|'citation'|'authorName'|'sourceLink'|'primaryAuthorityPassage'|'supportingFactPassage'|'matchedPassage'|'snippet'|'score'> & {corpusTier?:SearchResponse['results'][number]['corpusTier'];additionalPassages?:Array<NonNullable<SearchResponse['results'][number]['matchedPassage']>>};
 export type AssistantEvidence = {id:string;documentId:string;chunkId:string;sectionLabel:string;citationAnchor:string;paragraphAnchor:string;text:string;kind:string};
 const compact=(value:string)=>value.replace(/\s+/g,' ').trim();
-const modelSchema=z.object({claims:z.array(z.object({text:z.string().trim().min(1).max(1200),
- evidence:z.array(z.object({sourceId:z.string().min(1).max(40),quote:z.string().trim().min(20).max(1200)}).strict()).min(1).max(3)}).strict()).min(1).max(8)}).strict();
+const claimText=z.string().trim().min(1).max(1200);
+const modelSchema=z.object({claims:z.array(z.object({text:claimText,
+ evidence:z.array(z.object({sourceId:z.string().min(1).max(40),quote:z.string().trim().min(20).max(1200)}).strict()).min(1).max(3)}).strict()).max(8)}).strict();
+const selectionSchema=z.object({claims:z.array(z.object({text:claimText,
+ evidence:z.array(z.object({quoteId:z.string().min(1).max(40)}).strict()).min(1).max(3)}).strict()).max(8)}).strict();
 export class AssistantEvidenceError extends Error {constructor(readonly reason:string){super(reason);}}
+
+export type AssistantQuoteChoice = {quoteId:string; sourceId:string; text:string};
+
+export function assistantQuoteChoices(evidence:AssistantEvidence[]):AssistantQuoteChoice[] {
+ return evidence.flatMap(source=>{
+  // Keep decimals and section numbers inside their sentence. Attach short
+  // fragments to a neighbor so each source word only travels to the model once.
+  const sentences=source.text.split(/(?<=[.!?])\s+(?=[A-Z0-9“"‘])/u);
+  const spans:string[]=[];
+  let pending='';
+  for(const sentence of sentences){
+   pending=pending ? pending+' '+sentence : sentence;
+   if(pending.length>=20 && /[.!?]["”’)]*$/u.test(pending)){spans.push(pending);pending='';}
+  }
+  if(pending && spans.length && /[.!?]["”’)]*$/u.test(pending))spans[spans.length-1]+=' '+pending;
+  const quotes=[...new Set(spans)].filter(text=>text.length<=1200);
+  return quotes.map((text,index)=>({quoteId:`${source.id}.${index+1}`,sourceId:source.id,text}));
+ });
+}
+
+export function resolveAssistantQuoteSelections(content:string,choices:AssistantQuoteChoice[]) {
+ let selection:z.infer<typeof selectionSchema>;
+ try {selection=selectionSchema.parse(JSON.parse(content));}catch{throw new AssistantEvidenceError('invalid_claim_structure');}
+ const known=new Map(choices.map(choice=>[choice.quoteId,choice]));
+ return JSON.stringify({claims:selection.claims.map(claim=>({text:claim.text,evidence:claim.evidence.map(({quoteId})=>{
+  const choice=known.get(quoteId);
+  if(!choice)throw new AssistantEvidenceError('unknown_evidence_id');
+  return {sourceId:choice.sourceId,quote:choice.text};
+ })}))});
+}
 
 export function assistantEvidence(decisions:AssistantDecision[]):AssistantEvidence[] {
  const evidence:AssistantEvidence[]=[];const seen=new Set<string>();

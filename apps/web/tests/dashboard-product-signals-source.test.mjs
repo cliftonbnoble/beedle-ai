@@ -45,7 +45,8 @@ test("the Beedle AI brand is concise and links back to the dashboard", async () 
   const appShell = await fs.readFile(appShellPath, "utf8");
   const layout = await fs.readFile(layoutPath, "utf8");
 
-  assert.match(appShell, /<Link href="\/dashboard" className="app-sidebar__brand" aria-label="Go to Beedle AI home">/);
+  assert.match(appShell, /const BrandLink = protectedAssistant \? "a" : Link/);
+  assert.match(appShell, /<BrandLink href="\/dashboard" className="app-sidebar__brand" aria-label="Go to Beedle AI home">/);
   assert.match(appShell, /<h1 className="app-sidebar__title">Beedle AI<\/h1>/);
   assert.match(layout, /title: "Beedle AI"/);
   assert.doesNotMatch(`${appShell}\n${layout}`, /Beedle AI Companion|Quiet Authority/);

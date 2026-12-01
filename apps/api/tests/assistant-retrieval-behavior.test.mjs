@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {loadTs} from './helpers/load-ts.mjs';
 import {memoryD1} from './helpers/d1-memory.mjs';
+import {createPartitionFixture} from './helpers/corpus-partitions.mjs';
 const {assistantChatRequestSchema,searchRequestSchema}=loadTs('../../packages/shared/src/index.ts');
 const {prepareAssistantFilters,assistantScopeKey,resolveAssistantRetrieval}=loadTs('src/services/assistant-retrieval-plan.ts');
 const {runAssistantChat}=loadTs('src/services/assistant-chat.ts');
@@ -121,4 +122,72 @@ test('chat revalidates focus, preserves case 2 and keeps unavailable cases out o
   const ambiguous=await runAssistantChat(env,{messages:[{role:'user',content:'What did it hold?'}],previousResearch:await context()});
   assert.equal(ambiguous.retrievalContext.resolution,'clarification');assert.equal(providerCalls,before);
  }finally{globalThis.fetch=original;sqlite.close();}
+});
+
+
+test('partitioned Assistant cites provisional documents only in the server-selected published scope', async () => {
+ const fixture=await createPartitionFixture();
+ try {
+  const chosen=[fixture.ids[4],fixture.ids[17]];
+  const question={role:'user',content:'disputed notice'};
+  const input={messages:[question],filters:{documentIds:chosen}};
+  const trusted=await runAssistantChat(fixture.env,input);
+  assert.equal(trusted.evidenceStatus,'no_evidence');
+  assert.deepEqual(trusted.citations,[]);
+  const published={corpusMode:'trusted_plus_provisional'};
+  const result=await runAssistantChat(fixture.env,input,published);
+  assert.equal(result.evidenceStatus,'retrieved_excerpts');
+  assert.deepEqual(new Set(result.citations.map(row=>row.documentId)),new Set(chosen));
+  assert.ok(result.citations.every(row=>row.corpusTier==='provisional'));
+  const second=result.referenceContext.referenceDocumentIds[1];
+  const follow=await runAssistantChat(fixture.env,{
+   ...input,messages:[question,{role:'user',content:'What did the second case say about possession?'}],
+   previousResearch:result.referenceContext
+  },published);
+  assert.equal(follow.retrievalContext.resolution,'ordinal');
+  assert.deepEqual(follow.citations.map(row=>row.documentId),[second]);
+  const absent=await runAssistantChat(fixture.env,{
+   messages:[{role:'user',content:'"zirconium telemetry spectrometer"'}]
+  },published);
+  assert.equal(absent.evidenceStatus,'no_evidence');
+  assert.deepEqual(absent.citations,[]);
+ } finally {fixture.close();}
+});
+
+test('named citations scope chat to the exact published decision and abstain when it is absent', async () => {
+ const {DB,sqlite}=memoryD1();
+ try {
+  const env={DB};
+  await doc(env,'target',{citation:'L190256',trusted:false});
+  await doc(env,'nearby',{citation:'L190257',trusted:false});
+  const published={corpusMode:'trusted_plus_provisional'};
+  const found=await runAssistantChat(env,{messages:[{role:'user',content:'What did case L190256 say about the repair notice?'}]},published);
+  assert.equal(found.retrievalContext.resolution,'selected_case');
+  assert.deepEqual(found.citations.map(row=>({id:row.documentId,tier:row.corpusTier})),[{id:'target',tier:'provisional'}]);
+  const missing=await runAssistantChat(env,{messages:[{role:'user',content:'What did case L999999 say about the repair notice?'}]},published);
+  assert.equal(missing.evidenceStatus,'no_evidence');
+  assert.deepEqual(missing.citations,[]);
+  assert.match(missing.answer,/could not identify every named decision/);
+ } finally {sqlite.close();}
+});
+
+test('a shared place name and an exact case identifier cannot make an unrelated excerpt evidence', async () => {
+ const {DB,sqlite}=memoryD1();
+ const original=globalThis.fetch;
+ try {
+  const env={DB,LLM_API_KEY:'fixture-only',LLM_MODEL:'fixture',LLM_BASE_URL:'https://example.invalid'};
+  await doc(env,'target',{citation:'L190256',title:'Tenant repairs at Ocean Avenue'});
+  globalThis.fetch=async()=>assert.fail('Unrelated candidates must stop before generation');
+  const broadSearch=(db,input,options)=>search(db,{...input,query:'ocean repair notice'},options);
+  assert.ok((await broadSearch(env,searchRequestSchema.parse({query:'ocean',filters:{approvedOnly:true}}),
+    {session:false})).results.length);
+  for(const prompt of ['How do whales navigate deep ocean migrations?',
+      'Did L190256 explain deep ocean migration by whales?']) {
+   const result=await runAssistantChat(env,{messages:[{role:'user',content:prompt}]},{},broadSearch);
+   assert.equal(result.evidenceStatus,'no_evidence');
+   assert.deepEqual(result.citations,[]);
+   assert.deepEqual(result.retrievedSources,[]);
+   assert.match(result.answer,/No source excerpts/);
+  }
+ } finally {globalThis.fetch=original;sqlite.close();}
 });

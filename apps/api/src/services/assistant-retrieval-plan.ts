@@ -19,7 +19,7 @@ export type AssistantRetrievalPlan = {
 const asciiLower = (value: string) => value.replace(/[A-Z]/g, char => char.toLowerCase());
 const unique = (values: string[]) => [...new Set(values)].sort();
 const same = (a: string[], b: string[], normalize: (value: string) => string) => JSON.stringify(unique(a.map(normalize))) === JSON.stringify(unique(b.map(normalize)));
-export function prepareAssistantFilters(input: AssistantChatRequest): Filters {
+export function prepareAssistantFilters(input: AssistantChatRequest, corpusMode: SearchRequest['corpusMode'] = 'trusted_only'): Filters {
     const chosen = { ...input.filters };
     const scopeCodes = [...(chosen.indexCodes || []), ...(chosen.indexCode ? [chosen.indexCode] : [])];
     const scopeJudges = [...(chosen.judgeNames || []), ...(chosen.judgeName ? [chosen.judgeName] : [])];
@@ -42,7 +42,7 @@ export function prepareAssistantFilters(input: AssistantChatRequest): Filters {
     delete chosen.judgeName;
     if (!codes.length && chosen.indexCodeOperator)
         throw new RequestValidationError('Choose index codes before choosing a code operator.');
-    const filters: Filters = { ...chosen, approvedOnly: true, fileType: 'decision_docx' };
+    const filters: Filters = { ...chosen, approvedOnly: corpusMode === 'trusted_only', fileType: 'decision_docx' };
     if (codes.length) {
         filters.indexCodes = unique(codes);
         filters.indexCodeOperator = chosen.indexCodeOperator || 'and';
@@ -67,6 +67,12 @@ export async function assistantScopeKey(filters: Filters) {
     const entries = Object.entries(normalized).filter(([, value]) => value !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     return sha256Bytes(new TextEncoder().encode(JSON.stringify({ version: 'assistant-scope-1', filters: Object.fromEntries(entries) })));
 }
+// Local decision identifiers are more specific than ordinary lexical terms.
+export function assistantCaseCitations(question: string) {
+    const mentions = question.match(/\b(?:[LT]\d{5,9}|M\d{3}-\d{2}[A-Z]?)(?:-[A-Z][A-Z0-9]*)*(?:\/[A-Z][A-Z0-9]*)?\b/gi);
+    return [...new Set((mentions ?? []).map(value => value.toUpperCase()))];
+}
+
 export function assistantSubjectQuery(question: string) {
     const compact = question.replace(/\s+/g, ' ').trim();
     const match = compact.match(/\b(?:have we(?: ever)?|did we|do we|has the board|has an alj)\s+(?:granted|denied|granted or denied|found|addressed|considered)?\s*(?:petitions?|cases?|decisions?)?\s*(?:involving|about|for|on|where|with)\s+(.+?)[?.!]*$/i);

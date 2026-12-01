@@ -2,20 +2,24 @@
 import {corpusPolicy} from '@/lib/corpus-policy';
 
 import { Suspense, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { redirect, useRouter, useSearchParams } from "next/navigation";
+import { redirect } from "next/navigation";
 import { assistantGenerationStatus, assistantChatRequestSchema, type AssistantChatResponse, assistantContextWindow, assistantContextLimits, assistantQuestionError, boundAssistantRetrievalQuery, canonicalIndexCodeOptions } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
 import { ArrowUp } from "lucide-react";
 import { StatusPill } from "@/components/status-pill";
 import {
+  acceptedChatTurns,
   createMessage,
   deriveThreadTitle,
   type ConversationThread
 } from "@/components/assistant-thread-store";
 import { browserAssistantStore, useAssistantThreads, newAssistantThread, downloadAssistantChats } from "@/components/assistant-thread-browser";
-import { runAssistantChat } from "@/lib/api";
+import { ApiError, runAssistantChat } from "@/lib/api";
+import { protectedAssistant, privateAssistantPortal } from "@/lib/deployment";
+import { useAssistantNavigation } from "@/lib/assistant-navigation";
 
 function buildDecisionHref(documentId: string, query: string, indexCodes: string[], scope?: AssistantChatResponse["effectiveScope"]) {
+  if (protectedAssistant) return `/ingest/assistant/decisions/${encodeURIComponent(documentId)}`;
   const params = new URLSearchParams();
   const boundedQuery=boundAssistantRetrievalQuery(query).query;
   if(boundedQuery.length>=2)params.set("query", boundedQuery);
@@ -60,7 +64,7 @@ function thinkingDots() {
 }
 
 export default function CaseAssistantPage() {
-  if (corpusPolicy.readOnly) redirect("/search");
+  if (corpusPolicy.readOnly && !protectedAssistant) redirect(privateAssistantPortal || "/search");
 
   return (
     <Suspense fallback={<main className="page-shell"><section className="card" style={{ padding: "1.25rem" }}>Loading assistant…</section></main>}>
@@ -70,8 +74,7 @@ export default function CaseAssistantPage() {
 }
 
 function CaseAssistantPageInner() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
+  const { params: searchParams, navigate } = useAssistantNavigation();
   const searchKey = searchParams.toString();
   const requestedThreadId = searchParams.get("thread") || "";
   const wantsNew = searchParams.get("new") === "1";
@@ -117,11 +120,11 @@ function CaseAssistantPageInner() {
       handledMoves.current.add(move.id);
     }
     if(movedId && movedId!==(activeThreadId||requestedThreadId)){
-      setActiveThreadId(movedId);router.replace(`/case-assistant?thread=${encodeURIComponent(movedId)}`,{scroll:false});return;
+      setActiveThreadId(movedId);navigate(movedId,true);return;
     }
     if(!threads.length && !wantsNew){
       const initial=newAssistantThread();setActiveThreadId(initial.id);
-      router.replace(`/case-assistant?thread=${encodeURIComponent(initial.id)}`,{scroll:false});return;
+      navigate(initial.id,true);return;
     }
 
     if (wantsNew) {
@@ -132,7 +135,7 @@ function CaseAssistantPageInner() {
       setDraft("");
       setError(null);
       setStreamingState(null);
-      router.replace(`/case-assistant?thread=${encodeURIComponent(next.id)}`, { scroll: false });
+      navigate(next.id,true);
       return;
     }
 
@@ -149,9 +152,9 @@ function CaseAssistantPageInner() {
     const fallbackThread = threads[0];
     if (fallbackThread && (!activeThreadId || !threads.some((thread) => thread.id === activeThreadId))) {
       setActiveThreadId(fallbackThread.id);
-      router.replace(`/case-assistant?thread=${encodeURIComponent(fallbackThread.id)}`,{scroll:false});
+      navigate(fallbackThread.id,true);
     }
-  }, [activeThreadId, requestedThreadId, router, searchKey, threads, wantsNew, chatStore.hydrated,chatStore.relocations]);
+  }, [activeThreadId, requestedThreadId, navigate, searchKey, threads, wantsNew, chatStore.hydrated,chatStore.relocations]);
 
   const activeThread = useMemo(
     () => threads.find((thread) => thread.id === activeThreadId) || threads[0] || null,
@@ -163,7 +166,7 @@ function CaseAssistantPageInner() {
   const loading = messages.some(message=>message.pending);
   useEffect(()=>{setError(null);},[activeThread?.id]);
   const questionError=assistantQuestionError(draft);
-  const canSend = !corpusPolicy.readOnly && !questionError && !loading;
+  const canSend = (!corpusPolicy.readOnly || protectedAssistant) && !questionError && !loading;
   const historyContext=useMemo(()=>assistantContextWindow(activeThread?.messages||[]),[activeThread?.messages]);
 
   useEffect(() => {
@@ -176,10 +179,10 @@ function CaseAssistantPageInner() {
 
   useEffect(() => {
     if (!activeThread) return;
-    if (!requestedThreadId) {
-      router.replace(`/case-assistant?thread=${encodeURIComponent(activeThread.id)}`, { scroll: false });
+    if (!requestedThreadId && !wantsNew) {
+      navigate(activeThread.id,true);
     }
-  }, [activeThread, requestedThreadId, router]);
+  }, [activeThread, requestedThreadId, wantsNew, navigate]);
 
   const judgeThreadRef=useRef<string|undefined>(undefined);
   useEffect(()=>{
@@ -272,14 +275,15 @@ function CaseAssistantPageInner() {
   }
 
   async function sendMessage(content: string) {
-    if(corpusPolicy.readOnly)return;
+    if (corpusPolicy.readOnly && !protectedAssistant) return;
     const trimmed = content.trim();
     if (loading || !activeThread) return;
     const validation=assistantQuestionError(content);if(validation){setError(validation);return;}
 
     const userMessage = createMessage("user", trimmed);
-    const previousAssistant=[...activeThread.messages].reverse().find(message=>message.role==="assistant" && !message.pending);
-    const request=assistantChatRequestSchema.safeParse({messages:toApiMessages([...activeThread.messages,userMessage]),
+    const history=acceptedChatTurns(activeThread.messages);
+    const previousAssistant=[...history].reverse().find(message=>message.role==="assistant" && !message.pending);
+    const request=assistantChatRequestSchema.safeParse({messages:toApiMessages([...history,userMessage]),
       filters:{indexCodes,judgeNames:judgeFilterText.split(";").map(name=>name.trim()).filter(Boolean),documentIds:activeThread.selectedDocumentIds?.length?activeThread.selectedDocumentIds:undefined},
       previousResearch:previousAssistant?.referenceContext||undefined,limit:6});
     if(!request.success){setError(request.error.issues.map(issue=>issue.message).join("; "));return;}
@@ -314,11 +318,14 @@ function CaseAssistantPageInner() {
         });
       browserAssistantStore().complete(pendingMessage.id,assistantMessage);
     } catch (nextError) {
-      const message = nextError instanceof Error ? nextError.message : "Assistant chat failed.";
+      const denied=nextError instanceof ApiError && nextError.status===403 && nextError.message==="Operator access required";
+      const message = denied ? "Return to the signed-in Assistant tab and send your question again. Your previous case is saved."
+        : nextError instanceof Error ? nextError.message : "Assistant chat failed.";
       const assistantMessage = createMessage(
           "assistant",
           `I couldn't complete that chat request yet. ${message}`,
-          { assessmentVersion:"claims-1",evidenceStatus:"no_evidence",scopeLabel: assistantScopeLabel(indexCodes), query: boundAssistantRetrievalQuery(trimmed).query, indexCodes }
+          { assessmentVersion:"claims-1",evidenceStatus:"no_evidence",...(denied?{fallbackReason:"operator_access_required"}:{}),
+            scopeLabel: assistantScopeLabel(indexCodes), query: boundAssistantRetrievalQuery(trimmed).query, indexCodes }
         );
       browserAssistantStore().complete(pendingMessage.id,assistantMessage);
     }
@@ -579,7 +586,7 @@ function CaseAssistantPageInner() {
                               <div style={{ display: "grid", gap: "0.2rem" }}>
                                 <strong>{citation.referenceNumber?`Case ${citation.referenceNumber}: `:""}{citation.title}</strong>
                                 <span style={{ color: "var(--muted)", fontSize: "0.84rem" }}>
-                                  {citation.citation} · Judge {citation.authorName || "Unknown"}
+                                  {citation.citation}{citation.corpusTier === "provisional" ? " · Provisional" : ""} · Judge {citation.authorName || "Unknown"}
                                 </span>
                               </div>
                               <a
