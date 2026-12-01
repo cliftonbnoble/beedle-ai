@@ -595,6 +595,7 @@ export const assistantChatCitationSchema = z.object({
   documentId: z.string(),
   referenceNumber:z.number().int().min(1).max(8).optional(),
   additionalPassages:z.array(searchResultPassageSchema).max(2).default([]),
+  corpusTier: z.enum(["trusted", "provisional"]).optional(),
   title: z.string(),
   citation: z.string(),
   authorName: z.string().nullable().default(null),
@@ -1106,7 +1107,9 @@ export function assistantGenerationStatus(reason:string|null|undefined):string|n
   cancelled:"Model generation was cancelled; showing retrieved excerpts.",
   provider_rate_limited:"The model provider is rate limited; showing retrieved excerpts.",
   provider_rejected:"The model provider rejected the request; showing retrieved excerpts.",
-  network_failure:"The model provider could not be reached; showing retrieved excerpts."
+  network_failure:"The model provider could not be reached; showing retrieved excerpts.",
+  compute_limited:"The Assistant reached its model usage limit; showing retrieved excerpts.",
+  budget_unavailable:"The Assistant could not check its model usage limit; showing retrieved excerpts."
  };
  return labels[reason]||"The model response could not be used; showing retrieved excerpts for review.";
 }

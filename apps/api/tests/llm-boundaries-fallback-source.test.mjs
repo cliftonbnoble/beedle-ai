@@ -36,12 +36,12 @@ test("LLM prompts serialize untrusted data outside privileged roles and drafting
   assert.match(review, /result\.fallback_reason/);
 });
 
-// Guard: the only LLM chat prompt-assembly paths are the two fenced services. If a new
+// Guard: the only LLM chat prompt-assembly paths are the fenced services and their bounded transport. If a new
 // chat/completions call site appears elsewhere, it must be fenced too — this fails until the
 // allow-list below is updated, forcing a deliberate review.
 test("no LLM chat prompt path exists outside the fenced services", async () => {
   const servicesDir = path.resolve(apiRoot, "src/services");
-  const fenced = new Set(["draft-conclusions.ts", "assistant-chat.ts"]);
+  const fenced = new Set(["draft-conclusions.ts", "assistant-chat.ts", "assistant-openrouter.ts"]);
   const files = (await fs.readdir(servicesDir)).filter((name) => name.endsWith(".ts"));
 
   for (const name of files) {
@@ -51,5 +51,8 @@ test("no LLM chat prompt path exists outside the fenced services", async () => {
     }
   }
   // Sanity: the fenced services do still hold the chat path.
-  assert.ok(fenced.size === 2);
+  const transport = await fs.readFile(path.join(servicesDir, "assistant-openrouter.ts"), "utf8");
+  assert.match(transport, /boundedCompletion\(endpoint/);
+  assert.match(transport, /data_collection:'deny',zdr:true/);
+  assert.match(transport, /reserveComputeBudget\(route.budget,'llm'\)/);
 });

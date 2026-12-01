@@ -9,6 +9,10 @@ on:
         type: choice
         default: preview
         options: [preview, production]
+      release_assistant:
+        description: Release the matching Access-protected Assistant portal after the API passes
+        type: boolean
+        default: false
       prepare_preview:
         description: Prepare a new preview behind the maintenance hold (never production)
         type: boolean
@@ -34,7 +38,7 @@ jobs:
     needs: quality
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: api-${{ inputs.target }}
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -83,6 +87,30 @@ jobs:
           path: ${{ runner.temp }}/preview-evidence
           run-id: ${{ inputs.preview_run_id }}
           github-token: ${{ github.token }}
+      - name: Build the exact protected Assistant page and verify release prerequisites
+        if: inputs.release_assistant
+        env:
+          TARGET: ${{ inputs.target }}
+          PREPARE: ${{ inputs.prepare_preview }}
+          HAS_PRODUCTION_KEY: ${{ secrets.ASSISTANT_OPENROUTER_KEY != '' }}
+          NEXT_TELEMETRY_DISABLED: '1'
+          NEXT_PUBLIC_APP_ENV: ${{ inputs.target }}
+          NEXT_PUBLIC_API_BASE_URL: ${{ inputs.target == 'production' && 'https://beedle-api.clifton23.workers.dev' || 'https://beedle-api-preview.clifton23.workers.dev' }}
+          NEXT_PUBLIC_CORPUS_POLICY: unreviewed-provisional-v1
+          NEXT_PUBLIC_PROTECTED_ASSISTANT: enabled
+        run: |
+          test "$PREPARE" = false
+          if [ "$TARGET" = production ]; then
+            test "$HAS_PRODUCTION_KEY" = true
+            node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          const proof=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/preview-evidence/assistant-portal.json'));
+          if(!proof.passed || proof.environment!=='preview' || proof.revision!==process.env.GITHUB_SHA || proof.documents!==68)
+            throw new Error('Matching protected Assistant preview required');
+          JS
+          fi
+          pnpm --filter @beedle/web build
+          pnpm --filter @beedle/api build:assistant-portal "$RUNNER_TEMP/assistant-portal.mjs"
       - name: Retain the prior deployment for reviewed rollback
         if: ${{ !inputs.prepare_preview }}
         working-directory: apps/api
@@ -112,6 +140,12 @@ jobs:
           else
             pnpm deploy:production
           fi
+      - name: Activate and verify the Access-protected Assistant operator
+        if: inputs.release_assistant
+        env:
+          TARGET: ${{ inputs.target }}
+          ASSISTANT_OPENROUTER_KEY: ${{ secrets.ASSISTANT_OPENROUTER_KEY }}
+        run: pnpm --filter @beedle/api deploy:assistant-portal
       - name: Retain release and rollback evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -120,6 +154,7 @@ jobs:
           path: |
             ${{ runner.temp }}/release-report.json
             ${{ runner.temp }}/previous-deployment.json
+            ${{ runner.temp }}/assistant-portal.json
           retention-days: 2
           if-no-files-found: warn
       - name: Remove private release inputs

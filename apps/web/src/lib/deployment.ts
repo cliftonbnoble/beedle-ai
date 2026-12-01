@@ -1,5 +1,16 @@
 type Configuration = { environment?: string; apiUrl?: string; pagesBranch?: string; productionBranch?: string; onPages?: string };
 const productionApi = "https://beedle-api.clifton23.workers.dev";
+const protectedAssistantOrigin = "https://beedle-upload-staging.clifton23.workers.dev";
+
+export function resolveProtectedAssistantPreview(value: string | undefined, environment: string | undefined, apiUrl: string | undefined) {
+  if (!value) return false;
+  if (value === "enabled" && environment === "preview" && apiUrl === protectedAssistantOrigin) return true;
+  throw new Error("The protected Assistant build must use the private preview API");
+}
+
+export const protectedAssistantPreview = resolveProtectedAssistantPreview(
+  process.env.NEXT_PUBLIC_PROTECTED_ASSISTANT_PREVIEW, process.env.NEXT_PUBLIC_APP_ENV, process.env.NEXT_PUBLIC_API_BASE_URL
+);
 
 export function resolvePrivateUploadPortal(environment: string | undefined): string | null {
   if (environment === "production") return "https://beedle-upload-operator.clifton23.workers.dev/ingest/upload";
@@ -9,6 +20,18 @@ export function resolvePrivateUploadPortal(environment: string | undefined): str
 
 export const privateUploadPortal = resolvePrivateUploadPortal(process.env.NEXT_PUBLIC_APP_ENV);
 
+export function resolvePrivateAssistantPortal(environment:string|undefined) {
+  const upload=resolvePrivateUploadPortal(environment);
+  return upload ? new URL('/case-assistant',upload).href : null;
+}
+export const privateAssistantPortal=resolvePrivateAssistantPortal(process.env.NEXT_PUBLIC_APP_ENV);
+
+function protectedAssistantBuild(value:string|undefined) {
+  if(!value)return protectedAssistantPreview;
+  if(value!=='enabled' || !privateAssistantPortal)throw new Error('Invalid protected Assistant build');
+  return true;
+}
+export const protectedAssistant=protectedAssistantBuild(process.env.NEXT_PUBLIC_PROTECTED_ASSISTANT);
 export function resolveApiBase(config: Configuration): string {
   const { environment, apiUrl } = config;
   if (!["local", "preview", "production"].includes(environment || "")) {

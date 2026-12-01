@@ -41,7 +41,7 @@ test('negation, fabricated counts/provisions and contradictory passages cannot p
 test('only used decisions become answer citations; all retrieved sources remain separately labeled',async()=>{
  const {env,sqlite}=setup();const original=globalThis.fetch;
  try{
-  const rows=[decision('a'),decision('b','The landlord gave the required hearing notice before the proceeding.')];
+  const rows=[decision('a'),decision('b','The landlord gave the required hearing notice before the proceeding on possession.')];
   globalThis.fetch=async()=>completion(claim(rows[0].primaryAuthorityPassage.snippet));
   const response=await runAssistantChat(env,{messages:[{role:'user',content:'What happened to possession?'}]}, {},async()=>({results:rows}));
   assert.equal(response.assessmentVersion,'claims-1');assert.equal(response.evidenceStatus,'unverified_claims');assert.deepEqual(response.citations.map(row=>row.documentId),['a']);assert.equal(response.retrievedSources.length,2);

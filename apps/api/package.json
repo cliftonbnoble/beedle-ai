@@ -242,6 +242,8 @@
     "test:search-eval": "node --test ./tests/search-relevance-eval.test.mjs",
     "test:behavior": "node --test ./tests/*-behavior.test.mjs",
     "deploy:preview": "node ./scripts/deploy-environment.mjs preview",
+    "build:assistant-portal": "node ./scripts/build-assistant-portal.mjs",
+    "deploy:assistant-portal": "node ./scripts/deploy-assistant-portal.mjs",
     "deploy:production": "node ./scripts/deploy-environment.mjs production",
     "migrate:local": "wrangler d1 migrations apply DB --local",
     "report:vector-generation-shadow": "node ./scripts/vector-generation-shadow.mjs",

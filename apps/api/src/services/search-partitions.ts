@@ -15,7 +15,7 @@ import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contra
 type Input=SearchRequest&{queryType?:SearchContext['queryType']};
 type Snapshot=Awaited<ReturnType<typeof runSearchInternal>>;
 
-async function mapPartitions<T, R>(parts: readonly T[], run: (part: T) => Promise<R>) {
+export async function mapPartitions<T, R>(parts: readonly T[], run: (part: T) => Promise<R>) {
   const results: R[] = [];
   let next = 0;
   let stopped = false;

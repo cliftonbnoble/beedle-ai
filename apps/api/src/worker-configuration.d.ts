@@ -3,7 +3,7 @@
 // Runtime types generated with workerd@1.20260301.1 2025-02-15 nodejs_compat
 declare namespace Cloudflare {
 	interface GlobalProps {
-		mainModule: typeof import("./index");
+		mainModule: typeof import("./api-worker");
 	}
 	interface PreviewEnv {
 		SOURCE_BUCKET: R2Bucket;

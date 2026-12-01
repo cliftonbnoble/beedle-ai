@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "main": "src/index.ts",
+  "main": "src/api-worker.ts",
   "compatibility_date": "2025-02-15",
   "compatibility_flags": [
     "nodejs_compat"
