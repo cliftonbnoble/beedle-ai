@@ -234,9 +234,18 @@ test('binds owner approval to exact evidence and publishes only to an isolated s
         const published=await publish.json();
         assert.equal(publish.status,200,JSON.stringify(published));
         assert.equal(published.state,'private_candidate_verified');
+        const candidate=scratch.sqlite.prepare('SELECT document_revision AS revision,source_r2_key AS sourceKey FROM documents WHERE id=?').get(fixture.documentId);
+        const storedOriginal=await sources.binding.get(candidate.sourceKey);
+        assert.deepEqual(published.copyEvidence,{
+            resourceId:scratch.resourceId,documentId:fixture.documentId,documentRevision:candidate.revision,
+            reviewSha256:review.reviewSha256,contentSha256:review.contentSha256,
+            sourceSha256:evidence.source.sha256,sourceVersion:storedOriginal.version,
+        });
         assert.equal(scratch.sqlite.prepare('SELECT COUNT(*) n FROM documents WHERE searchable_at IS NOT NULL').get().n,1);
         assert.equal(target.sqlite.prepare('SELECT COUNT(*) n FROM documents WHERE searchable_at IS NOT NULL').get().n,0);
-        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env)).status,200);
+        const repeated=await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env);
+        assert.equal(repeated.status,200);
+        assert.deepEqual((await repeated.json()).copyEvidence,published.copyEvidence);
         assert.equal(count(scratch.sqlite,'corpus_publication_rehearsals'),1);
         assert.equal(sources.writes,2);
         const copyKey=scratch.sqlite.prepare('SELECT source_r2_key AS key FROM documents').get().key;
@@ -306,7 +315,7 @@ test('five then ten mixed-format uploads preserve earlier approved drafts and ev
                 assert.equal(prepared.status,200,JSON.stringify(result));
                 assert.equal(result.state,'private_candidate_verified');
                 assert.equal(result.publicReleaseRequired,true);
-                seen.push(row);
+                seen.push({...row,copy:result.copyEvidence});
             }
             assert.equal(count(scratch.sqlite,'corpus_publication_rehearsals'),seen.length);
             assert.equal(count(target.sqlite,'corpus_draft_approvals'),seen.length);
@@ -314,8 +323,12 @@ test('five then ten mixed-format uploads preserve earlier approved drafts and ev
             for(const row of seen){
                 const match=await indexedLexicalSearch(candidate,`WHERE ${trustedDocumentSql()}`,[],[row.citation],5,[row.documentId]);
                 assert.ok(match.some(item=>item.documentId===row.documentId&&item.isTrustedTier===1));
-                const original=scratch.sqlite.prepare('SELECT source_r2_key AS key FROM documents WHERE id=?').get(row.documentId);
+                const original=scratch.sqlite.prepare('SELECT source_r2_key AS key,document_revision AS revision FROM documents WHERE id=?').get(row.documentId);
                 assert.deepEqual(sources.objects.get(original.key),row.bytes);
+                assert.equal(row.copy.documentRevision,original.revision);
+                assert.equal(row.copy.documentId,row.documentId);
+                assert.equal(row.copy.sourceVersion,(await sources.binding.get(original.key)).version);
+                assert.equal(row.copy.sourceSha256,createHash('sha256').update(row.bytes).digest('hex'));
             }
         }
         assert.equal(new Set(seen.map(row=>row.documentId)).size,15);
