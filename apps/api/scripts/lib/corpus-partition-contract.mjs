@@ -21,6 +21,21 @@ const draftIsValid=draft=>keys(draft,reviewedDraftKeys)&&integer(draft.partition
   typeof draft.documentId==='string'&&/^doc_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(draft.documentId)&&
   integer(draft.documentRevision,1)&&digest(draft.reviewSha256)&&digest(draft.sourceSha256);
 export const reviewedDraftPublicationPolicy='reviewed-draft-v1';
+export const reviewedBatchPublicationPolicy='reviewed-batch-v1';
+export const reviewedBatchLimit=10;
+const batchKeys=['count','sha256','inventoryCount','inventorySha256','ledgerPartitions','legacyPartition'];
+const validPartition=index=>integer(index)&&index<32;
+const validReviewedBatch=(batch,partitions)=>keys(batch,batchKeys)&&integer(batch.count,1)&&batch.count<=reviewedBatchLimit&&
+  integer(batch.inventoryCount,batch.count)&&digest(batch.sha256)&&digest(batch.inventorySha256)&&
+  Array.isArray(batch.ledgerPartitions)&&batch.ledgerPartitions.length>0&&batch.ledgerPartitions.length<=32&&
+  batch.ledgerPartitions.every((index,offset)=>validPartition(index)&&partitions[index].publishedDocuments>0&&
+    (offset===0||index>batch.ledgerPartitions[offset-1]))&&
+  batch.ledgerPartitions.some(index=>!partitions[index].inheritedSeal)&&
+  (batch.legacyPartition===null||(validPartition(batch.legacyPartition)&&
+    !batch.ledgerPartitions.includes(batch.legacyPartition)&&partitions[batch.legacyPartition].inheritedSeal&&
+    partitions[batch.legacyPartition].publishedDocuments>0))&&
+  batch.inventoryCount<=batch.ledgerPartitions.reduce((total,index)=>total+partitions[index].publishedDocuments,
+    batch.legacyPartition===null?0:1);
 export const corpusPartitionBinding=index=>index===0?'DB':`CORPUS_DB_${String(index).padStart(2,'0')}`;
 export function parseCorpusPartitionManifest(text){
   if(typeof text!=='string'||text.length>20_000)throw Error('Invalid corpus partition manifest');
@@ -29,7 +44,9 @@ export function parseCorpusPartitionManifest(text){
   const successor=m?.version===2;
   if(successor)fields.push('inheritedSeals');
   const reviewed=successor&&Object.hasOwn(m,'reviewedDraft');
+  const reviewedBatch=successor&&Object.hasOwn(m,'reviewedBatch');
   if(reviewed)fields.push('reviewedDraft');
+  if(reviewedBatch)fields.push('reviewedBatch');
   if(!keys(m,fields)||![1,2].includes(m.version)||m.partitionCount!==32||m.readOnly!==true||
     !digest(m.sourceManifestSha256)||!digest(m.catalogSha256)||!digest(m.restorePlanSha256)||!uuid(m.restoreOwnerId)||
     typeof m.catalogVersion!=='string'||m.catalogVersion.length<1||m.catalogVersion.length>200||
@@ -70,6 +87,8 @@ export function parseCorpusPartitionManifest(text){
     throw Error('Incomplete corpus partition counts or unused seals');
   if(reviewed&&(!draftIsValid(m.reviewedDraft)||partitions[m.reviewedDraft.partitionIndex].inheritedSeal||
     partitions[m.reviewedDraft.partitionIndex].publishedDocuments<1))throw Error('Invalid reviewed draft release declaration');
+  if(reviewedBatch&&(reviewed||!validReviewedBatch(m.reviewedBatch,partitions)))
+    throw Error('Invalid reviewed batch release declaration');
   return {...m,partitions};
 }
 export function partitionResourceBindings(target,manifest){
@@ -97,32 +116,53 @@ export const partitionProofQuery=`SELECT o.*,
     AND length(p.result_sha256)=64) AS acknowledged_proofs
   FROM beedle_restore_owner o WHERE singleton=1`;
 export const partitionResourceClaimQuery='SELECT owner_id,partition_index,resource_id FROM beedle_restore_resource_claim WHERE singleton=1';
-export const reviewedDraftProofQuery=`SELECT a.document_id AS documentId,a.review_sha256 AS reviewSha256,
-    a.source_sha256 AS sourceSha256,d.document_revision AS documentRevision,a.owner_id AS ownerId,a.plan_sha256 AS planSha256
-  FROM beedle_reviewed_release_draft a JOIN documents d ON d.id=a.document_id
+const reviewedProofColumns=`a.document_id AS documentId,a.review_sha256 AS reviewSha256,
+    a.source_sha256 AS sourceSha256,d.document_revision AS documentRevision,a.owner_id AS ownerId,a.plan_sha256 AS planSha256`;
+const reviewedProofJoins=`JOIN documents d ON d.id=a.document_id
   JOIN document_source_revisions r ON r.document_id=d.id AND r.source_sha256=a.source_sha256
-  JOIN source_records s ON s.record_id=r.record_id AND s.published_source_revision=r.source_revision
-  WHERE a.singleton=1 AND d.file_type='decision_docx' AND d.ingestion_state='ready' AND d.ingestion_completed_at IS NOT NULL
+  JOIN source_records s ON s.record_id=r.record_id AND s.published_source_revision=r.source_revision`;
+const reviewedProofConditions=`d.file_type='decision_docx' AND d.ingestion_state='ready' AND d.ingestion_completed_at IS NOT NULL
     AND d.expected_chunk_count>0 AND d.rejected_at IS NULL AND d.source_r2_key!=''
     AND d.approved_at IS NOT NULL AND d.searchable_at IS NOT NULL AND d.qc_required_confirmed=1
     AND a.document_revision=d.document_revision AND d.approved_revision=d.document_revision AND d.published_revision=d.document_revision
     AND d.approval_policy_version='reviewer-policy-1'
     AND d.reference_catalog_version=(SELECT active_version FROM legal_catalog_state WHERE singleton=1)
     AND r.identity_origin='verified_upload'`;
-export function partitionProofProblems(manifest,index,row,claim,draftProof){
+export const reviewedDraftProofQuery=`SELECT ${reviewedProofColumns}
+  FROM beedle_reviewed_release_draft a ${reviewedProofJoins}
+  WHERE a.singleton=1 AND ${reviewedProofConditions}`;
+export function partitionReviewedProofQuery(manifest,index){
+  if(manifest.reviewedDraft?.partitionIndex===index||manifest.reviewedBatch?.legacyPartition===index)
+    return reviewedDraftProofQuery;
+  if(!manifest.reviewedBatch?.ledgerPartitions.includes(index))return null;
+  const limit=Math.min(manifest.partitions[index].publishedDocuments,manifest.reviewedBatch.inventoryCount)+1;
+  return `SELECT ${reviewedProofColumns},
+    (SELECT COUNT(*) FROM beedle_reviewed_release_documents) AS ledgerCount
+    FROM beedle_reviewed_release_documents a ${reviewedProofJoins}
+    WHERE ${reviewedProofConditions} ORDER BY a.document_id LIMIT ${limit}`;
+}
+export function partitionProofProblems(manifest,index,row,claim,draftProof,batchProofs){
   const p=manifest.partitions[index];
   const seal=(manifest.version===2&&p.inheritedSeal)||manifest;
   const reviewed=manifest.reviewedDraft?.partitionIndex===index?manifest.reviewedDraft:null;
+  const batch=manifest.reviewedBatch;
+  const legacy=batch?.legacyPartition===index;
+  const ledger=batch?.ledgerPartitions.includes(index);
+  const rows=Array.isArray(batchProofs)?batchProofs:[];
   if(manifest.version===2&&(!claim||claim.owner_id!==seal.restoreOwnerId||
      claim.partition_index!==index||claim.resource_id!==p.resourceId))return ['partition:'+index+':resource_claim'];
   if(!row||row.owner_id!==seal.restoreOwnerId||row.plan_sha256!==seal.restorePlanSha256||
     row.source_manifest_sha256!==seal.sourceManifestSha256||row.catalog_sha256!==manifest.catalogSha256||
     row.partition_index!==index||row.partition_count!==32||row.phase!=='sealed'||row.expected_documents!==p.documents||
     row.expected_published_documents!==p.publishedDocuments||row.actual_documents!==p.documents||row.actual_published!==p.publishedDocuments||
-    row.active_catalog!==manifest.catalogVersion||row.human_approval_rows!==(reviewed?1:0)||row.acknowledged_proofs!==6)return ['partition:'+index+':restoration_proof'];
+    row.active_catalog!==manifest.catalogVersion||row.human_approval_rows!==(ledger?rows.length:(reviewed||legacy?1:0))||
+    row.acknowledged_proofs!==6)return ['partition:'+index+':restoration_proof'];
   if(reviewed&&(!draftProof||draftProof.ownerId!==seal.restoreOwnerId||draftProof.planSha256!==seal.restorePlanSha256||
     ['documentId','documentRevision','reviewSha256','sourceSha256'].some(key=>draftProof[key]!==reviewed[key])))
     return ['partition:'+index+':reviewed_draft_proof'];
+  if((legacy&&(rows.length!==1||rows[0].ownerId!==seal.restoreOwnerId||rows[0].planSha256!==seal.restorePlanSha256))||
+    (ledger&&(!rows.length||rows.some(proof=>proof.ledgerCount!==rows.length))))
+    return ['partition:'+index+':reviewed_batch_proof'];
   return [];
 }
 export const corpusReviewCacheProofQuery=`SELECT c.*,
@@ -138,6 +178,76 @@ export async function assertReviewedDraftRouting(manifest){
   const draft=manifest.reviewedDraft;
   if(draft&&Number.parseInt((await manifestTextFingerprint(draft.documentId)).slice(0,8),16)%32!==draft.partitionIndex)
     throw Error('Reviewed draft does not route to its declared partition');
+}
+const reviewedDeclaration=record=>Object.fromEntries(reviewedDraftKeys.map(key=>[key,record?.[key]]));
+const reviewedIdentity=record=>[...reviewedDraftKeys.map(key=>record[key]),record.ownerId,record.planSha256];
+const isCurrentReview=(manifest,row)=>row.ownerId===manifest.restoreOwnerId&&row.planSha256===manifest.restorePlanSha256;
+const sortReviews=rows=>rows.slice().sort((left,right)=>left.documentId<right.documentId?-1:left.documentId===right.documentId?0:1);
+export async function reviewedBatchFingerprint(declarations){
+  if(!Array.isArray(declarations)||!declarations.length||declarations.length>reviewedBatchLimit||
+    declarations.some(row=>!draftIsValid(reviewedDeclaration(row)))||
+    new Set(declarations.map(row=>row.documentId)).size!==declarations.length)
+    throw Error('Invalid reviewed batch identities');
+  return manifestTextFingerprint(JSON.stringify(sortReviews(declarations).map(row=>reviewedDraftKeys.map(key=>row[key]))));
+}
+async function validateReviewedInventory(manifest,rows){
+  if(rows.some(row=>!draftIsValid(reviewedDeclaration(row))||!uuid(row.ownerId)||!digest(row.planSha256)||
+    (row.ownerId===manifest.restoreOwnerId)!==(row.planSha256===manifest.restorePlanSha256))||
+    new Set(rows.map(row=>row.documentId)).size!==rows.length)throw Error('Invalid reviewed inventory identities');
+  for(const row of rows){
+    const part=manifest.partitions[row.partitionIndex];
+    if(!part.publishedDocuments||
+      (part.inheritedSeal&&isCurrentReview(manifest,row))||
+      Number.parseInt((await manifestTextFingerprint(row.documentId)).slice(0,8),16)%32!==row.partitionIndex)
+      throw Error('Invalid reviewed inventory routing');
+  }
+}
+export async function assertReviewedBatchInventory(manifest,rows){
+  const batch=manifest.reviewedBatch;
+  if(!batch)return;
+  if(rows.length!==batch.inventoryCount)throw Error('Reviewed inventory count does not match the release');
+  await validateReviewedInventory(manifest,rows);
+  const legacy=rows.filter(row=>row.partitionIndex===batch.legacyPartition);
+  const legacySeal=batch.legacyPartition===null?null:manifest.partitions[batch.legacyPartition].inheritedSeal;
+  if((legacySeal&&(legacy.length!==1||legacy[0].ownerId!==legacySeal.restoreOwnerId||
+    legacy[0].planSha256!==legacySeal.restorePlanSha256))||
+    rows.some(row=>row.partitionIndex!==batch.legacyPartition&&!batch.ledgerPartitions.includes(row.partitionIndex)))
+    throw Error('Reviewed inventory does not match its declared partitions');
+  const additions=rows.filter(row=>isCurrentReview(manifest,row));
+  const observed=await reviewedBatchFingerprint(additions);
+  if(additions.length!==batch.count||observed!==batch.sha256||
+    await manifestTextFingerprint(JSON.stringify(sortReviews(rows).map(reviewedIdentity)))!==batch.inventorySha256)
+    throw Error('Reviewed inventory fingerprint does not match the release');
+}
+
+// Use the independently inspected current release and exact reviewer packets
+// when assembling a private candidate. The current inventory must survive.
+export async function composeReviewedBatch(previous,priorRows,next,additions,legacyPartition=null){
+  if(next.version!==2||next.reviewedDraft||next.restoreOwnerId===previous.restoreOwnerId||
+    next.restorePlanSha256===previous.restorePlanSha256)throw Error('A separate successor seal is required');
+  if(previous.reviewedBatch)await assertReviewedBatchInventory(previous,priorRows);
+  else if(previous.reviewedDraft){
+    const [row]=priorRows;
+    if(priorRows.length!==1||!isCurrentReview(previous,row)||
+      reviewedDraftKeys.some(key=>row[key]!==previous.reviewedDraft[key]))throw Error('The previous reviewed draft must be retained');
+  }else if(priorRows.length)throw Error('Unexpected history in the previous unreviewed release');
+  const sha256=await reviewedBatchFingerprint(additions);
+  const applied=additions.map(row=>({...reviewedDeclaration(row),ownerId:next.restoreOwnerId,planSha256:next.restorePlanSha256}));
+  const rows=sortReviews([...priorRows.map(row=>({...reviewedDeclaration(row),ownerId:row.ownerId,planSha256:row.planSha256})),...applied]);
+  await validateReviewedInventory(next,rows);
+  if(legacyPartition!==null){
+    const previousLegacy=previous.reviewedBatch?.legacyPartition??previous.reviewedDraft?.partitionIndex;
+    const seal=next.partitions[legacyPartition]?.inheritedSeal;
+    const matching=rows.filter(row=>row.partitionIndex===legacyPartition);
+    if(previousLegacy!==legacyPartition||!seal||matching.length!==1||matching[0].ownerId!==seal.restoreOwnerId||
+      matching[0].planSha256!==seal.restorePlanSha256)throw Error('The legacy proof must stay on its sealed partition');
+  }
+  const batch={count:applied.length,sha256,inventoryCount:rows.length,
+    inventorySha256:await manifestTextFingerprint(JSON.stringify(rows.map(reviewedIdentity))),
+    ledgerPartitions:[...new Set(rows.map(row=>row.partitionIndex).filter(index=>index!==legacyPartition))].sort((a,b)=>a-b),
+    legacyPartition};
+  if(!validReviewedBatch(batch,next.partitions))throw Error('Invalid reviewed batch release declaration');
+  return {batch,rows};
 }
 export function corpusReviewCacheProblems(manifest,manifestSha,row,policy){
   return !row||row.phase!=='ready'||row.epoch!==manifest.partitions[0].revision||row.policy_version!==policy||

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { validateDeployment } from './lib/deployment-config.mjs';
 import { preflight, preparationPreflight, validatePreviewEvidence } from './lib/release-preflight.mjs';
-import { semanticSmoke, readSmokePlan } from './lib/release-smoke.mjs';
+import { semanticSmoke, readSmokePlan, assertReviewedBatchPlan } from './lib/release-smoke.mjs';
 import { readProtectedReleaseConfig, withProtectedWranglerConfig } from './lib/protected-release-files.mjs';
 export { validateDeployment } from './lib/deployment-config.mjs';
 export async function executeRelease({ config, environment, revision, plan, previewEvidence, prepare = false }, { inspect = preflight, prepareInspect = preparationPreflight, runDeployment, smoke = semanticSmoke } = {}) {
@@ -36,9 +36,11 @@ export async function executeRelease({ config, environment, revision, plan, prev
     if(plan.version===3?(!reviewed||['documentId','documentRevision','partitionIndex','reviewSha256','sourceSha256']
         .some(key=>reviewed[key]!==plan.reviewedDraft[key])):Boolean(reviewed))
         throw new Error('The protected plan does not match the reviewed draft declaration');
+    await assertReviewedBatchPlan(plan,before.reviewedBatch);
     await runDeployment({ environment, revision, configSha256: before.configSha256, maintenanceOnly: false });
     try {
-        return await smoke({ apiBase: target.vars.SOURCE_PROXY_BASE_URL, environment, revision, configSha256: before.configSha256, contractSha256: before.contractSha256, plan });
+        return await smoke({ apiBase: target.vars.SOURCE_PROXY_BASE_URL, environment, revision, configSha256: before.configSha256,
+            contractSha256: before.contractSha256, plan, ...(before.reviewedBatch?{reviewedBatch:before.reviewedBatch}:{}) });
     }
     catch (error) {
         throw new Error("Candidate was deployed but semantic smoke failed; hold rollout and use the reviewed rollback procedure. " + error.message);

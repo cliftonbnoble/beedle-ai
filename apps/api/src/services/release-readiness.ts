@@ -4,7 +4,7 @@ import type { Env } from '../lib/types';
 import {corpusPartitions,assertCorpusPartitionRevisions} from './corpus-partitions';
 import {inspectCorpusReviewerQueue} from './corpus-review-cache';
 import {partitionProofQuery,partitionResourceClaimQuery,partitionProofProblems,corpusPartitionPolicy,
-    assertReviewedDraftRouting,reviewedDraftProofQuery} from '../../scripts/lib/corpus-partition-contract.mjs';
+    assertReviewedDraftRouting,partitionReviewedProofQuery,assertReviewedBatchInventory} from '../../scripts/lib/corpus-partition-contract.mjs';
 /** Administrative probe only. It never creates schema, initializes a catalog or advances jobs. */
 export async function inspectReleaseReadiness(env: Env) {
     try{
@@ -14,6 +14,7 @@ export async function inspectReleaseReadiness(env: Env) {
         await assertCorpusPartitionRevisions(env);
         const reports=[];
         const problems:string[]=[];
+        const reviewedInventory:Record<string,unknown>[]=[];
         if(layout.manifest.documents<1||layout.manifest.publishedDocuments<1)problems.push('empty_restored_corpus');
         if(env.VECTOR_LIFECYCLE_READY!=='false'||env.VECTOR_FILTERS_READY!=='false'||env.AI||env.VECTOR_INDEX)problems.push('partition_lexical_configuration');
         for(let at=0;at<layout.partitions.length;at+=4){
@@ -23,22 +24,28 @@ export async function inspectReleaseReadiness(env: Env) {
                 const proof=await part.database.prepare(partitionProofQuery).first<Record<string,unknown>>();
                 const claim=layout.manifest.version===2
                     ?await part.database.prepare(partitionResourceClaimQuery).first<Record<string,unknown>>():null;
-                const draftProof=layout.manifest.reviewedDraft?.partitionIndex===part.index
-                    ?await part.database.prepare(reviewedDraftProofQuery).first<Record<string,unknown>>():null;
-                return{part,result,proof,claim,draftProof};
+                const reviewQuery=partitionReviewedProofQuery(layout.manifest,part.index);
+                const reviewed=reviewQuery?await part.database.prepare(reviewQuery).all<Record<string,unknown>>():null;
+                if(reviewed&&!reviewed.success)throw Error('Reviewed publication inspection failed');
+                return{part,result,proof,claim,reviewed:reviewed?.results??[]};
             }));
-            for(const {part,result,proof,claim,draftProof} of batch){
+            for(const {part,result,proof,claim,reviewed} of batch){
                 if(!result.ready)problems.push('partition:'+part.index+':release_readiness');
                 if(!('corpusRevision' in result)||result.corpusRevision!==part.revision)problems.push('partition:'+part.index+':revision');
-                problems.push(...partitionProofProblems(layout.manifest,part.index,proof,claim,draftProof));reports.push(result);
+                problems.push(...partitionProofProblems(layout.manifest,part.index,proof,claim,reviewed.length===1?reviewed[0]!:null,reviewed));
+                if(layout.manifest.reviewedBatch)for(const row of reviewed)reviewedInventory.push({...row,partitionIndex:part.index});
+                reports.push(result);
             }
         }
+        if(problems.length===0)await assertReviewedBatchInventory(layout.manifest,reviewedInventory);
         const reviewer=await inspectCorpusReviewerQueue(env);if(!reviewer?.ready)problems.push('corpus_review_cache');
         await assertCorpusPartitionRevisions(env);
         return{...reports[0]!,ready:problems.length===0,problems,partitionContract:corpusPartitionPolicy.id,
             partitionCount:32,documents:layout.manifest.documents,publishedDocuments:layout.manifest.publishedDocuments,
             corpusReadOnly:true,restoreOwnerId:layout.manifest.restoreOwnerId,restorePlanSha256:layout.manifest.restorePlanSha256,
-            ...(layout.manifest.reviewedDraft?{reviewedDraftSha256:layout.manifest.reviewedDraft.reviewSha256}:{})};
+            ...(layout.manifest.reviewedDraft?{reviewedDraftSha256:layout.manifest.reviewedDraft.reviewSha256}:{}),
+            ...(layout.manifest.reviewedBatch?{reviewedBatchSha256:layout.manifest.reviewedBatch.sha256,
+                reviewedInventorySha256:layout.manifest.reviewedBatch.inventorySha256}:{})};
     }catch{
         return{ready:false,problems:['partition_inspection_unavailable'],environment:env.APP_ENV,codeRevision:env.RELEASE_REVISION||null};
     }

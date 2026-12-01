@@ -8,7 +8,8 @@ import {loadTs} from './helpers/load-ts.mjs';
 import {contract,preflight,targetFingerprint,validatePreviewEvidence} from '../scripts/lib/release-preflight.mjs';
 import {fingerprint} from '../scripts/lib/release-contract.mjs';
 import {corpusPartitionPolicy,parseCorpusPartitionManifest,partitionProofQuery,partitionIntegrityCommands,partitionResourceClaimQuery,
- assertReviewedDraftRouting,partitionProofProblems,reviewedDraftProofQuery} from '../scripts/lib/corpus-partition-contract.mjs';
+ assertReviewedDraftRouting,partitionProofProblems,reviewedDraftProofQuery,composeReviewedBatch,partitionReviewedProofQuery,
+ assertReviewedBatchInventory} from '../scripts/lib/corpus-partition-contract.mjs';
 const {corpusRestorationSql}=loadTs('src/services/corpus-restoration-schema.ts');
 const {corpusReviewCacheSql}=loadTs('src/services/corpus-review-cache.ts');
 const {inspectReleaseReadiness}=loadTs('src/services/release-readiness.ts');
@@ -16,15 +17,18 @@ const config=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url)
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const resourceId=index=>'00000000-0000-4000-8000-'+String(100+index).padStart(12,'0');
 
-async function setup({successor=false}={}){
- const f=await createPartitionFixture();
+async function setup({successor=false,prepareReviewed}={}){
+ const f=await createPartitionFixture({reviewed:Boolean(prepareReviewed)});
+ let reviewed=[];
  if(successor){
   const parent=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
   const {sourceManifestSha256,restoreOwnerId,restorePlanSha256}=parent;
-  f.env.CORPUS_PARTITIONS_JSON=JSON.stringify({...parent,version:2,sourceManifestSha256:hash('successor sources'),
+  const raw={...parent,version:2,sourceManifestSha256:hash('successor sources'),
    restoreOwnerId:crypto.randomUUID(),restorePlanSha256:hash('successor plan'),
    inheritedSeals:[{sourceManifestSha256,restoreOwnerId,restorePlanSha256}],
-   partitions:parent.partitions.map(p=>[p.documents,p.publishedDocuments,p.revision,resourceId(p.index),p.index===0?null:0])});
+   partitions:parent.partitions.map(p=>[p.documents,p.publishedDocuments,p.revision,resourceId(p.index),p.index===0?null:0])};
+  if(prepareReviewed)reviewed=await prepareReviewed(f,raw);
+  f.env.CORPUS_PARTITIONS_JSON=JSON.stringify(raw);
  }
  const manifest=parseCorpusPartitionManifest(f.env.CORPUS_PARTITIONS_JSON);
  for(const [index,s] of f.stores.entries()){
@@ -33,7 +37,17 @@ async function setup({successor=false}={}){
   for(const name of readdirSync(new URL('../migrations/',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())s.sqlite.prepare('INSERT INTO d1_migrations(name) VALUES(?)').run(name);
   for(const sql of corpusRestorationSql)s.sqlite.exec(sql);
   const seal=manifest.partitions[index].inheritedSeal||manifest;
-  s.sqlite.prepare('INSERT INTO beedle_restore_owner VALUES(1,?,?,?,?,?,32,1,1,?,?,?,?)').run(seal.restoreOwnerId,seal.restorePlanSha256,seal.sourceManifestSha256,manifest.catalogSha256,index,'sealed','now','now',null);
+  const document=reviewed.find(row=>row.partitionIndex===index);
+  s.sqlite.prepare('INSERT INTO beedle_restore_owner VALUES(1,?,?,?,?,?,32,1,1,?,?,?,?)').run(seal.restoreOwnerId,seal.restorePlanSha256,seal.sourceManifestSha256,manifest.catalogSha256,index,document?'building':'sealed','now','now',null);
+  if(document){
+   const legacy=manifest.reviewedBatch.legacyPartition===index;
+   const filename=legacy?'reviewed-release-draft.sql':'reviewed-release-documents.sql';
+   s.sqlite.exec(readFileSync(new URL('../release/'+filename,import.meta.url),'utf8'));
+   const fields=[document.documentId,document.documentRevision,document.reviewSha256,document.sourceSha256,document.ownerId,document.planSha256];
+   if(legacy)s.sqlite.prepare('INSERT INTO beedle_reviewed_release_draft VALUES(1,?,?,?,?,?,?)').run(...fields);
+   else s.sqlite.prepare('INSERT INTO beedle_reviewed_release_documents VALUES(?,?,?,?,?,?)').run(...fields);
+   s.sqlite.prepare("UPDATE beedle_restore_owner SET phase='sealed'").run();
+  }
   if(successor){
    s.sqlite.exec('CREATE TABLE beedle_restore_resource_claim(singleton INTEGER PRIMARY KEY,owner_id TEXT NOT NULL,partition_index INTEGER NOT NULL,resource_id TEXT NOT NULL)');
    s.sqlite.prepare('INSERT INTO beedle_restore_resource_claim VALUES(1,?,?,?)').run(seal.restoreOwnerId,index,resourceId(index));
@@ -177,5 +191,74 @@ test('a reviewed successor allows one exact sealed draft and preserves zero appr
   await assert.rejects(validatePreviewEvidence(f.config,revision,{...report,checks:{...report.checks,reviewedDraft:false}}),/preview proof/);
   f.config.env.production.vars.CORPUS_PARTITIONS_JSON=JSON.stringify({...raw,reviewedDraft:{...raw.reviewedDraft,sourceSha256:hash('different')}});
   await assert.rejects(validatePreviewEvidence(f.config,revision,report),/preview proof/);
+ }finally{f.close();}
+});
+
+test('batch release preserves sealed review history and verifies each new review in runtime and CLI',async()=>{
+ let planned;
+ const f=await setup({successor:true,prepareReviewed:async(f,raw)=>{
+  raw.partitions[2][4]=null;
+  const documents=[0,1,2].map(partitionIndex=>{
+   const sqlite=f.stores[partitionIndex].sqlite,documentId=f.ids[partitionIndex],sourceSha256=hash(documentId+' source');
+   sqlite.prepare("UPDATE documents SET reference_catalog_version='legacy' WHERE id=?").run(documentId);
+   sqlite.prepare("UPDATE documents SET qc_required_confirmed=1 WHERE id=?").run(documentId);
+   sqlite.prepare(`UPDATE documents SET approved_at='now',approved_revision=document_revision,
+     approval_policy_version='reviewer-policy-1',published_revision=document_revision,searchable_at='now' WHERE id=?`).run(documentId);
+   sqlite.prepare('INSERT OR REPLACE INTO source_records VALUES(?,?,1)').run(documentId,documentId);
+   sqlite.prepare("INSERT OR REPLACE INTO document_source_revisions VALUES(?,?,1,NULL,?,'verified_upload')").run(documentId,documentId,sourceSha256);
+   raw.partitions[partitionIndex][2]=sqlite.prepare('SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1').get().revision;
+   const documentRevision=sqlite.prepare('SELECT document_revision FROM documents WHERE id=?').get(documentId).document_revision;
+   return{partitionIndex,documentId,documentRevision,sourceSha256,reviewSha256:hash(documentId+' review')};
+  });
+  const previous=parseCorpusPartitionManifest(JSON.stringify({...raw,...raw.inheritedSeals[0],inheritedSeals:[],
+    partitions:raw.partitions.map(part=>[...part.slice(0,4),null]),reviewedDraft:documents[1]}));
+  const past={...documents[1],ownerId:previous.restoreOwnerId,planSha256:previous.restorePlanSha256};
+  const next=parseCorpusPartitionManifest(JSON.stringify(raw));
+  await assert.rejects(composeReviewedBatch(previous,[],next,[documents[0],documents[2]],1),/retained/);
+  await assert.rejects(composeReviewedBatch(previous,[past],next,[documents[0],documents[1]],1),/identities/);
+  planned=await composeReviewedBatch(previous,[past],next,[documents[0],documents[2]],1);
+  raw.reviewedBatch=planned.batch;
+  return planned.rows;
+ }});
+ try{
+  assert.equal(f.manifest.reviewedBatch.inventoryCount,3);
+  assert.equal(f.manifest.reviewedBatch.count,2);
+  assert.ok(Buffer.byteLength(f.env.CORPUS_PARTITIONS_JSON)<=5_000);
+  for(const index of [0,1,2]){
+   const sqlite=f.stores[index].sqlite;
+   const proof=sqlite.prepare(partitionProofQuery).get();
+   const observed=sqlite.prepare(partitionReviewedProofQuery(f.manifest,index)).all();
+   const problems=partitionProofProblems(f.manifest,index,proof,sqlite.prepare(partitionResourceClaimQuery).get(),null,observed);
+   assert.deepEqual(problems,[],JSON.stringify({proof,observed,document:sqlite.prepare('SELECT document_revision,published_revision,approved_revision,searchable_at,ingestion_state,approval_policy_version,qc_required_confirmed,reference_catalog_version FROM documents').get()}));
+  }
+  const cli=await preflight(f.config,'preview',{execute:f.execute});
+  const ready=await inspectReleaseReadiness(f.env);
+  assert.equal(ready.ready,true,JSON.stringify(ready));
+  assert.equal(ready.reviewedBatchSha256,cli.reviewedBatch.sha256);
+  assert.equal(ready.reviewedInventorySha256,cli.reviewedBatch.inventorySha256);
+  assert.equal(partitionReviewedProofQuery(f.manifest,1),reviewedDraftProofQuery);
+  assert.equal(partitionReviewedProofQuery(f.manifest,31),null);
+
+  const raw=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+  const next=parseCorpusPartitionManifest(JSON.stringify({...raw,reviewedBatch:undefined,restoreOwnerId:crypto.randomUUID(),
+   restorePlanSha256:hash('later plan')}));
+  let laterId;
+  do laterId='doc_'+crypto.randomUUID(); while(Number.parseInt(hash(laterId).slice(0,8),16)%32!==0);
+  const addition={...planned.rows.find(row=>row.partitionIndex===0),documentId:laterId,reviewSha256:hash('later review')};
+  const laterRaw={...next,partitions:raw.partitions.map((part,index)=>index===0?[2,2,...part.slice(2)]:part),
+   documents:33,publishedDocuments:33};
+  const laterManifest=parseCorpusPartitionManifest(JSON.stringify(laterRaw));
+  const later=await composeReviewedBatch(f.manifest,planned.rows,laterManifest,[addition],1);
+  assert.equal(later.batch.inventoryCount,4);
+  assert.equal(later.batch.count,1);
+  await assertReviewedBatchInventory({...laterManifest,reviewedBatch:later.batch},later.rows);
+  await assert.rejects(composeReviewedBatch(f.manifest,planned.rows.slice(1),laterManifest,[addition],1),/count/);
+
+  const candidate=f.stores[0].sqlite;
+  assert.throws(()=>candidate.exec('DELETE FROM beedle_reviewed_release_documents'),/retained/);
+  assert.throws(()=>candidate.exec('INSERT OR REPLACE INTO beedle_reviewed_release_documents SELECT * FROM beedle_reviewed_release_documents'),/not_open/);
+  candidate.prepare("UPDATE document_source_revisions SET source_sha256=? WHERE document_id=?").run(hash('wrong bytes'),f.ids[0]);
+  assert.equal((await inspectReleaseReadiness(f.env)).ready,false);
+  await assert.rejects(preflight(f.config,'preview',{execute:f.execute}),/restoration_proof/);
  }finally{f.close();}
 });

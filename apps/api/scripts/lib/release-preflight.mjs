@@ -7,7 +7,8 @@ import { validateDeployment } from './deployment-config.mjs';
 import { releaseCollectionCoverage } from './release-collection-coverage.mjs';
 import {parseCorpusPartitionManifest,partitionResourceBindings,partitionProofQuery,partitionResourceClaimQuery,partitionProofProblems,
   corpusReviewCacheProofQuery,corpusReviewCacheProblems,manifestTextFingerprint,corpusPartitionPolicy,
-  assertReviewedDraftRouting,reviewedDraftProofQuery,reviewedDraftPublicationPolicy} from './corpus-partition-contract.mjs';
+  assertReviewedDraftRouting,partitionReviewedProofQuery,assertReviewedBatchInventory,reviewedDraftPublicationPolicy,
+  reviewedBatchPublicationPolicy} from './corpus-partition-contract.mjs';
 export const contract = JSON.parse(readFileSync(new URL('../../release/contract.json', import.meta.url), 'utf8'));
 const apiRoot = fileURLToPath(new URL('../../', import.meta.url)), require = createRequire(import.meta.url);
 export async function targetFingerprint(config, environment) { return fingerprint({ environment, compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags, main: config.main, target: config.env[environment] }); }
@@ -68,37 +69,45 @@ export async function preflight(config, environment, { execute, configPath } = {
     const bindings=partitionResourceBindings(target,manifest);
     if(target.vars.VECTOR_LIFECYCLE_READY!=='false'||target.vars.VECTOR_FILTERS_READY!=='false'||target.ai||target.vectorize?.length||target.queues?.consumers?.length||target.triggers?.crons?.length)
       throw Error('Restored corpus requires read-only lexical configuration without provider/queue/cron writers');
-    const reports=[];
+    const reports=[],reviewedInventory=[];
     for(const [index,binding] of bindings.entries()){
       const read=queries=>inspect(queries,binding.binding);
       const report=await inspectDatabase(read,target.vars);
       const queries=manifest.version===2?[partitionProofQuery,partitionResourceClaimQuery]:[partitionProofQuery];
-      if(manifest.reviewedDraft?.partitionIndex===index)queries.push(reviewedDraftProofQuery);
+      const reviewQuery=partitionReviewedProofQuery(manifest,index);
+      if(reviewQuery)queries.push(reviewQuery);
       const [proofs,claims,drafts]=await read(queries);
       const problems=partitionProofProblems(manifest,index,proofs?.length===1?proofs[0]:null,claims?.length===1?claims[0]:null,
-        drafts?.length===1?drafts[0]:null);
+        drafts?.length===1?drafts[0]:null,drafts);
       if(report.corpusRevision!==manifest.partitions[index].revision)problems.push('partition:'+index+':revision');
       if(problems.length)throw Error('Restored corpus release is held: '+problems.join(', '));
+      if(manifest.reviewedBatch&&drafts)for(const draft of drafts)reviewedInventory.push({...draft,partitionIndex:index});
       reports.push(report);
     }
+    await assertReviewedBatchInventory(manifest,reviewedInventory);
     const [cache]=await inspect([corpusReviewCacheProofQuery],'DB');
     const problems=corpusReviewCacheProblems(manifest,await manifestTextFingerprint(target.vars.CORPUS_PARTITIONS_JSON),cache?.length===1?cache[0]:null,contract.reviewerPolicyVersion);
     if(problems.length)throw Error('Restored corpus release is held: '+problems.join(', '));
     return{...identity,...reports[0],partitionContract:corpusPartitionPolicy.id,partitionCount:32,corpusReadOnly:true,
       documents:manifest.documents,publishedDocuments:manifest.publishedDocuments,restoreOwnerId:manifest.restoreOwnerId,restorePlanSha256:manifest.restorePlanSha256,
-      ...(manifest.reviewedDraft?{reviewedDraft:manifest.reviewedDraft}:{})};
+      ...(manifest.reviewedDraft?{reviewedDraft:manifest.reviewedDraft}:{}),
+      ...(manifest.reviewedBatch?{reviewedBatch:manifest.reviewedBatch}:{})};
 }
 export async function validatePreviewEvidence(config, revision, report, { now = Date.now() } = {}) {
     validateDeployment(config, 'preview');
     const production=config.env.production.vars.CORPUS_PARTITIONS_JSON;
     if(production){
       const preview=config.env.preview.vars.CORPUS_PARTITIONS_JSON;
-      const draft=parseCorpusPartitionManifest(production).reviewedDraft;
-      const previewDraft=preview&&parseCorpusPartitionManifest(preview).reviewedDraft;
+      const {reviewedDraft:draft,reviewedBatch:batch}=parseCorpusPartitionManifest(production);
+      const {reviewedDraft:previewDraft,reviewedBatch:previewBatch}=preview?parseCorpusPartitionManifest(preview):{};
       const sameDraft=draft ? previewDraft&&Object.keys(draft).every(key=>draft[key]===previewDraft[key]) : !previewDraft;
-      if(!preview||!sameDraft||report?.partitionContract!==corpusPartitionPolicy.id||report?.partitionCount!==32||report?.corpusReadOnly!==true||
-        report?.publicationPolicy!==(draft?reviewedDraftPublicationPolicy:'unreviewed-provisional-v1')||
-        (draft&&(report.reviewedDraftSha256!==draft.reviewSha256||report.checks?.reviewedDraft!==true)))
+      const sameBatch=batch?previewBatch?.sha256===batch.sha256&&previewBatch.count===batch.count:!previewBatch;
+      const policy=batch?reviewedBatchPublicationPolicy:draft?reviewedDraftPublicationPolicy:'unreviewed-provisional-v1';
+      if(!preview||!sameDraft||!sameBatch||report?.partitionContract!==corpusPartitionPolicy.id||report?.partitionCount!==32||report?.corpusReadOnly!==true||
+        report?.publicationPolicy!==policy||
+        (draft&&(report.reviewedDraftSha256!==draft.reviewSha256||report.checks?.reviewedDraft!==true))||
+        (batch&&(report.reviewedBatchSha256!==batch.sha256||report.reviewedInventorySha256!==previewBatch?.inventorySha256||
+          report.checks?.reviewedBatch!==batch.count)))
         throw Error('A matching protected partitioned-preview proof is required');
     }
     if (!report || report.version !== 1 || report.environment !== 'preview' || report.passed !== true || report.codeRevision !== revision || report.contractSha256 !== await fingerprint(contract) || report.configSha256 !== await targetFingerprint(config, 'preview') || report.capability !== (config.env.preview.vars.VECTOR_LIFECYCLE_READY === 'true' && config.env.preview.vars.VECTOR_FILTERS_READY === 'true' ? 'semantic' : 'lexical_only') || report.preparationOnly === true || !['positive', 'negative', 'filtered', 'source'].every(key => Number.isSafeInteger(report.checks?.[key]) && report.checks[key] >= 1 && report.checks[key] <= 12) || report.checks?.readiness !== true)
