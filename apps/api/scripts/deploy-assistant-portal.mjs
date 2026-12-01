@@ -84,9 +84,11 @@ const uploadBindings=production?byName((await resources(intake,(await active(int
 const budget=parseCorpusUploadTargets(uploadBindings.get('CORPUS_UPLOAD_TARGETS_JSON')?.text,manifest,target).get(17);
 requireState(budget && physical(uploadBindings.get(budget.binding))===budget.resourceId &&
   ![...researchBindings.values()].some(b=>b.type==='d1' && physical(b)===budget.resourceId),'Expected isolated intake budget database');
+// Each API is a distinct Worker script. Cloudflare returns its default service
+// environment as 'production' for both script names, including beedle-api-preview.
 const desired=new Map(current);
 for(const b of [
-  {type:'service',name:'ASSISTANT_RESEARCH',service:api,entrypoint:'AssistantResearch'},
+  {type:'service',name:'ASSISTANT_RESEARCH',service:api,environment:'production',entrypoint:'AssistantResearch'},
   {type:'d1',name:'ASSISTANT_BUDGET_DB',id:budget.resourceId},
   {type:'plain_text',name:'ASSISTANT_BUDGET_ID',text:budget.resourceId},
 ]){
