@@ -1,14 +1,10 @@
 import { corpusUploadBudget } from './services/corpus-upload-budget';
+import { corpusUploadBatchClient } from './corpus-upload-batch-client';
 
 // Delivered to the browser inside the nonce-bound script element.
-const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabled) {
-    const form = document.querySelector('#upload-form');
-    const fileInput = document.querySelector('#decision-file');
-    const submit = document.querySelector('#submit-upload');
+const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabled, startBatch) {
     const notice = document.querySelector('#notice');
-    const receiptLink = document.querySelector('#receipt-link');
     const review = document.querySelector('#review');
-    let operation;
 
     function item(id) { return document.getElementById(id); }
     function status(message, failed = false) {
@@ -17,10 +13,6 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabl
     }
     function fetchLocal(path, options = {}) {
         return fetch(path, { ...options, redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
-    }
-    function openReceipt(requestId) {
-        receiptLink.href = '/ingest/review/' + requestId;
-        receiptLink.hidden = false;
     }
     function addText(parent, tag, text) {
         const element = document.createElement(tag);
@@ -143,63 +135,11 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabl
     if (draftId) { void showReview(draftId); return; }
     item('upload').hidden = false;
     if (!uploadEnabled) {
+        item('upload-form').hidden = true;
         status('Uploads are paused.', true);
         return;
     }
-    submit.disabled = false;
-    form.addEventListener('submit', async event => {
-        event.preventDefault();
-        if (submit.disabled) return;
-        const file = fileInput.files?.[0];
-        if (!file || !/\.(?:docx|md|markdown)$/i.test(file.name)) {
-            status('Choose a Word (.docx) or Markdown file.', true);
-            return;
-        }
-        if (file.size === 0 || file.size > maxBytes) {
-            status('Choose a non-empty file of 512 KiB or less.', true);
-            return;
-        }
-        submit.disabled = true;
-        submit.textContent = 'Uploading…';
-        status('Saving your file and extracting a private draft…');
-        try {
-            if (!operation) {
-                const allocation = await fetchLocal('/ingest/upload-key');
-                if (!allocation.ok) throw new Error('An upload slot is unavailable. Try again shortly.');
-                const next = await allocation.json();
-                if (!/^[a-f0-9]{64}$/.test(next.requestId ?? '') || typeof next.key !== 'string')
-                    throw new Error('The upload slot could not be verified.');
-                operation = { key: next.key, requestId: next.requestId };
-            }
-            const { key, requestId } = operation;
-            const response = await fetchLocal('/ingest/decision-upload', { method: 'POST', body: new FormData(form),
-                headers: { 'X-Beedle-Upload': '1', 'Idempotency-Key': key } });
-            const result = await response.json();
-            if (response.status === 201 && result.ingestionRequestId === requestId && result.searchable === false) {
-                location.assign('/ingest/review/' + requestId);
-                return;
-            }
-            if (response.status === 202 && result.requestId === requestId) {
-                openReceipt(requestId);
-                status('The upload is still processing. Open its receipt to check for a completed draft.');
-                return;
-            }
-            if ([400, 413, 415, 422].includes(response.status)) {
-                status(typeof result.error === 'string' ? result.error : 'The file or upload details were rejected.', true);
-                return;
-            }
-            if (response.status === 429) throw new Error('The upload shard is busy. Keep this tab open and retry shortly.');
-            if (response.status === 409) throw new Error('The upload details changed. Check the existing receipt before starting a new upload.');
-            throw new Error('The upload did not return a verified receipt. Check its status before starting a new upload.');
-        } catch (error) {
-            if (operation) openReceipt(operation.requestId);
-            status(error instanceof Error && error.message !== 'Failed to fetch' ? error.message
-                : 'The connection was interrupted. Check the receipt before starting a new upload.', true);
-        } finally {
-            submit.disabled = false;
-            submit.textContent = 'Upload private draft';
-        }
-    });
+    startBatch(maxBytes, fetchLocal, status);
 }`;
 
 const pageStyles = `
@@ -212,7 +152,13 @@ const pageStyles = `
     h2{font-size:1.12rem;margin:0}p{margin:0 0 1rem}.subtle{color:#465c65}
     .badge{border:1px solid #b7d9cf;border-radius:4rem;color:#195347;background:#e8f5ef;padding:.2rem .55rem;font-size:.84rem;font-weight:650}
     .card{background:white;border:1px solid #d6e0e1;border-radius:.85rem;padding:clamp(1rem,3vw,1.6rem)}
-    .upload{max-width:42rem}.upload form{margin-top:1.35rem;display:grid;gap:1.05rem}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+    .upload{max-width:62rem}.upload form{margin-top:1.35rem;display:grid;gap:1.05rem}
+    .upload-list{display:grid;gap:.8rem;list-style:none;padding:0;margin:0}
+    .upload-list li{border:1px solid #d6e0e1;border-radius:.5rem;padding:1rem;overflow-wrap:anywhere}
+    .upload-details{display:grid;gap:.8rem;grid-template-columns:repeat(2,minmax(0,1fr));margin:.65rem 0}
+    .upload-actions{display:flex;gap:.85rem;align-items:center;flex-wrap:wrap}
+    .upload-actions button{font-size:.85rem;padding:.38rem .62rem}
+    .upload-state{margin:.65rem 0;color:#465c65}
     label{display:grid;gap:.35rem;font-weight:650}input{max-width:100%;min-width:0;background:#fff;border:1px solid #8c9fa6;border-radius:.4rem;padding:.55rem .65rem;color:inherit;font:inherit}
     input[type=file]{padding:.65rem;font-size:.95rem}button{justify-self:start;border:0;border-radius:.45rem;background:#12575b;color:#fff;font:700 1rem system-ui,sans-serif;padding:.75rem 1rem;cursor:pointer}
     button:disabled{background:#647980;cursor:default}:focus-visible{outline:3px solid #9c4806;outline-offset:3px}
@@ -225,7 +171,7 @@ const pageStyles = `
     details{margin:1rem 0;padding:.65rem .85rem;background:#fff7e6;border:1px solid #e2cda5;border-radius:.45rem}summary{cursor:pointer}
     #approval-panel{margin-top:1.2rem}#approval-panel dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .9rem}dt{font-weight:700}dd{margin:0;overflow-wrap:anywhere}
     .confirmation{display:flex;align-items:start;gap:.55rem;margin:1rem 0}.confirmation input{margin-top:.35rem}.approval-actions{display:flex;align-items:center;gap:.9rem;flex-wrap:wrap}
-    @media(max-width:44rem){.panes,.fields{grid-template-columns:1fr}.paper-content{height:23rem}nav{font-size:.9rem}}
+    @media(max-width:44rem){.panes,.upload-details{grid-template-columns:1fr}.paper-content{height:23rem}nav{font-size:.9rem}}
 `;
 
 export function corpusUploadPage(enabled: boolean, approvalsEnabled = false): Response {
@@ -233,21 +179,18 @@ export function corpusUploadPage(enabled: boolean, approvalsEnabled = false): Re
     return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Private document intake · Beedle</title><style nonce="${nonce}">${pageStyles}</style></head>
-<body><header><nav aria-label="Private intake"><a href="/ingest/upload">Beedle · Private intake</a><a href="/ingest/upload">Upload a document</a></nav></header>
+<body><header><nav aria-label="Private intake"><a href="/ingest/upload">Beedle · Private intake</a><a href="/ingest/upload">Upload queue</a></nav></header>
 <main><noscript><p>Turn on JavaScript to use private document intake.</p></noscript>
 <section id="upload" class="card upload" hidden aria-labelledby="upload-title">
-    <h1 id="upload-title">Upload a decision</h1><p class="subtle">Upload a file to compare the original with its extracted draft. The draft stays private until a separate publication is approved.</p>
+    <h1 id="upload-title">Upload decisions</h1><p class="subtle">Add the details for each file, then send the queue. Drafts stay private until a separate publication is approved.</p>
     <form id="upload-form" method="post">
-        <label>Original document<input type="file" id="decision-file" name="file" accept=".docx,.md,.markdown" required aria-describedby="file-limit"></label>
-        <small id="file-limit">Word (.docx) or Markdown, up to 512 KiB.</small>
-        <label>Decision title<input name="title" maxlength="1000" required></label>
-        <div class="fields"><label>Citation or case number<input name="citation" maxlength="200" required></label>
-        <label>Jurisdiction<input name="jurisdiction" maxlength="200" required></label></div>
-        <label>Decision date (optional)<input type="date" name="decisionDate"></label>
-        <button id="submit-upload" type="submit" disabled>Upload private draft</button>
+        <label>Original documents<input type="file" id="decision-file" accept=".docx,.md,.markdown" multiple aria-describedby="file-limit"></label>
+        <small id="file-limit">Up to 10 Word (.docx) or Markdown files, 512 KiB each. Keep this tab open for receipt recovery.</small>
+        <ol id="upload-items" class="upload-list" aria-label="Upload queue"></ol>
+        <button id="submit-upload" type="submit" disabled>Upload ready files</button>
     </form>
 </section>
-<p id="notice" role="status" aria-live="polite"></p><a id="receipt-link" hidden>Check upload receipt</a>
+<p id="notice" role="status" aria-live="polite"></p>
 <section id="review" aria-labelledby="draft-title" hidden>
     <span class="badge">Private draft</span><h1 id="draft-title" tabindex="-1"></h1><p class="subtle" id="draft-metadata"></p>
     <details id="extraction-warnings" hidden><summary>Extraction notes</summary><ul id="warning-items"></ul></details>
@@ -268,7 +211,7 @@ export function corpusUploadPage(enabled: boolean, approvalsEnabled = false): Re
         <p id="approval-status" role="status" aria-live="polite"></p>
     </section>
 </section></main>
-<script nonce="${nonce}">(${uploadClient})(${enabled}, ${corpusUploadBudget.sourceBytes}, ${approvalsEnabled})</script></body></html>`, {
+<script nonce="${nonce}">(${uploadClient})(${enabled}, ${corpusUploadBudget.sourceBytes}, ${approvalsEnabled}, (${corpusUploadBatchClient}))</script></body></html>`, {
         headers: {
             'content-type': 'text/html; charset=utf-8',
             'cache-control': 'private, no-store',

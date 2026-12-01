@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadTs } from '../../api/tests/helpers/load-ts.mjs';
-const { resolveApiBase }=loadTs('../web/src/lib/deployment.ts');
+const { resolveApiBase, resolvePrivateUploadPortal }=loadTs('../web/src/lib/deployment.ts');
 const prod='https://beedle-api.clifton23.workers.dev';
 test('build environments must be explicit and preview cannot fall back to production',()=>{
   for(const input of [{},{environment:'preview'},{environment:'production'},{environment:'preview',apiUrl:prod},{environment:'local',apiUrl:prod}]) assert.throws(()=>resolveApiBase(input));
@@ -19,4 +19,11 @@ test('unsafe URLs and mismatched Pages deployment branches fail the build',()=>{
 
 test('preview cannot address production through a trailing-dot hostname',()=>{
   assert.throws(()=>resolveApiBase({environment:'preview',apiUrl:'https://beedle-api.clifton23.workers.dev.'}));
+});
+
+test('preview and production link only to their own private upload portals',()=>{
+  assert.equal(resolvePrivateUploadPortal('local'),null);
+  assert.equal(resolvePrivateUploadPortal(undefined),null);
+  assert.equal(resolvePrivateUploadPortal('preview'),'https://beedle-upload-staging.clifton23.workers.dev/ingest/upload');
+  assert.equal(resolvePrivateUploadPortal('production'),'https://beedle-upload-operator.clifton23.workers.dev/ingest/upload');
 });

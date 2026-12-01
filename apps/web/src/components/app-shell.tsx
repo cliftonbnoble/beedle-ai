@@ -13,6 +13,7 @@ import { useAssistantThreads, newAssistantThread, browserAssistantStore } from "
 
 import { DeleteConversationDialog } from "@/components/delete-conversation-dialog";
 import {corpusPolicy} from '@/lib/corpus-policy';
+import { privateUploadPortal } from '@/lib/deployment';
 
 type NavItem = {
   href: string;
@@ -25,7 +26,7 @@ const navItems: NavItem[] = [
   { href: "/search", label: "Search", icon: Gavel, match: (pathname) => pathname.startsWith("/search") },
   { href: "/case-assistant?new=1", label: "Assistant", icon: UserRoundPlus, match: (pathname) => pathname.startsWith("/case-assistant") },
   { href: "/drafting", label: "Drafting", icon: FilePenLine, match: (pathname) => pathname.startsWith("/drafting") },
-  { href: "/add-decision", label: "Add Decision", icon: FilePlus2, match: (pathname) => pathname.startsWith("/add-decision") },
+  { href: "/add-decision", label: privateUploadPortal ? "Uploads" : "Add Decision", icon: FilePlus2, match: (pathname) => pathname.startsWith("/add-decision") },
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, match: (pathname) => pathname.startsWith("/dashboard") }
 ];
 
@@ -116,7 +117,8 @@ function AppShellFrame({
         </Link>
 
         <nav className="app-sidebar__nav" aria-label="Primary">
-          {navItems.filter((item) => !corpusPolicy.readOnly || item.href === "/search" || item.href === "/dashboard").map((item) => {
+          {navItems.filter((item) => !corpusPolicy.readOnly || item.href === "/search" || item.href === "/dashboard" ||
+            (item.href === "/add-decision" && privateUploadPortal)).map((item) => {
             const active = item.match(pathname);
             const Icon = item.icon;
             return (
