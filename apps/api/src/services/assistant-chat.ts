@@ -1,5 +1,5 @@
 import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
-import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages } from "./assistant-passages";
+import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, assistantRentNoticeUnit } from "./assistant-passages";
 import { assistantEvidence, assistantQuoteChoices, resolveAssistantQuoteSelections, extractiveAssistantClaims, parseAssistantClaims, renderAssistantClaims, AssistantEvidenceError, type AssistantDecision, type AssistantQuoteChoice, type AssistantEvidence } from "./assistant-evidence";
 import { searchBudgetEnvironment } from "./search-work-budget";
 import { searchCorpusRevision } from "./search-sessions";
@@ -62,8 +62,10 @@ async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:st
   const request=searchRequestSchema.parse({query:plan.query,limit:Math.max(24,limit*4),snippetMaxLength:360,corpusMode,filters:plan.filters});
   const response=await runSearch(env,request,{session:false});
   const decisions=groupTopDecisions(response.results,limit);
-  const enriched=await addAssistantPassages(env,request,question,decisions);
-  return relevantAssistantPassages(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length),enriched);
+  const noticeUnit = plan.filters.documentIds?.length === 1 ? assistantRentNoticeUnit(question) : undefined;
+  const enriched=await addAssistantPassages(env,request,question,decisions,noticeUnit);
+  return { decisions: noticeUnit ? enriched : relevantAssistantPassages(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length),enriched),
+    noticeUnit };
 }
 
 function buildAssistantPrompts(params: {
@@ -219,11 +221,10 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     const matches = await findAssistantCases(snapshotEnv, scope, namedCases);
     if (await searchCorpusRevision(snapshotEnv) !== capturedRevision)
       throw new RequestConflictError("The evidence corpus changed while resolving the case citation.");
-    if (namedCases.some(citation => matches.filter(row => row.citation === citation).length !== 1))
+    if (!matches)
       return clarify("I could not identify every named decision in the current published scope. Check the case numbers or filters.");
-    // A single exact citation is already resolved. Retrieve its record by that
-    // citation and use the full question to rank and qualify passages within it.
-    plan = {...plan, query:namedCases.length===1 ? namedCases[0]! : subject.query, queryTruncated:subject.truncated, subjectQuery:subject.query,
+    // The catalog spelling selects the resolved record. The question ranks its passages.
+    plan = {...plan, query:matches.length===1 ? matches[0]!.citation : subject.query, queryTruncated:subject.truncated, subjectQuery:subject.query,
       filters:{...filters,documentIds:matches.map(row => row.id)}, resolution:"selected_case",
       clarification:null,preserveReferences:false};
   }
@@ -232,12 +233,19 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     const eligible=await eligibleAssistantDocuments(snapshotEnv,eligibility,plan.filters.documentIds);
     if(eligible.length!==plan.filters.documentIds.length)return clarify("A focused decision is unavailable within the current published/approved scope and filters. Change the focus or filters.");
   }
-  const decisions=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch);
+  const { decisions, noticeUnit }=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch);
   const preservedIds=plan.preserveReferences ? parsed.previousResearch?.referenceDocumentIds : undefined;
   const referenceIds=preservedIds ?? decisions.map(row=>row.documentId);
   const unrepresented=(plan.filters.documentIds||[]).filter(id=>!decisions.some(row=>row.documentId===id));
   const evidenceCapturedAt=new Date().toISOString();
-  const llm=await callAssistantModel({env,scopeLabel:assistantScopeLabel(plan.filters),messages:contextWindow.messages,decisions,context,
+  const scopeLabel = assistantScopeLabel(plan.filters);
+  const llm = noticeUnit ? (() => {
+    const claims = extractiveAssistantClaims(assistantEvidence(decisions));
+    const answer = claims.length
+      ? `Effective date in the cited order: ${claims[0]!.text} [${claims[0]!.evidence[0]!.evidenceId}]`
+      : 'No unambiguous effective date for this unit was found in the retrieved orders.';
+    return { answer, claims, model: 'deterministic-order-schedule', fallbackReason: claims.length ? undefined : 'no_evidence' };
+  })() : await callAssistantModel({env,scopeLabel,messages:contextWindow.messages,decisions,context,
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:referenceIds,unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
   if(await searchCorpusRevision(snapshotEnv)!==capturedRevision)throw new RequestConflictError("The evidence corpus changed while answering. Retry against the current decisions.");
@@ -254,8 +262,8 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     retrievalContext:{query:plan.query,queryTruncated:plan.queryTruncated,resolution:plan.resolution,resolvedDocumentIds:plan.filters.documentIds||[],
       unrepresentedDocumentIds:unrepresented,scopeChanged:plan.scopeChanged,clarification:null,retainedMessages:contextWindow.messages.length,
       retainedChars:contextWindow.retainedChars,requestMessagesOmitted:contextWindow.omittedMessages},
-    evidenceStatus:llm.claims.length?(llm.model==="grounded-extractive-fallback"?"retrieved_excerpts":"unverified_claims"):"no_evidence",
-    citations:sourceRows.filter(source=>used.has(source.documentId)),retrievedSources:llm.claims.length?sourceRows:[],scopeLabel:assistantScopeLabel(plan.filters),
+    evidenceStatus:llm.claims.length?(noticeUnit || llm.model==="grounded-extractive-fallback"?"retrieved_excerpts":"unverified_claims"):"no_evidence",
+    citations:sourceRows.filter(source=>used.has(source.documentId)),retrievedSources:llm.claims.length?sourceRows:[],scopeLabel,
     model:llm.model,fallbackReason:llm.fallbackReason??null,retrievedCount:decisions.length
   });
 }
