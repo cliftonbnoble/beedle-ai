@@ -11,6 +11,8 @@ import { reviewedDraftProofQuery } from '../scripts/lib/corpus-partition-contrac
 
 const { handleCorpusUploadIntake, routeCorpusUpload } = loadTs('src/corpus-upload-intake.ts');
 const { ingestionRequestId } = loadTs('src/services/ingestion-requests.ts');
+const { indexedLexicalSearch } = loadTs('src/services/search-indexed-lexical.ts');
+const { trustedDocumentSql } = loadTs('src/services/publication-policy.ts');
 const id = n => `10000000-0000-4000-8000-${n.toString(16).padStart(12,'0')}`;
 const manifest = (offset=0) => JSON.stringify({version:2, partitionCount:32, readOnly:true,
     sourceManifestSha256:'a'.repeat(64),catalogVersion:'testing',catalogSha256:'b'.repeat(64),restoreOwnerId:id(900),
@@ -35,7 +37,7 @@ function upload(key, options={}) {
     const form=new FormData();
     form.set('title',options.title??'Intake fixture');
     form.set('jurisdiction','Fixture');
-    form.set('citation','INTAKE-1');
+    form.set('citation',options.citation??'INTAKE-1');
     form.set('file',new File([options.bytes??body],options.filename??'fixture.md',{type:'text/markdown'}));
     if(options.revisionOf)form.set('revisionOf',JSON.stringify(options.revisionOf));
     return new Request(origin+'/ingest/decision-upload',{method:'POST',headers:{'Idempotency-Key':key},body:form});
@@ -85,6 +87,28 @@ function staged(targets, sources) {
         CORPUS_UPLOAD_SOURCE_BUCKET:sources.binding};
     for(const target of targets)env[corpusUploadBinding(target.shard)]=target.DB;
     return env;
+}
+function wordDocument(paragraphs){
+    const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const xml=paragraphs.map(text=>'<w:p><w:r><w:t>'+text+'</w:t></w:r></w:p>').join('');
+    return zipSync({
+        '[Content_Types].xml':strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+        '_rels/.rels':strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
+        'word/document.xml':strToU8(`<w:document xmlns:w="${word}"><w:body>${xml}</w:body></w:document>`),
+    });
+}
+function publicationCandidate(){
+    const candidate=database(5,id(611));
+    const resourceId=id(700);
+    candidate.sqlite.exec(candidateSql);
+    candidate.sqlite.prepare('INSERT INTO corpus_publication_candidate VALUES(1,?)').run(resourceId);
+    const prepare=candidate.DB.prepare.bind(candidate.DB);
+    candidate.DB.prepare=sql=>{
+        const statement=prepare(sql);
+        if (!sql.includes('FROM corpus_publication_candidate')) return statement;
+        return {...statement,async all(){const result=await statement.all();return {...result,meta:{size_after:1_000_000}};}};
+    };
+    return {...candidate,resourceId};
 }
 
 test('routes new multipart uploads and resumes by either receipt key without indexing the public corpus',async()=>{
@@ -151,12 +175,7 @@ test('issues staging keys only for bound shards and compares a DOCX with its sav
         const comparison=new Request(origin+'/ingest/requests/'+requestId+'/draft');
         assert.equal((await handleCorpusUploadIntake(comparison,env)).status,404);
         const bodyText='In this fictional review, the original paragraph is retained with its evidence and amended wording.';
-        const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-        const bytes=zipSync({
-            '[Content_Types].xml':strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
-            '_rels/.rels':strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
-            'word/document.xml':strToU8(`<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t>Findings of Fact</w:t></w:r></w:p><w:p><w:r><w:t>${bodyText}</w:t></w:r></w:p></w:body></w:document>`),
-        });
+        const bytes=wordDocument(['Findings of Fact',bodyText]);
         const response=await handleCorpusUploadIntake(upload(key,{bytes,filename:'comparison.docx'}),env);
         assert.equal(response.status,201);
         const draft=await handleCorpusUploadIntake(comparison,env);
@@ -178,18 +197,10 @@ test('issues staging keys only for bound shards and compares a DOCX with its sav
 
 test('binds owner approval to exact evidence and publishes only to an isolated staging candidate', async () => {
     const target={shard:17,resource:id(417),...database(17,id(417))};
-    const scratch=database(5,id(611));
+    const scratch=publicationCandidate();
     target.sqlite.exec(approvalsSql);
-    scratch.sqlite.exec(candidateSql);
-    scratch.sqlite.prepare('INSERT INTO corpus_publication_candidate VALUES(1,?)').run(id(700));
-    const prepare=scratch.DB.prepare.bind(scratch.DB);
-    scratch.DB.prepare=sql=>{
-        const statement=prepare(sql);
-        if (!sql.includes('FROM corpus_publication_candidate')) return statement;
-        return {...statement,async all(){const result=await statement.all();return {...result,meta:{size_after:1_000_000}};}};
-    };
     const sources=bucket();
-    const env={...staged([target],sources),CORPUS_DRAFT_APPROVALS:'true',CORPUS_PUBLICATION_CANDIDATE_DB:scratch.DB,CORPUS_PUBLICATION_CANDIDATE_ID:id(700)};
+    const env={...staged([target],sources),CORPUS_DRAFT_APPROVALS:'true',CORPUS_PUBLICATION_CANDIDATE_DB:scratch.DB,CORPUS_PUBLICATION_CANDIDATE_ID:scratch.resourceId};
     const fixture=await keyFor(17);
     const root=origin+'/ingest/requests/'+fixture.requestId;
     const rich=new TextEncoder().encode('# Index Codes\n\n100\n\n# Rules\n\nRule 1.2\n\n# Ordinance\n\nOrdinance 37.8\n\n# Findings of Fact\n\nThe fictional tenant showed a written notice of a necessary repair. The record clearly explains the evidence and the relevant case history.\n\n# Conclusions of Law\n\nThe decision addresses the record and the governing provisions in Rule 1.2 and Ordinance 37.8.');
@@ -223,10 +234,26 @@ test('binds owner approval to exact evidence and publishes only to an isolated s
         const published=await publish.json();
         assert.equal(publish.status,200,JSON.stringify(published));
         assert.equal(published.state,'private_candidate_verified');
+        const candidate=scratch.sqlite.prepare('SELECT document_revision AS revision,source_r2_key AS sourceKey FROM documents WHERE id=?').get(fixture.documentId);
+        const storedOriginal=await sources.binding.get(candidate.sourceKey);
+        assert.deepEqual(published.copyEvidence,{
+            resourceId:scratch.resourceId,documentId:fixture.documentId,documentRevision:candidate.revision,
+            reviewSha256:review.reviewSha256,contentSha256:review.contentSha256,
+            sourceSha256:evidence.source.sha256,sourceVersion:storedOriginal.version,
+        });
         assert.equal(scratch.sqlite.prepare('SELECT COUNT(*) n FROM documents WHERE searchable_at IS NOT NULL').get().n,1);
         assert.equal(target.sqlite.prepare('SELECT COUNT(*) n FROM documents WHERE searchable_at IS NOT NULL').get().n,0);
-        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env)).status,200);
+        const repeated=await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env);
+        assert.equal(repeated.status,200);
+        assert.deepEqual((await repeated.json()).copyEvidence,published.copyEvidence);
         assert.equal(count(scratch.sqlite,'corpus_publication_rehearsals'),1);
+        assert.equal(sources.writes,2);
+        const copyKey=scratch.sqlite.prepare('SELECT source_r2_key AS key FROM documents').get().key;
+        const copied=sources.objects.get(copyKey);
+        sources.objects.set(copyKey,Uint8Array.from(copied,byte=>byte^1));
+        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env)).status,503);
+        sources.objects.set(copyKey,copied);
+        assert.equal((await handleCorpusUploadIntake(submit('/publication-preview',review.reviewSha256),env)).status,200);
         assert.equal(sources.writes,2);
         assert.deepEqual(scratch.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
         const {document_revision:revision}=scratch.sqlite.prepare('SELECT document_revision FROM documents WHERE id=?').get(fixture.documentId);
@@ -238,6 +265,77 @@ test('binds owner approval to exact evidence and publishes only to an isolated s
             documentRevision:revision,ownerId:id(71),planSha256:'c'.repeat(64)});
         assert.throws(()=>scratch.sqlite.exec('UPDATE beedle_reviewed_release_draft SET document_revision=500'),/immutable/);
     } finally {target.sqlite.close();scratch.sqlite.close();}
+});
+
+test('five then ten mixed-format uploads preserve earlier approved drafts and every searchable original in a private candidate',async()=>{
+    const target={shard:17,resource:id(417),...database(17,id(417))};
+    const scratch=publicationCandidate();
+    const live=memoryD1();
+    const sources=bucket();
+    target.sqlite.exec(approvalsSql);
+    const env={...staged([target],sources),DB:live.DB,CORPUS_DRAFT_APPROVALS:'true',
+        CORPUS_PUBLICATION_CANDIDATE_DB:scratch.DB,CORPUS_PUBLICATION_CANDIDATE_ID:scratch.resourceId};
+    const candidate={...env,DB:scratch.DB,SOURCE_BUCKET:sources.binding,CORPUS_PARTITIONS_JSON:undefined};
+    const seen=[];
+    try{
+        for(const size of [5,10]){
+            const queue=[];
+            for(let index=0;index<size;index++){
+                const sequence=seen.length+queue.length+1;
+                const citation='BATCH-REHEARSAL-'+String(sequence).padStart(2,'0');
+                const title='Fictional housing decision '+citation;
+                const sections=[
+                    ['Index Codes','100'],['Rules','Rule 1.2'],['Ordinance','Ordinance 37.8'],
+                    ['Findings of Fact','The fictional tenant documented the condition of the dwelling in the written record. '+citation],
+                    ['Conclusions of Law','The decision explains the evidence and applies the stated legal provisions.']
+                ];
+                const word=sequence%2===0;
+                const bytes=word?wordDocument(sections.flat()):strToU8(sections.map(([heading,content])=>'# '+heading+'\n\n'+content).join('\n\n'));
+                const {key,requestId}=await (await handleCorpusUploadIntake(new Request(origin+'/ingest/upload-key'),env)).json();
+                const response=await handleCorpusUploadIntake(upload(key,{bytes,title,citation,filename:citation+(word?'.docx':'.md')}),env);
+                const receipt=await response.json();
+                assert.equal(response.status,201,JSON.stringify(receipt));
+                assert.equal(receipt.searchable,false);
+                assert.equal(receipt.ingestionRequestId,requestId);
+                assert.equal(receipt.sourceIdentity.sha256,createHash('sha256').update(bytes).digest('hex'));
+                queue.push({requestId,documentId:receipt.documentId,bytes,citation});
+            }
+            for(const row of queue){
+                const route=origin+'/ingest/requests/'+row.requestId;
+                const draft=await (await handleCorpusUploadIntake(new Request(route+'/draft'),env)).json();
+                assert.equal(draft.eligibleForApproval,true,JSON.stringify(draft.references));
+                assert.equal(draft.citation,row.citation);
+                assert.equal(draft.approval,null);
+                const submit=path=>handleCorpusUploadIntake(new Request(route+path,{method:'POST',
+                    headers:{'Content-Type':'application/json','X-Beedle-Reviewer':'owner@example.test'},
+                    body:JSON.stringify({confirm:true,reviewSha256:draft.reviewSha256})}),env);
+                assert.equal((await submit('/approval')).status,200);
+                const prepared=await submit('/publication-preview');
+                const result=await prepared.json();
+                assert.equal(prepared.status,200,JSON.stringify(result));
+                assert.equal(result.state,'private_candidate_verified');
+                assert.equal(result.publicReleaseRequired,true);
+                seen.push({...row,copy:result.copyEvidence});
+            }
+            assert.equal(count(scratch.sqlite,'corpus_publication_rehearsals'),seen.length);
+            assert.equal(count(target.sqlite,'corpus_draft_approvals'),seen.length);
+            assert.equal(count(live.sqlite,'documents'),0);
+            for(const row of seen){
+                const match=await indexedLexicalSearch(candidate,`WHERE ${trustedDocumentSql()}`,[],[row.citation],5,[row.documentId]);
+                assert.ok(match.some(item=>item.documentId===row.documentId&&item.isTrustedTier===1));
+                const original=scratch.sqlite.prepare('SELECT source_r2_key AS key,document_revision AS revision FROM documents WHERE id=?').get(row.documentId);
+                assert.deepEqual(sources.objects.get(original.key),row.bytes);
+                assert.equal(row.copy.documentRevision,original.revision);
+                assert.equal(row.copy.documentId,row.documentId);
+                assert.equal(row.copy.sourceVersion,(await sources.binding.get(original.key)).version);
+                assert.equal(row.copy.sourceSha256,createHash('sha256').update(row.bytes).digest('hex'));
+            }
+        }
+        assert.equal(new Set(seen.map(row=>row.documentId)).size,15);
+        assert.equal(target.sqlite.prepare('SELECT COUNT(*) AS n FROM documents WHERE searchable_at IS NOT NULL').get().n,0);
+        assert.equal(sources.writes,30);
+        assert.deepEqual(scratch.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+    }finally{target.sqlite.close();scratch.sqlite.close();live.sqlite.close();}
 });
 
 test('disallows a false claim, a live resource, missing configuration and a shard at the storage limit before writing',async()=>{

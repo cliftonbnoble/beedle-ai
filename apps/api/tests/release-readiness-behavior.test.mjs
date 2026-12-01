@@ -6,6 +6,7 @@ import { loadTs } from './helpers/load-ts.mjs';
 import { contract, inspectDatabase, preflight, validatePreviewEvidence, targetFingerprint } from '../scripts/lib/release-preflight.mjs';
 import { fingerprint, releaseProfileId } from '../scripts/lib/release-contract.mjs';
 import { semanticSmoke,readSmokePlan } from '../scripts/lib/release-smoke.mjs';
+import { reviewedBatchFingerprint } from '../scripts/lib/corpus-partition-contract.mjs';
 import { bindProtectedReleaseTargets } from '../scripts/lib/protected-release-bindings.mjs';
 import { protectedBindingsFixture } from './helpers/protected-release-bindings-fixture.mjs';
 const { inspectReleaseReadiness } = loadTs('src/services/release-readiness.ts');
@@ -287,6 +288,53 @@ test('reviewed draft smoke proves trusted search and exact original bytes withou
     {inspect:async()=>({ready:true,capability:'lexical_only',partitionContract:'restored-corpus-32-v1',corpusReadOnly:true,
         reviewedDraft:{...draft,reviewSha256:'f'.repeat(64)}}),runDeployment:async()=>{deployed++;}}),/does not match/);
  assert.equal(deployed,0);
+});
+test('a ten-document release checks every new original and preserves truthful earlier review labels',async()=>{
+ const {createHash}=await import('node:crypto');
+ const f=smokeFixture();
+ const sha=value=>createHash('sha256').update(value).digest('hex');
+ const reviewedDocuments=Array.from({length:10},(_,index)=>({
+  documentId:'doc_12345678-1234-1234-1234-'+String(index).padStart(12,'0'),
+  documentRevision:2,partitionIndex:index,reviewSha256:sha('review '+index),sourceSha256:sha('source '+index),
+  searchQuery:'reviewed decision '+index
+ }));
+ const originals=new Map(reviewedDocuments.map((row,index)=>[row.documentId,'source '+index]));
+ const checked=new Set();
+ const plan={...f.plan,version:4,publicationPolicy:'reviewed-batch-v1',corpusMode:'trusted_plus_provisional',reviewedDocuments};
+ for(const row of plan.cases){
+  row.filters.approvedOnly=false;
+  row.expectedTrustedDocumentIds=row.expectedDocumentIds.slice();
+ }
+ plan.sources[0].sha256=sha(f.original);
+ const reviewedBatch={count:10,sha256:await reviewedBatchFingerprint(reviewedDocuments),inventorySha256:sha('entire inventory')};
+ const readiness={...f.readiness,partitionContract:'restored-corpus-32-v1',partitionCount:32,corpusReadOnly:true,
+  reviewedBatchSha256:reviewedBatch.sha256,reviewedInventorySha256:reviewedBatch.inventorySha256};
+ const options={apiBase:'http://127.0.0.1:8820',environment:'preview',revision:vars.RELEASE_REVISION,configSha256:vars.RELEASE_CONFIG_SHA256,
+  contractSha256:'c'.repeat(64),plan,reviewedBatch,fetchImpl:async(url,init)=>{
+   if(url.pathname.includes('readiness'))return Response.json(readiness);
+   if(url.pathname.startsWith('/source/')){
+    const documentId=url.pathname.slice('/source/'.length);
+    return new Response(originals.get(documentId)??f.original);
+   }
+   const request=JSON.parse(init.body);
+   if(request.corpusMode==='trusted_only'){
+    const [documentId]=request.filters.documentIds;
+    assert.equal(request.filters.approvedOnly,true);
+    assert.ok(originals.has(documentId));
+    checked.add(documentId);
+    return Response.json({corpusRevision:'42',results:[{documentId,corpusTier:'trusted'}]});
+   }
+   return Response.json({corpusRevision:'42',results:request.query==='unmatched nonsense'?[]:[{documentId:'doc-positive',corpusTier:'trusted'}]});
+  }};
+ const report=await semanticSmoke(options);
+ assert.equal(report.checks.reviewedBatch,10);
+ assert.deepEqual(checked,new Set(originals.keys()));
+ assert.equal(report.reviewedInventorySha256,reviewedBatch.inventorySha256);
+ originals.set(reviewedDocuments[9].documentId,'different source');
+ await assert.rejects(semanticSmoke(options),/original source smoke failed/);
+ await assert.rejects(semanticSmoke({...options,reviewedBatch:{...reviewedBatch,sha256:sha('different batch')}}),/does not match/);
+ readiness.reviewedInventorySha256=sha('different inventory');
+ await assert.rejects(semanticSmoke(options),/mismatch/);
 });
 test('populated additive migrations preserve source identity and legacy holds, then the prior reader still works', async () => {
     const { DB, sqlite } = memoryD1({ migrationThrough: 30 });

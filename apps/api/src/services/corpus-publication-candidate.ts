@@ -18,7 +18,7 @@ async function deterministicKey(value: string) {
     return `${hex.slice(0,8)}-${hex.slice(8,12)}-4${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;
 }
 
-async function candidateEnvironment(env: Env, intake: Env): Promise<Env> {
+async function candidateEnvironment(env: Env, intake: Env) {
     const db = env.CORPUS_PUBLICATION_CANDIDATE_DB;
     const id = env.CORPUS_PUBLICATION_CANDIDATE_ID;
     if (env.APP_ENV !== 'preview' || !db || !id || db === intake.DB || db === env.DB || db === env.CORPUS_COORDINATOR_DB)
@@ -33,13 +33,20 @@ async function candidateEnvironment(env: Env, intake: Env): Promise<Env> {
     if (!marker.success || marker.results.length !== 1 || marker.results[0]?.id !== id ||
         !(marker.meta.size_after > 0 && marker.meta.size_after < corpusUploadStorageGuardBytes))
         throw new ServiceUnavailableError('The private candidate identity or size could not be verified');
-    return { ...intake, DB: db, CORPUS_PARTITIONS_JSON: undefined, CORPUS_COORDINATOR_DB: undefined };
+    const target:Env={ ...intake, DB: db, CORPUS_PARTITIONS_JSON: undefined, CORPUS_COORDINATOR_DB: undefined };
+    return { target, resourceId:id };
+}
+
+function readCandidateDocument(target:Env, documentId:string) {
+    return target.DB.prepare(`SELECT ${trustedDocumentSql()} AS trusted,
+        d.source_r2_key AS sourceKey,d.document_revision AS documentRevision FROM documents d WHERE d.id=?`)
+        .bind(documentId).first<{trusted:number;sourceKey:string;documentRevision:number}>();
 }
 
 export async function preparePrivatePublication(env: Env, intake: Env, draft: CorpusUploadDraft) {
     const approval = await readDraftApproval(intake.DB, draft);
     if (!approval) throw new RequestConflictError('Approve this exact reviewed draft before preparing a publication preview');
-    const target = await candidateEnvironment(env, intake);
+    const {target,resourceId} = await candidateEnvironment(env, intake);
     const { documentId, requestId, title, citation, jurisdiction, decisionDate, original, references, reviewSha256 } = draft.snapshot;
     const key = await deterministicKey(`private-publication/${requestId}`);
     const candidateRequestId = await ingestionRequestId('decision_docx', key, 'corpus-intake');
@@ -48,9 +55,9 @@ export async function preparePrivatePublication(env: Env, intake: Env, draft: Co
     if (marker && (marker.digest !== reviewSha256 || marker.requestId !== candidateRequestId || marker.sourceSha !== draft.sourceSha256))
         throw new RequestConflictError('A different review already owns this private candidate document');
 
-    const state = await target.DB.prepare(`SELECT ${trustedDocumentSql()} AS trusted FROM documents d WHERE d.id=?`)
-        .bind(documentId).first<{trusted:number}>();
+    const state = await readCandidateDocument(target,documentId);
     if (state?.trusted && !marker) throw new RequestConflictError('The candidate already contains a different publication');
+    let documentRevision=state?.documentRevision;
     if (!state?.trusted) {
         await ingestDocumentBytes(target, { idempotencyKey: key, title, citation, jurisdiction, decisionDate: decisionDate ?? undefined,
             fileType: 'decision_docx', performVectorUpsert: false,
@@ -78,11 +85,12 @@ export async function preparePrivatePublication(env: Env, intake: Env, draft: Co
         const revision = await target.DB.prepare('SELECT document_revision AS revision FROM documents WHERE id=?')
             .bind(documentId).first<{revision:number}>();
         if (!revision) throw new ServiceUnavailableError('Candidate document revision is missing');
-        const result = await approveDocumentRevision(target, documentId, revision.revision);
+        documentRevision=revision.revision;
+        const result = await approveDocumentRevision(target, documentId, documentRevision);
         if (!result.approved) {
-            const current = await target.DB.prepare(`SELECT ${trustedDocumentSql()} AS trusted FROM documents d WHERE d.id=?`)
-                .bind(documentId).first<{trusted:number}>();
-            if (!current?.trusted) return { state: 'blocked' as const, blockers: result.readiness?.nextActions ?? [result.reason] };
+            const current = await readCandidateDocument(target,documentId);
+            if (!current?.trusted || current.documentRevision!==documentRevision)
+                return { state: 'blocked' as const, blockers: result.readiness?.nextActions ?? [result.reason] };
         }
     }
 
@@ -91,5 +99,19 @@ export async function preparePrivatePublication(env: Env, intake: Env, draft: Co
     const matches = await indexedLexicalSearch(target, `WHERE ${trustedDocumentSql()}`, [], terms, 5, [documentId]);
     if (!matches.some(row => row.documentId === documentId && row.isTrustedTier === 1))
         throw new ServiceUnavailableError('The published candidate did not pass its private search check');
-    return { state: 'private_candidate_verified' as const, reviewSha256, publicReleaseRequired: true };
+
+    const sourceKey=`ingestion/${candidateRequestId}/source`;
+    const copied=await target.SOURCE_BUCKET.get(sourceKey);
+    if (!copied || copied.size!==draft.bytes.byteLength || !copied.version || copied.version.length>512)
+        throw new ServiceUnavailableError('The private candidate original is unavailable');
+    const bytes=new Uint8Array(await copied.arrayBuffer());
+    if (bytes.byteLength!==copied.size || await sha256Bytes(bytes)!==draft.sourceSha256)
+        throw new ServiceUnavailableError('The private candidate original could not be verified');
+    const verified=await readCandidateDocument(target,documentId);
+    if (!verified?.trusted || verified.documentRevision!==documentRevision || verified.sourceKey!==sourceKey)
+        throw new RequestConflictError('The private candidate changed during verification');
+
+    return { state: 'private_candidate_verified' as const, reviewSha256, publicReleaseRequired: true,
+        copyEvidence:{resourceId,documentId,documentRevision:verified.documentRevision,reviewSha256,
+            contentSha256:draft.snapshot.contentSha256,sourceSha256:draft.sourceSha256,sourceVersion:copied.version} };
 }

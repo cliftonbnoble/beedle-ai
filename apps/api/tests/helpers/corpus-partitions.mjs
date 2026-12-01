@@ -2,9 +2,12 @@ import {memoryD1} from './d1-memory.mjs';
 import {loadTs} from './load-ts.mjs';
 const {corpusPartitionBinding,corpusPartitionIndex}=loadTs('src/services/corpus-partitions.ts');
 const {buildDocumentTextArtifactStatements}=loadTs('src/services/ingest.ts');
-export async function createPartitionFixture(){
+export async function createPartitionFixture({reviewed=false}={}){
   const stores=Array.from({length:32},()=>memoryD1());const ids=Array(32).fill(null);
-  for(let n=0;ids.some(id=>!id);n++){const id='synthetic-partition-'+n;const index=await corpusPartitionIndex(id);if(!ids[index])ids[index]=id;}
+  for(let n=0;ids.some(id=>!id);n++){
+    const id=reviewed?'doc_00000000-0000-4000-8000-'+n.toString(16).padStart(12,'0'):'synthetic-partition-'+n;
+    const index=await corpusPartitionIndex(id);if(!ids[index])ids[index]=id;
+  }
   for(let index=0;index<32;index++){
     const {DB,sqlite}=stores[index],id=ids[index];
     sqlite.prepare(`INSERT INTO documents(id,file_type,jurisdiction,title,citation,source_r2_key,source_link,created_at,updated_at,
