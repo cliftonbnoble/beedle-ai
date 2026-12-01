@@ -81,7 +81,9 @@ requireState(current.get('UPLOAD_ORIGIN')?.text===origin && current.get('UPLOAD_
 const intakeService=current.get('CORPUS_UPLOAD_INTAKE');
 requireState(production?(intakeService?.service===intake && intakeService.entrypoint==='CorpusUploadIntake'):!intakeService,'Unexpected intake routing');
 const uploadBindings=production?byName((await resources(intake,(await active(intake)).version)).bindings):current;
-const budget=parseCorpusUploadTargets(uploadBindings.get('CORPUS_UPLOAD_TARGETS_JSON')?.text,manifest,target).get(17);
+// Intake's resource claims and the research corpus have separate manifests.
+const intakeManifest=parseCorpusPartitionManifest(uploadBindings.get('CORPUS_PARTITIONS_JSON')?.text);
+const budget=parseCorpusUploadTargets(uploadBindings.get('CORPUS_UPLOAD_TARGETS_JSON')?.text,intakeManifest,target).get(17);
 requireState(budget && physical(uploadBindings.get(budget.binding))===budget.resourceId &&
   ![...researchBindings.values()].some(b=>b.type==='d1' && physical(b)===budget.resourceId),'Expected isolated intake budget database');
 // Each API is a distinct Worker script. Cloudflare returns its default service
