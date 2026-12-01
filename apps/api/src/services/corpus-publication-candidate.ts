@@ -48,10 +48,19 @@ export async function preparePrivatePublication(env: Env, intake: Env, draft: Co
     if (marker && (marker.digest !== reviewSha256 || marker.requestId !== candidateRequestId || marker.sourceSha !== draft.sourceSha256))
         throw new RequestConflictError('A different review already owns this private candidate document');
 
-    const state = await target.DB.prepare(`SELECT ${trustedDocumentSql()} AS trusted FROM documents d WHERE d.id=?`)
-        .bind(documentId).first<{trusted:number}>();
+    const state = await target.DB.prepare(`SELECT ${trustedDocumentSql()} AS trusted,d.source_r2_key AS sourceKey FROM documents d WHERE d.id=?`)
+        .bind(documentId).first<{trusted:number;sourceKey:string}>();
     if (state?.trusted && !marker) throw new RequestConflictError('The candidate already contains a different publication');
-    if (!state?.trusted) {
+    if (state?.trusted) {
+        const key = `ingestion/${candidateRequestId}/source`;
+        if (state.sourceKey !== key) throw new ServiceUnavailableError('The private candidate original identity changed');
+        const original = await target.SOURCE_BUCKET.get(key);
+        if (!original || original.size !== draft.bytes.byteLength)
+            throw new ServiceUnavailableError('The private candidate original is unavailable');
+        const bytes = new Uint8Array(await original.arrayBuffer());
+        if (bytes.byteLength !== original.size || await sha256Bytes(bytes) !== draft.sourceSha256)
+            throw new ServiceUnavailableError('The private candidate original could not be verified');
+    } else {
         await ingestDocumentBytes(target, { idempotencyKey: key, title, citation, jurisdiction, decisionDate: decisionDate ?? undefined,
             fileType: 'decision_docx', performVectorUpsert: false,
             sourceFile: { filename: original.filename, mimeType: sourceContentTypes[original.format] } }, draft.bytes,

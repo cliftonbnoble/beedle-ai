@@ -240,6 +240,19 @@ test('batch release preserves sealed review history and verifies each new review
   assert.equal(partitionReviewedProofQuery(f.manifest,31),null);
 
   const raw=JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+  const publishedInventory={...raw,reviewedBatch:{...raw.reviewedBatch,inventorySha256:hash('separate production inventory')}};
+  f.config.env.production.vars.CORPUS_PARTITIONS_JSON=JSON.stringify(publishedInventory);
+  const revision='a'.repeat(40);
+  const previewReport={version:1,environment:'preview',passed:true,codeRevision:revision,contractSha256:await fingerprint(contract),
+   configSha256:await targetFingerprint(f.config,'preview'),capability:'lexical_only',partitionContract:corpusPartitionPolicy.id,
+   partitionCount:32,corpusReadOnly:true,publicationPolicy:'reviewed-batch-v1',reviewedBatchSha256:raw.reviewedBatch.sha256,
+   reviewedInventorySha256:raw.reviewedBatch.inventorySha256,completedAt:new Date().toISOString(),
+   checks:{readiness:true,positive:1,negative:1,filtered:1,source:1,reviewedBatch:2}};
+  assert.equal(await validatePreviewEvidence(f.config,revision,previewReport),previewReport);
+  await assert.rejects(validatePreviewEvidence(f.config,revision,{...previewReport,checks:{...previewReport.checks,reviewedBatch:1}}),/preview proof/);
+  await assert.rejects(validatePreviewEvidence(f.config,revision,{...previewReport,reviewedInventorySha256:publishedInventory.reviewedBatch.inventorySha256}),/preview proof/);
+  f.config.env.production.vars.CORPUS_PARTITIONS_JSON=JSON.stringify({...publishedInventory,reviewedBatch:{...publishedInventory.reviewedBatch,sha256:hash('different approvals')}});
+  await assert.rejects(validatePreviewEvidence(f.config,revision,previewReport),/preview proof/);
   const next=parseCorpusPartitionManifest(JSON.stringify({...raw,reviewedBatch:undefined,restoreOwnerId:crypto.randomUUID(),
    restorePlanSha256:hash('later plan')}));
   let laterId;
