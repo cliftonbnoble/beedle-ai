@@ -17,12 +17,12 @@ const request=(content,extra={})=>assistantChatRequestSchema.parse({messages:[{r
 const filters=()=>prepareAssistantFilters(request(question));
 const context=async(active=['a','b'])=>({version:'reference-context-1',scopeKey:await assistantScopeKey(filters()),subjectQuery:'repair notice',referenceDocumentIds:['a','b','c'],activeDocumentIds:active});
 
-async function doc(env,id,{judge='Erin E. Katayama',trusted=true,title='Willow tenant repairs',citation='T-1',date='2024-01-15'}={}){
- await env.DB.prepare(`INSERT INTO documents(id,file_type,jurisdiction,title,citation,source_r2_key,source_link,created_at,updated_at,ingestion_state,expected_chunk_count,index_codes_json,rules_sections_json,ordinance_sections_json) VALUES (?,'decision_docx','Test',?,?,'source','https://example.invalid','now','now','preparing',2,'["100"]','["1.2"]','["37.8"]')`).bind(id,title,citation).run();
- await env.DB.batch(buildDocumentTextArtifactStatements(env,{documentId:id,citation,sections:[
+async function doc(env,id,{judge='Erin E. Katayama',trusted=true,title='Willow tenant repairs',citation='T-1',date='2024-01-15',sections=[
   {canonicalKey:'conclusions_of_law',heading:'Conclusions of Law',order:0,paragraphs:[{anchor:'p1',order:0,text:'The board reviewed the tenant repair notice before the proceeding.'}]},
   {canonicalKey:'findings_of_fact',heading:'Findings of Fact',order:1,paragraphs:[{anchor:'p2',order:0,text:'The delivery receipt was returned undelivered; the hearing considered the envelope.'}]}
- ]}).statements);
+ ]}={}){
+ await env.DB.prepare(`INSERT INTO documents(id,file_type,jurisdiction,title,citation,source_r2_key,source_link,created_at,updated_at,ingestion_state,expected_chunk_count,index_codes_json,rules_sections_json,ordinance_sections_json) VALUES (?,'decision_docx','Test',?,?,'source','https://example.invalid','now','now','preparing',?,'["100"]','["1.2"]','["37.8"]')`).bind(id,title,citation,sections.reduce((count,section)=>count+section.paragraphs.length,0)).run();
+ await env.DB.batch(buildDocumentTextArtifactStatements(env,{documentId:id,citation,sections}).statements);
  await env.DB.prepare("UPDATE documents SET author_name=?,decision_date=?,ingestion_state='ready',ingestion_completed_at='now' WHERE id=?").bind(judge,date,id).run();
  await env.DB.prepare("UPDATE documents SET reference_catalog_version=(SELECT active_version FROM legal_catalog_state WHERE singleton=1) WHERE id=?").bind(id).run();
  await env.DB.prepare("UPDATE documents SET qc_required_confirmed=? WHERE id=?").bind(trusted?1:0,id).run();
@@ -190,4 +190,73 @@ test('a shared place name and an exact case identifier cannot make an unrelated 
    assert.match(result.answer,/No source excerpts/);
   }
  } finally {globalThis.fetch=original;sqlite.close();}
+});
+
+test('a unique corrected-decision suffix resolves a bare case number in scope and survives a follow-up', async () => {
+ const {DB,sqlite}=memoryD1();
+ try {
+  const env={DB};
+  await doc(env,'corrected',{citation:'T170945-CORRECTED-DECISION',trusted:false,sections:[
+   {canonicalKey:'findings_of_fact',heading:'Findings of Fact',order:0,paragraphs:[
+    {anchor:'p1',order:0,text:'The landlord announced a rent increase from $500.00 to $2,450.00.'}
+   ]},
+   {canonicalKey:'order',heading:'ORDER',order:1,paragraphs:[
+    {anchor:'p2',order:0,text:'The rent increase from $500.00 to $2,450.00 is not lawful and the rent remains $500.00 per month.'},
+    {anchor:'p3',order:1,text:'Within fifteen days of the mailing of this Decision, the landlord shall refund any amounts paid in excess of $500.00.'}
+   ]}
+  ]});
+  await doc(env,'notice',{citation:'T170945-NOTICE',trusted:false});
+  const context={corpusMode:'trusted_plus_provisional'};
+  const user={role:'user',content:'What did T170945 decide about the rent increase from $500 to $2,450?'};
+  const first=await runAssistantChat(env,{messages:[user]},context);
+  assert.equal(first.retrievalContext.resolution,'selected_case');
+  assert.deepEqual(first.citations.map(({documentId,citation})=>[documentId,citation]),[['corrected','T170945-CORRECTED-DECISION']]);
+  assert.match(first.answer,/not lawful/);
+  const follow=await runAssistantChat(env,{messages:[user,{role:'user',content:'What did the first case order the landlord to refund, and by when?'}],
+   previousResearch:first.referenceContext},context);
+  assert.equal(follow.retrievalContext.resolution,'ordinal');
+  assert.deepEqual(follow.citations.map(row=>row.documentId),['corrected']);
+  assert.match(follow.answer,/fifteen days.*refund/);
+
+  const trusted=await runAssistantChat(env,{messages:[user]});
+  assert.deepEqual(trusted.citations,[]);
+  await doc(env,'other',{citation:'T170945-DECISION',trusted:false});
+  const ambiguous=await runAssistantChat(env,{messages:[user]},context);
+  assert.equal(ambiguous.retrievalContext.resolution,'clarification');
+  assert.deepEqual(ambiguous.citations,[]);
+  const exact=await runAssistantChat(env,{messages:[{...user,content:'What did T170945-CORRECTED-DECISION decide about the rent increase?'}]},context);
+  assert.deepEqual(exact.citations.map(row=>row.documentId),['corrected']);
+ } finally {sqlite.close();}
+});
+
+test('a scoped unit date quotes its complete schedule entry from the order and ignores a separate passthrough', async () => {
+ const {DB,sqlite}=memoryD1();
+ try {
+  const env={DB};
+  const clause='May 1, 2015 for unit #107';
+  const order='The landlord may increase rent for operating and maintenance expenses. The rent increase notices are effective as follows: April 1, 2015 for units #102 and #404; May 2, 2015 for unit #107B; '+clause+'; June 1, 2015 for units #105 and #111.';
+  await doc(env,'decision',{citation:'L150393',sections:[
+   {canonicalKey:'findings_of_fact',heading:'FINDINGS OF FACT',order:0,paragraphs:[
+    {anchor:'p1',order:0,text:'In the prior decision, the capital improvement passthrough was effective August 1, 2015 for the tenants of unit #107.'}
+   ]},
+   {canonicalKey:'order',heading:'1. Petition L150393 is granted as modified by this Decision.',order:1,paragraphs:[
+    {anchor:'p2',order:0,text:order}
+   ]}
+  ]});
+  const user={role:'user',content:'What did L150393 authorize for operating and maintenance expenses?'};
+  const first=await runAssistantChat(env,{messages:[user]});
+  const checked=await runAssistantChat(env,{
+   messages:[user,{role:'user',content:'In that decision, when did the rent increase notice for unit #107 take effect?'}],
+   previousResearch:first.referenceContext
+  },{openRouter:async()=>assert.fail('A directly supported schedule date does not require generation')});
+  assert.equal(checked.retrievalContext.resolution,'pronoun');
+  assert.deepEqual(checked.citations.map(row=>row.documentId),['decision']);
+  assert.equal(checked.claims[0].evidence[0].quote,clause);
+  assert.equal(checked.claims[0].evidence[0].paragraphAnchor,'p2');
+  assert.doesNotMatch(checked.answer,/August 1|May 2/);
+  const absent=await runAssistantChat(env,{messages:[user,{role:'user',content:'In that decision, when did the rent increase notice for unit #999 take effect?'}],
+   previousResearch:first.referenceContext});
+  assert.equal(absent.evidenceStatus,'no_evidence');
+  assert.deepEqual(absent.citations,[]);
+ } finally {sqlite.close();}
 });

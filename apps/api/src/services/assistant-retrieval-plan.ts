@@ -68,9 +68,13 @@ export async function assistantScopeKey(filters: Filters) {
     return sha256Bytes(new TextEncoder().encode(JSON.stringify({ version: 'assistant-scope-1', filters: Object.fromEntries(entries) })));
 }
 // Local decision identifiers are more specific than ordinary lexical terms.
+const assistantCaseCitationPattern = /\b(?:[LT]\d{5,9}|M\d{3}-\d{2}[A-Z]?)(?:-[A-Z][A-Z0-9]*)*(?:\/[A-Z][A-Z0-9]*)?\b/gi;
 export function assistantCaseCitations(question: string) {
-    const mentions = question.match(/\b(?:[LT]\d{5,9}|M\d{3}-\d{2}[A-Z]?)(?:-[A-Z][A-Z0-9]*)*(?:\/[A-Z][A-Z0-9]*)?\b/gi);
-    return [...new Set((mentions ?? []).map(value => value.toUpperCase()))];
+    return [...new Set((question.match(assistantCaseCitationPattern) ?? []).map(value => value.toUpperCase()))];
+}
+
+export function withoutAssistantCaseCitations(question: string) {
+    return question.replace(assistantCaseCitationPattern, ' ');
 }
 
 export function assistantSubjectQuery(question: string) {
