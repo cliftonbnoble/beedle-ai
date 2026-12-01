@@ -192,11 +192,11 @@ test('a shared place name and an exact case identifier cannot make an unrelated 
  } finally {globalThis.fetch=original;sqlite.close();}
 });
 
-test('a unique corrected-decision suffix resolves a bare case number in scope and survives a follow-up', async () => {
+test('a bare case number selects the full corrected decision over the earlier decision and technical correction', async () => {
  const {DB,sqlite}=memoryD1();
  try {
   const env={DB};
-  await doc(env,'corrected',{citation:'T170945-CORRECTED-DECISION',trusted:false,sections:[
+  await doc(env,'corrected',{citation:'T170945-CORRECTED-DECISION',title:'T170945 Corrected Decision',trusted:false,sections:[
    {canonicalKey:'findings_of_fact',heading:'Findings of Fact',order:0,paragraphs:[
     {anchor:'p1',order:0,text:'The landlord announced a rent increase from $500.00 to $2,450.00.'}
    ]},
@@ -205,6 +205,8 @@ test('a unique corrected-decision suffix resolves a bare case number in scope an
     {anchor:'p3',order:1,text:'Within fifteen days of the mailing of this Decision, the landlord shall refund any amounts paid in excess of $500.00.'}
    ]}
   ]});
+  await doc(env,'original',{citation:'T170945-DECISION',title:'T170945 Decision',trusted:false});
+  await doc(env,'technical',{citation:'T170945',title:'T170945 Decision Tech. Corr',trusted:false});
   await doc(env,'notice',{citation:'T170945-NOTICE',trusted:false});
   const context={corpusMode:'trusted_plus_provisional'};
   const user={role:'user',content:'What did T170945 decide about the rent increase from $500 to $2,450?'};
@@ -235,7 +237,9 @@ test('a scoped unit date quotes its complete schedule entry from the order and i
   const env={DB};
   const clause='May 1, 2015 for unit #107';
   const order='The landlord may increase rent for operating and maintenance expenses. The rent increase notices are effective as follows: April 1, 2015 for units #102 and #404; May 2, 2015 for unit #107B; '+clause+'; June 1, 2015 for units #105 and #111.';
-  await doc(env,'decision',{citation:'L150393',sections:[
+  await doc(env,'a-post-hearing-order',{citation:'L150393',title:'L150393 Post-Hearing Order'});
+  await doc(env,'b-post-hearing-order',{citation:'L150393',title:'L150393 Post-Hearing Order'});
+  await doc(env,'decision',{citation:'L150393',title:'L150393 Decision',sections:[
    {canonicalKey:'findings_of_fact',heading:'FINDINGS OF FACT',order:0,paragraphs:[
     {anchor:'p1',order:0,text:'In the prior decision, the capital improvement passthrough was effective August 1, 2015 for the tenants of unit #107.'}
    ]},
@@ -245,6 +249,8 @@ test('a scoped unit date quotes its complete schedule entry from the order and i
   ]});
   const user={role:'user',content:'What did L150393 authorize for operating and maintenance expenses?'};
   const first=await runAssistantChat(env,{messages:[user]});
+  assert.deepEqual(first.citations.map(row=>row.documentId),['decision']);
+  assert.match(first.claims[0].evidence[0].quote,/landlord may increase rent for operating and maintenance expenses/);
   const checked=await runAssistantChat(env,{
    messages:[user,{role:'user',content:'In that decision, when did the rent increase notice for unit #107 take effect?'}],
    previousResearch:first.referenceContext

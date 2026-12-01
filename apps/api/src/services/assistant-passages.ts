@@ -22,8 +22,23 @@ async function assistantShards(env: Env, ids: string[]) {
     }
     return Array.from(grouped, ([index, group]) => ({database: layout.partitions[index]!.database, ids: group}));
 }
-// Resolve exact citations first. Only a bare case number can match a
-// recognized catalog suffix, and only when that suffix identifies one decision.
+type CatalogCase = {id: string; citation: string; kind: 'corrected' | 'decision' | 'ancillary' | 'other'};
+
+function selectCatalogCase(rows: CatalogCase[], [exact, ...aliases]: string[]) {
+    const exactMatches = rows.filter(row => row.citation === exact);
+    if (!aliases.length) return exactMatches.length === 1 ? exactMatches[0]! : null;
+    const family = [...exactMatches, ...rows.filter(row => aliases.includes(row.citation))];
+    if (family.length === 1) return family[0]!;
+    // Only structured catalog labels can distinguish the full decision from
+    // a secondary order or a stand-alone notice of technical corrections.
+    if (family.every(row => row.kind !== 'other')) {
+        const corrected = family.filter(row => row.kind === 'corrected');
+        const decisions = corrected.length ? corrected : family.filter(row => row.kind === 'decision');
+        if (decisions.length) return decisions.length === 1 ? decisions[0]! : null;
+    }
+    return exactMatches.length === 1 && exactMatches[0]!.kind !== 'ancillary' ? exactMatches[0]! : null;
+}
+
 export async function findAssistantCases(env: Env, request: SearchRequest, citations: string[]) {
     const { where, params } = buildSearchScope(request, request.corpusMode);
     const layout = corpusPartitions(env);
@@ -34,19 +49,32 @@ export async function findAssistantCases(env: Env, request: SearchRequest, citat
     });
     const candidates = JSON.stringify([...new Set(spellings.flat())]);
     const results = (await mapPartitions(databases, async database =>
-        (await database.prepare(`WITH matches AS (
-            SELECT d.id, upper(trim(d.citation)) AS citation,
-                row_number() OVER (PARTITION BY upper(trim(d.citation)) ORDER BY d.id) AS match_rank
+        (await database.prepare(`WITH catalog AS (
+            SELECT d.id, upper(trim(d.citation)) AS citation, upper(trim(d.title)) AS title
             FROM documents d ${where}
             AND upper(trim(d.citation)) IN (SELECT value FROM json_each(?))
+        ), families AS (
+            SELECT *, CASE
+                WHEN citation LIKE '%-CORRECTED-DECISION' THEN substr(citation, 1, length(citation) - length('-CORRECTED-DECISION'))
+                WHEN citation LIKE '%-DECISION' THEN substr(citation, 1, length(citation) - length('-DECISION'))
+                ELSE citation
+            END AS base
+            FROM catalog
+        ), classified AS (
+            SELECT id, citation, CASE
+                WHEN citation = base || '-CORRECTED-DECISION' AND title = base || ' CORRECTED DECISION' THEN 'corrected'
+                WHEN title = base || ' DECISION' THEN 'decision'
+                WHEN title IN (base || ' POST-HEARING ORDER', base || ' DECISION TECH. CORR') THEN 'ancillary'
+                ELSE 'other'
+            END AS kind
+            FROM families
+        ), matches AS (
+            SELECT *, row_number() OVER (PARTITION BY citation, kind ORDER BY id) AS match_rank
+            FROM classified
         )
-        SELECT id, citation FROM matches WHERE match_rank <= 2`)
-            .bind(...params, candidates).all<{id: string; citation: string}>()).results)).flat();
-    const resolved = spellings.map(([exact, ...aliases]) => {
-        const exactMatches = results.filter(row => row.citation === exact);
-        const matches = exactMatches.length ? exactMatches : results.filter(row => aliases.includes(row.citation));
-        return matches.length === 1 ? matches[0]! : null;
-    });
+        SELECT id, citation, kind FROM matches WHERE match_rank <= 2`)
+            .bind(...params, candidates).all<CatalogCase>()).results)).flat();
+    const resolved = spellings.map(family => selectCatalogCase(results, family));
     if (resolved.some(row => !row)) return null;
     return [...new Map(resolved.flatMap(row => row ? [[row.id, row] as const] : [])).values()];
 }
@@ -134,7 +162,7 @@ function isOrderSection(label: string) {
 }
 
 function asksForDisposition(question: string) {
-    return /\b(?:decide[ds]?|hold|held|rul(?:e[ds]?|ing)|order(?:ed)?|granted|denied)\b/i.test(question);
+    return /\b(?:decide[ds]?|hold|held|rul(?:e[ds]?|ing)|order(?:ed)?|authoriz(?:e[ds]?|ing|ation)|granted|denied)\b/i.test(question);
 }
 
 export function assistantRentNoticeUnit(question: string) {
