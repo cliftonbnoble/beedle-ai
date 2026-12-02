@@ -4,8 +4,15 @@ import { readSmokePlan } from './release-smoke.mjs';
 
 const chatPath = '/api/assistant/chat';
 const allowedModels = new Set(['openai/gpt-5-mini', 'google/gemini-3.5-flash']);
+const reportedModels = new Set([...allowedModels, 'grounded-extractive-fallback', 'deterministic-clarification', 'deterministic-order-schedule']);
+const reportedFallbacks = new Set(['no_evidence', 'no_complete_quotation', 'clarification_required', 'compute_limited', 'budget_unavailable',
+    'unconfigured', 'model_unavailable', 'timeout', 'cancelled', 'response_too_large', 'invalid_response', 'truncated', 'provider_rejected',
+    'provider_rate_limited', 'network_failure', 'invalid_claim_structure', 'unknown_evidence_id', 'quote_not_in_evidence',
+    'claim_not_related_to_quotes', 'possible_contradiction', 'provision_not_in_quotes', 'unmatched_number_or_provision']);
 const marker = 'X-Beedle-Assistant';
 const decisionCitation = /^(?:[LT]\d{5,9}|M\d{3}-\d{2}[A-Z]?)(?:-[A-Z][A-Z0-9]*)*(?:\/[A-Z][A-Z0-9]*)?$/i;
+const notice = /\bnotices?\b/i;
+const noticeCanaryReview = 'Check this release’s procedural notice canary against its verified original.';
 
 function requireCheck(ok, check, status) {
     if (!ok) throw new Error(`Public Assistant smoke failed (${check}${status === undefined ? '' : `, HTTP ${status}`})`);
@@ -34,10 +41,10 @@ export function publicAssistantCanary(plan) {
             const topic = row.query.trim().replace(/[?.!]+$/, '');
             if ((topic.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 3) {
                 const citation = topic.replace(/^"(.+)"$/, '$1');
-                const question = decisionCitation.test(citation)
-                    ? `What did ${citation} decide?`
-                    : `Has the Board addressed cases involving ${topic}?`;
-                return { ...source, question };
+                // The released named-case canary is a procedural document that describes a notice.
+                // Ask about a fact in the document so an honest abstention on its merits stays a failure.
+                if (decisionCitation.test(citation)) return { ...source, question: `What notice did ${citation} describe?`, fact: 'notice' };
+                return { ...source, question: `Has the Board addressed cases involving ${topic}?` };
             }
         }
     }
@@ -49,6 +56,20 @@ export function assertAssistantPreview(proof, revision) {
         proof.publicAssistant?.passed !== true || proof.publicAssistant.version !== 1) {
         throw new Error('Matching protected Assistant preview and public cited chat smoke required');
     }
+}
+
+function requireCitedModel(result, corpusRevision, fact) {
+    requireCheck(result && typeof result === 'object' && !Array.isArray(result), 'chat_shape');
+    if (result.evidenceStatus !== 'unverified_claims' || result.fallbackReason !== null || !allowedModels.has(result.model) ||
+        typeof result.answer !== 'string' || !result.answer.trim() || !Array.isArray(result.claims) || result.claims.length === 0) {
+        const model = reportedModels.has(result.model) ? result.model : 'unknown';
+        const fallback = result.fallbackReason === null ? 'none' : reportedFallbacks.has(result.fallbackReason) ? result.fallbackReason : 'unknown';
+        const abstained = allowedModels.has(model) && (fallback === 'no_evidence' || result.evidenceStatus === 'no_evidence');
+        const reason = abstained ? 'model_abstained' : fallback !== 'none' ? 'model_fallback' : 'invalid_model_answer';
+        const hint = abstained && fact === 'notice' ? ` ${noticeCanaryReview}` : '';
+        throw new Error(`Public Assistant smoke failed (cited_model_answer, ${reason}, model=${model}, fallback=${fallback}).${hint}`);
+    }
+    requireCheck(result.evidenceCorpusRevision === String(corpusRevision), 'corpus_revision_mismatch');
 }
 
 async function readBounded(response, signal, maxBytes, phase, consume) {
@@ -127,17 +148,19 @@ export async function publicAssistantSmoke({ apiOrigin, pageOrigin, corpusRevisi
     } catch {
         throw new Error('Public Assistant smoke failed (chat_json)');
     }
-    requireCheck(result?.evidenceStatus === 'unverified_claims' && result.fallbackReason === null && allowedModels.has(result.model) &&
-        result.evidenceCorpusRevision === String(corpusRevision) && typeof result.answer === 'string' && result.answer.trim(), 'cited_model_answer');
+    requireCitedModel(result, corpusRevision, canary.fact);
 
     const path = '/source/' + encodeURIComponent(canary.documentId);
     const citation = result.citations?.[0];
     requireCheck(Array.isArray(result.citations) && result.citations.length === 1 && citation?.documentId === canary.documentId &&
         citation.sourceLink === new URL(path, apiOrigin).href && ['trusted', 'provisional'].includes(citation.corpusTier), 'citation_link');
-    requireCheck(Array.isArray(result.claims) && result.claims.length > 0 && result.claims.every(claim =>
+    requireCheck(result.claims.every(claim =>
         Array.isArray(claim?.evidence) && claim.evidence.length > 0 && claim.evidence.every(span =>
             span?.documentId === canary.documentId && span.occurrenceVerified === true && typeof span.quote === 'string' && span.quote.trim() &&
             typeof span.excerpt === 'string' && span.excerpt.includes(span.quote))), 'claim_evidence');
+    if (canary.fact === 'notice' && !result.claims.some(claim => claim.evidence.some(span => notice.test(span.quote)))) {
+        throw new Error(`Public Assistant smoke failed (notice_evidence_missing). ${noticeCanaryReview}`);
+    }
 
     const original = await request(path, 'cited_original', { headers: expectedOrigin });
     requireResponse(original.response, original.response.status === 200 && !original.response.headers.has('x-beedle-source-fallback'), 'cited_original');
