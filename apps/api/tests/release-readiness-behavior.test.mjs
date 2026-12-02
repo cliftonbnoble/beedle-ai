@@ -233,6 +233,175 @@ test('release executor refuses malformed plans, incomplete preflight or missing 
     assert.equal(prepared.passed, false);
     await assert.rejects(validatePreviewEvidence(selected, vars.RELEASE_REVISION, prepared));
 });
+test('opening readiness waits only on a known healthy prior revision and runs each smoke check once', async () => {
+    const previousRevision = 'e'.repeat(40);
+    const fixture = smokeFixture();
+    const { createHash } = await import('node:crypto');
+    fixture.plan.sources[0].sha256 = createHash('sha256').update(fixture.original).digest('hex');
+    const routes = [];
+    let elapsed = 0;
+    const report = await semanticSmoke({
+        apiBase: 'http://127.0.0.1:8820', environment: 'preview', revision: fixture.readiness.codeRevision,
+        configSha256: fixture.readiness.configSha256, contractSha256: fixture.readiness.contractSha256,
+        plan: fixture.plan, previousRevision, now: () => elapsed, wait: async ms => { elapsed += ms; },
+        fetchImpl: async (url, init) => {
+            routes.push(url.pathname);
+            if (url.pathname.includes('readiness'))
+                return Response.json({ ...fixture.readiness, codeRevision: routes.length === 1 ? previousRevision : fixture.readiness.codeRevision });
+            if (url.pathname.startsWith('/source/')) return new Response(fixture.original);
+            return Response.json({
+                corpusRevision: '42',
+                results: JSON.parse(init.body).query === 'unmatched nonsense' ? [] : [{ documentId: 'doc-positive' }]
+            });
+        }
+    });
+    assert.equal(report.passed, true);
+    assert.equal(elapsed, 5000);
+    assert.deepEqual(routes, ['/admin/release-readiness', '/admin/release-readiness',
+        '/search', '/search', '/search', '/source/doc-positive', '/admin/release-readiness']);
+});
+
+test('readiness mismatch reports fields without leaking values', async () => {
+    const fixture = smokeFixture();
+    fixture.plan.sources[0].sha256 = 'b'.repeat(64);
+    let requests = 0;
+    await assert.rejects(semanticSmoke({
+        apiBase: 'http://127.0.0.1:8820', environment: 'preview', revision: fixture.readiness.codeRevision,
+        configSha256: fixture.readiness.configSha256, contractSha256: fixture.readiness.contractSha256,
+        plan: fixture.plan, previousRevision: 'e'.repeat(40), now: () => 0,
+        fetchImpl: async () => {
+            requests++;
+            return Response.json({ ...fixture.readiness, codeRevision: 'e'.repeat(40), configSha256: 'PRIVATE_SENTINEL' });
+        }
+    }), error => {
+        assert.deepEqual(error.diagnostic, {
+            phase: 'opening_readiness', reason: 'mismatch', fields: ['codeRevision', 'configSha256'], attempts: 1, elapsedMs: 0
+        });
+        assert.doesNotMatch(error.message + JSON.stringify(error.diagnostic), /PRIVATE_SENTINEL/);
+        return true;
+    });
+    assert.equal(requests, 1);
+});
+
+test('opening reads are bounded and closing readiness never waits', async () => {
+    const prior = 'e'.repeat(40);
+    const scenarios = [
+        { name: 'strict caller', opening: [prior], reason: 'mismatch' },
+        { name: 'unrelated revision', previousRevision: prior, opening: ['f'.repeat(40)], reason: 'mismatch' },
+        { name: 'persistent previous revision', previousRevision: prior, opening: [prior, prior, prior], reason: 'previous_revision_still_serving' },
+        { name: 'deadline before retry', previousRevision: prior, opening: [prior], advance: 41000, reason: 'deadline_exceeded' },
+        { name: 'wrong environment', previousRevision: prior, opening: [{ codeRevision: prior, environment: 'production' }], reason: 'mismatch' },
+        { name: 'HTTP failure', previousRevision: prior, opening: [new Response('private', { status: 503 })], reason: 'http_failure', httpStatus: 503 },
+        { name: 'malformed JSON', previousRevision: prior, opening: [new Response('PRIVATE_JSON_SENTINEL')], reason: 'invalid_response' },
+        { name: 'oversized response', previousRevision: prior, opening: [new Response('x'.repeat(2 * 1024 * 1024 + 1))], reason: 'response_too_large' },
+        { name: 'closing drift', previousRevision: prior, closing: { codeRevision: prior }, reason: 'mismatch' },
+        { name: 'epoch change', previousRevision: prior, closing: { corpusRevision: 43 }, reason: 'corpus_revision_changed' },
+    ];
+    const { createHash } = await import('node:crypto');
+    for (const scenario of scenarios) {
+        const fixture = smokeFixture();
+        fixture.plan.sources[0].sha256 = createHash('sha256').update(fixture.original).digest('hex');
+        let checks = 0, canaries = 0, elapsed = 0;
+        await assert.rejects(semanticSmoke({
+            apiBase: 'http://127.0.0.1:8820', environment: 'preview', revision: fixture.readiness.codeRevision,
+            configSha256: fixture.readiness.configSha256, contractSha256: fixture.readiness.contractSha256,
+            plan: fixture.plan, previousRevision: scenario.previousRevision,
+            now: () => elapsed, wait: async ms => { elapsed += ms; },
+            fetchImpl: async (url, init) => {
+                if (url.pathname.includes('readiness')) {
+                    const step = scenario.opening?.[checks] ?? (checks ? scenario.closing : {});
+                    checks++;
+                    elapsed += scenario.advance ?? 0;
+                    if (step instanceof Response) return step;
+                    return Response.json({
+                        ...fixture.readiness, ...(typeof step === 'string' ? { codeRevision: step } : step)
+                    });
+                }
+                canaries++;
+                if (url.pathname.startsWith('/source/')) return new Response(fixture.original);
+                return Response.json({ corpusRevision: '42',
+                    results: JSON.parse(init.body).query === 'unmatched nonsense' ? [] : [{ documentId: 'doc-positive' }] });
+            }
+        }), error => {
+            assert.equal(error.diagnostic.phase, scenario.closing ? 'closing_readiness' : 'opening_readiness', scenario.name);
+            assert.equal(error.diagnostic.reason, scenario.reason, scenario.name);
+            assert.equal(error.diagnostic.httpStatus, scenario.httpStatus, scenario.name);
+            assert.doesNotMatch(error.message, /private|PRIVATE_JSON_SENTINEL/);
+            return true;
+        });
+        assert.equal(checks, scenario.closing ? 2 : scenario.opening.length, scenario.name);
+        assert.equal(canaries, scenario.closing ? 4 : 0, scenario.name);
+    }
+});
+
+test('opening readiness aborts a stalled body inside the same deadline', async () => {
+    const fixture = smokeFixture();
+    fixture.plan.sources[0].sha256 = 'b'.repeat(64);
+    let nowCalls = 0, cancelled = 0, requests = 0;
+    // Keep the process live for the unref'd AbortSignal timer in this stub.
+    const keepAlive = setTimeout(() => {}, 1000);
+    try {
+        await assert.rejects(semanticSmoke({
+            apiBase: 'http://127.0.0.1:8820', environment: 'preview', revision: fixture.readiness.codeRevision,
+            configSha256: fixture.readiness.configSha256, contractSha256: fixture.readiness.contractSha256,
+            plan: fixture.plan, now: () => nowCalls++ === 0 ? 0 : 44995,
+            fetchImpl: async () => {
+                requests++;
+                return new Response(new ReadableStream({ cancel() { cancelled++; } }));
+            }
+        }), error => error.diagnostic?.reason === 'deadline_exceeded');
+        assert.equal(requests, 1);
+        assert.equal(cancelled, 1);
+    } finally {
+        clearTimeout(keepAlive);
+    }
+});
+
+test('prior Worker revision requires one 100% version with a matching release tag and bindings', async () => {
+    const { inspectPreviousRevision } = await import('../scripts/deploy-environment.mjs');
+    const versionId = '12345678-1234-1234-1234-123456789abc';
+    const tag = 'e'.repeat(40);
+    const deployment = { versions: [{ version_id: versionId, percentage: 100 }] };
+    const version = { id: versionId, annotations: { 'workers/tag': tag }, resources: { bindings: [
+        { name: 'APP_ENV', type: 'plain_text', text: 'preview' },
+        { name: 'RELEASE_REVISION', type: 'plain_text', text: tag },
+    ] } };
+    const inspect = async id => { assert.equal(id, versionId); return version; };
+    assert.equal(await inspectPreviousRevision(deployment, 'preview', inspect), tag);
+    assert.equal(await inspectPreviousRevision(deployment, 'production', inspect), undefined);
+    assert.equal(await inspectPreviousRevision({ versions: [{ version_id: versionId, percentage: 50 }, { percentage: 50 }] },
+        'preview', () => assert.fail('Split deployment should not inspect a version')), undefined);
+    assert.equal(await inspectPreviousRevision(deployment, 'preview', async () => ({ ...version, annotations: {} })), undefined);
+    assert.equal(await inspectPreviousRevision(deployment, 'preview', async () => ({ ...version, id: 'different' })), undefined);
+    version.resources.bindings[1].text = 'a'.repeat(40);
+    assert.equal(await inspectPreviousRevision(deployment, 'preview', inspect), undefined);
+});
+
+test('post-deploy failure receipt keeps sanitized readiness diagnostics and cannot promote', async () => {
+    const { executeRelease, failedReleaseReport } = await import('../scripts/deploy-environment.mjs');
+    const fixture = smokeFixture();
+    fixture.plan.sources[0].sha256 = 'd'.repeat(64);
+    let deployed = 0;
+    const options = { config: previewConfig(), environment: 'preview', revision: fixture.readiness.codeRevision, plan: fixture.plan };
+    const deps = {
+        inspect: async () => fixture.readiness, readPreviousRevision: async () => 'e'.repeat(40),
+        runDeployment: async () => { deployed++; },
+        smoke: args => semanticSmoke({ ...args, now: () => 0, fetchImpl: async () =>
+            Response.json({ ...fixture.readiness, codeRevision: args.previousRevision, configSha256: 'PRIVATE_SENTINEL' }) })
+    };
+    await assert.rejects(executeRelease(options, deps), error => {
+        assert.equal(deployed, 1);
+        assert.match(error.message, /was deployed but semantic smoke failed/);
+        const report = failedReleaseReport(error, options);
+        assert.equal(report.passed, false);
+        assert.equal(report.deploymentCompleted, true);
+        assert.deepEqual(report.failure, {
+            phase: 'opening_readiness', reason: 'mismatch', fields: ['codeRevision', 'configSha256'], attempts: 1, elapsedMs: 0
+        });
+        assert.doesNotMatch(error.message + JSON.stringify(report), /PRIVATE_SENTINEL/);
+        return true;
+    });
+});
 test('provisional delivery is explicit, checks review labels and cannot reuse a trusted-only smoke plan',async()=>{
  const {createHash}=await import('node:crypto');const f=smokeFixture();
  const plan={...f.plan,version:2,publicationPolicy:'unreviewed-provisional-v1',corpusMode:'trusted_plus_provisional'};

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { reviewedDraftPublicationPolicy, reviewedBatchPublicationPolicy, reviewedBatchLimit,
     reviewedBatchFingerprint } from './corpus-partition-contract.mjs';
 const id = z.string().min(1).max(160), sha = z.string().regex(/^[a-f0-9]{64}$/);
@@ -53,7 +54,29 @@ export async function assertReviewedBatchPlan(plan,batch){
         await reviewedBatchFingerprint(plan.reviewedDocuments)!==batch.sha256):Boolean(batch))
         throw new Error('The protected plan does not match the reviewed batch declaration');
 }
-export async function semanticSmoke({ apiBase, environment, revision, configSha256, contractSha256, plan, reviewedBatch, fetchImpl = fetch }) {
+const readinessWindowMs = 45000;
+const readinessIntervalMs = 5000;
+const maxOpeningReads = 3;
+
+export class SemanticSmokeError extends Error {
+    constructor(reason, message, httpStatus) {
+        super(message);
+        this.reason = reason;
+        this.httpStatus = httpStatus;
+    }
+}
+
+export class ReleaseReadinessError extends Error {
+    constructor(phase, reason, fields, attempts, elapsedMs, httpStatus) {
+        const diagnostic = { phase, reason, fields, attempts, elapsedMs,
+            ...(httpStatus === undefined ? {} : { httpStatus }) };
+        super('Release readiness ' + (reason === 'http_failure' ? 'HTTP failure' : reason) + ' ' + JSON.stringify(diagnostic));
+        this.diagnostic = diagnostic;
+    }
+}
+
+export async function semanticSmoke({ apiBase, environment, revision, configSha256, contractSha256, plan, reviewedBatch,
+    previousRevision, fetchImpl = fetch, now = () => performance.now(), wait = sleep }) {
     plan = readSmokePlan(plan);
     await assertReviewedBatchPlan(plan,reviewedBatch);
     const partitioned=plan.version!==1;
@@ -61,54 +84,107 @@ export async function semanticSmoke({ apiBase, environment, revision, configSha2
     const url = new URL(apiBase);
     if (url.username || url.password || url.search || url.hash || url.pathname !== '/' || (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && url.protocol !== 'https:'))
         throw new Error('An explicit API origin is required');
-    async function request(route, body, maxBytes = 2 * 1024 * 1024) {
+    async function request(route, body, maxBytes = 2 * 1024 * 1024, signal = AbortSignal.timeout(45000)) {
         const headers = { 'user-agent': 'Beedle-Release-Smoke/1.0' };
         if (body !== undefined)
             headers['content-type'] = 'application/json';
-        const response = await fetchImpl(new URL(route, url), { method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(45000) });
-        if (!response.ok){await response.body?.cancel().catch(()=>{});throw new Error('Semantic smoke HTTP failure: ' + response.status);}
+        if (route === '/admin/release-readiness')
+            headers['cache-control'] = 'no-cache';
+        const response = await fetchImpl(new URL(route, url), { method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error', signal });
+        if (!response.ok) {
+            void response.body?.cancel().catch(() => {});
+            throw new SemanticSmokeError('http_failure', 'Semantic smoke HTTP failure: ' + response.status, response.status);
+        }
+        if (!response.body)
+            throw new SemanticSmokeError('invalid_response', 'Smoke response has no body');
         const reader = response.body.getReader(), parts = [];
+        const cancel = () => { void reader.cancel().catch(() => {}); };
+        signal.addEventListener('abort', cancel, { once: true });
         let bytes = 0;
         try {
+            signal.throwIfAborted();
             while (true) {
                 const { done, value } = await reader.read();
+                signal.throwIfAborted();
                 if (done)
                     break;
                 bytes += value.byteLength;
                 if (bytes > maxBytes)
-                    throw new Error('Smoke response exceeds its bound');
+                    throw new SemanticSmokeError('response_too_large', 'Smoke response exceeds its bound');
                 parts.push(value);
             }
         }
         catch (error) {
-            await reader.cancel().catch(() => { });
+            cancel();
             throw error;
+        }
+        finally {
+            signal.removeEventListener('abort', cancel);
+            reader.releaseLock();
         }
         return { response, bytes: Buffer.concat(parts) };
     }
-    async function readiness() { const { bytes } = await request('/admin/release-readiness'); const state = JSON.parse(bytes.toString('utf8')); if (!state.ready || state.environment !== environment || state.codeRevision !== revision || state.configSha256 !== configSha256 || state.contractSha256 !== contractSha256 || state.capability !== plan.capability ||
-      (partitioned&&(state.partitionContract!=='restored-corpus-32-v1'||state.partitionCount!==32||state.corpusReadOnly!==true||
-        state.reviewedDraftSha256!==(draft?.reviewSha256)||state.reviewedBatchSha256!==reviewedBatch?.sha256||
-        state.reviewedInventorySha256!==reviewedBatch?.inventorySha256)))
-        throw new Error('Candidate identity, schema, backfill or capability mismatch'); return state; }
-    const before = await readiness(), checks = { readiness: true, positive: 0, negative: 0, filtered: 0, source: 0 };
+    const expected = { ready: true, environment, codeRevision: revision, configSha256, contractSha256, capability: plan.capability,
+        ...(partitioned ? { partitionContract: 'restored-corpus-32-v1', partitionCount: 32, corpusReadOnly: true,
+            reviewedDraftSha256: draft?.reviewSha256, reviewedBatchSha256: reviewedBatch?.sha256,
+            reviewedInventorySha256: reviewedBatch?.inventorySha256 } : {}) };
+
+    async function readiness(phase, opening = false) {
+        const started = now();
+        const elapsed = () => now() - started;
+        let attempts = 0;
+        const failure = (reason, fields = [], httpStatus) =>
+            new ReleaseReadinessError(phase, reason, fields, attempts, Math.floor(elapsed()), httpStatus);
+
+        while (true) {
+            const remaining = Math.floor(readinessWindowMs - elapsed());
+            if (remaining <= 0) throw failure('deadline_exceeded');
+            const signal = AbortSignal.timeout(remaining);
+            let state;
+            attempts++;
+            try {
+                const { bytes } = await request('/admin/release-readiness', undefined, undefined, signal);
+                state = JSON.parse(bytes.toString('utf8'));
+            } catch (error) {
+                if (signal.aborted || elapsed() >= readinessWindowMs) throw failure('deadline_exceeded');
+                if (error instanceof SemanticSmokeError) throw failure(error.reason, [], error.httpStatus);
+                throw failure(error instanceof SyntaxError ? 'invalid_response' : 'request_failure');
+            }
+            if (elapsed() >= readinessWindowMs) throw failure('deadline_exceeded');
+            if (!state || typeof state !== 'object' || Array.isArray(state))
+                throw failure('invalid_response');
+
+            const fields = Object.keys(expected).filter(field => state[field] !== expected[field]);
+            if (!Number.isSafeInteger(state.corpusRevision) || state.corpusRevision < 0)
+                fields.push('corpusRevision');
+            if (!fields.length) return { state, attempts, elapsedMs: Math.floor(elapsed()) };
+            if (!opening || fields.length !== 1 || fields[0] !== 'codeRevision' ||
+                !/^[a-f0-9]{40}$/.test(previousRevision ?? '') || state.codeRevision !== previousRevision)
+                throw failure('mismatch', fields);
+            if (attempts >= maxOpeningReads) throw failure('previous_revision_still_serving', fields);
+            if (elapsed() + readinessIntervalMs >= readinessWindowMs) throw failure('deadline_exceeded', fields);
+            await wait(readinessIntervalMs);
+        }
+    }
+    const { state: before } = await readiness('opening_readiness', true);
+    const checks = { readiness: true, positive: 0, negative: 0, filtered: 0, source: 0 };
     for (const row of plan.cases) {
         const { bytes } = await request('/search', { query: row.query, filters: row.filters, limit: 10,...(partitioned?{corpusMode:plan.corpusMode}:{}) });
         const body = JSON.parse(bytes.toString('utf8'));
         if (!Array.isArray(body.results) || body.corpusRevision !== String(before.corpusRevision))
-            throw new Error('Search contract or corpus revision changed');
+            throw new SemanticSmokeError('search_contract', 'Search contract or corpus revision changed');
         const trusted=plan.version===4?row.expectedTrustedDocumentIds:draft?[draft.documentId]:[];
         if(partitioned&&body.results.some(result=>result.corpusTier!==(trusted.includes(result.documentId)?'trusted':'provisional')))
-            throw Error('Restored smoke requires truthful provisional result labels and exact reviewed result labels');
+            throw new SemanticSmokeError('search_tiers', 'Restored smoke requires truthful provisional result labels and exact reviewed result labels');
         const actual = [...new Set(body.results.map(result => result.documentId))].sort(), expected = [...new Set(row.expectedDocumentIds)].sort();
         if (JSON.stringify(actual) !== JSON.stringify(expected))
-            throw new Error('Search semantic smoke identity mismatch');
+            throw new SemanticSmokeError('search_identity', 'Search semantic smoke identity mismatch');
         checks[row.category]++;
     }
     for (const source of plan.sources) {
         const { response, bytes } = await request('/source/' + encodeURIComponent(source.documentId), undefined, 16 * 1024 * 1024);
         if (response.headers.has('x-beedle-source-fallback') || createHash('sha256').update(bytes).digest('hex') !== source.sha256)
-            throw new Error('Original source smoke failed');
+            throw new SemanticSmokeError('source_bytes', 'Original source smoke failed');
         checks.source++;
     }
     for(const document of plan.version===4?plan.reviewedDocuments:draft?[draft]:[]){
@@ -117,16 +193,16 @@ export async function semanticSmoke({ apiBase, environment, revision, configSha2
         const body=JSON.parse(bytes.toString('utf8'));
         if(body.corpusRevision!==String(before.corpusRevision)||!Array.isArray(body.results)||!body.results.length||
             body.results.some(result=>result.documentId!==document.documentId||result.corpusTier!=='trusted'))
-            throw Error('Reviewed draft is absent from trusted preview search or its exact filter escaped');
+            throw new SemanticSmokeError('reviewed_search', 'Reviewed draft is absent from trusted preview search or its exact filter escaped');
         const original=await request('/source/'+encodeURIComponent(document.documentId),undefined,512*1024);
         if(original.response.headers.has('x-beedle-source-fallback')||createHash('sha256').update(original.bytes).digest('hex')!==document.sourceSha256)
-            throw Error('Reviewed draft original source smoke failed');
+            throw new SemanticSmokeError('reviewed_source_bytes', 'Reviewed draft original source smoke failed');
         if(draft)checks.reviewedDraft=true;
         else checks.reviewedBatch=(checks.reviewedBatch??0)+1;
     }
-    const after = await readiness();
-    if (after.corpusRevision !== before.corpusRevision)
-        throw new Error('Corpus changed across smoke checks; repeat on a stable snapshot');
+    const after = await readiness('closing_readiness');
+    if (after.state.corpusRevision !== before.corpusRevision)
+        throw new ReleaseReadinessError('closing_readiness', 'corpus_revision_changed', ['corpusRevision'], after.attempts, after.elapsedMs);
     return { version: 1, passed: true, environment, codeRevision: revision, configSha256, contractSha256, capability: plan.capability, corpusRevision: before.corpusRevision, checks, completedAt: new Date().toISOString(),
       ...(partitioned?{partitionContract:before.partitionContract,partitionCount:32,corpusReadOnly:true,publicationPolicy:plan.publicationPolicy}:{}),
       ...(draft?{reviewedDraftSha256:draft.reviewSha256}:{}),
