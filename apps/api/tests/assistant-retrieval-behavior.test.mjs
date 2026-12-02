@@ -284,3 +284,27 @@ test('a scoped unit date quotes its complete schedule entry from the order and i
   assert.deepEqual(absent.citations,[]);
  } finally {sqlite.close();}
 });
+
+test('the ordinary answer links a quote to its exact starting paragraph without expanding hydration',async()=>{
+ const {DB,sqlite}=memoryD1();try{
+  const prior='The parties appeared in a hearing to discuss the repair notice.';
+  const quote='The board found that the tenant delivered a written repair notice.';
+  await doc({DB},'a',{sections:[{canonicalKey:'findings_of_fact',heading:'Findings of Fact',order:0,paragraphs:[
+    {anchor:'sec1-p0',order:0,text:prior},{anchor:'sec1-p1',order:1,text:quote}
+  ]}]});
+  const input={messages:[{role:'user',content:'What happened to the repair notice?'}],filters:{documentIds:['a']}};
+  const result=await runAssistantChat({DB},input,{openRouter:async messages=>{
+    const evidence=JSON.parse(messages[1].content).evidence;
+    const offered=evidence.flatMap(source=>source.quotes).find(choice=>choice.text===quote);
+    assert.ok(offered);
+    assert.ok(evidence.every(source=>!('quoteSource' in source)));
+    return {model:'fixture-only',content:JSON.stringify({claims:[{text:quote,evidence:[{quoteId:offered.quoteId}]}]})};
+  }});
+  assert.equal(result.model,'fixture-only');
+  const span=result.claims[0].evidence[0];
+  assert.equal(span.quote,quote);
+  assert.equal(span.paragraphAnchor,'sec1-p1');
+  assert.match(span.citationAnchor,/#sec1-p0$/);
+  assert.ok(result.retrievedSources.every(source=>!('quoteSource' in (source.primaryAuthorityPassage??{}))));
+ }finally{sqlite.close();}
+});

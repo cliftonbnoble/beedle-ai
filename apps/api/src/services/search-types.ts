@@ -19,6 +19,7 @@ export interface ChunkRow {
   sourceLink: string;
   sectionLabel: string;
   paragraphAnchor: string;
+  paragraphAnchorEnd?: string | null;
   citationAnchor: string;
   chunkText: string;
   createdAt: string;

@@ -1,3 +1,4 @@
+import { anchorAssistantQuotes } from "./assistant-quote-anchors";
 import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
 import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, asksAssistantDispositionComparison, assistantDecisionHasDisposition, assistantRentNoticeUnit } from "./assistant-passages";
 import { assistantEvidence, assistantQuoteChoices, resolveAssistantQuoteSelections, extractiveAssistantClaims, parseAssistantClaims, renderAssistantClaims, AssistantEvidenceError, type AssistantDecision, type AssistantQuoteChoice, type AssistantEvidence } from "./assistant-evidence";
@@ -287,7 +288,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   return assistantChatResponseSchema.parse({
     answer:llm.answer+(unrepresented.length?`\n\n${unrepresented.length} focused decision(s) are not represented in this bounded result set. Review the applied scope.`:"")
       +(plan.resolution==="more_cases"?"\n\nThe earlier issue was searched again. This bounded result set can repeat earlier decisions; adjust the question or filters to explore further.":""),
-    assessmentVersion:"claims-1",claims:llm.claims,evidenceCapturedAt,evidenceCorpusRevision:String(capturedRevision),
+    assessmentVersion:"claims-1",claims:anchorAssistantQuotes(llm.claims,decisions),evidenceCapturedAt,evidenceCorpusRevision:String(capturedRevision),
     effectiveScope:plan.filters,referenceContext:{version:"reference-context-1",scopeKey,subjectQuery:plan.subjectQuery,
       referenceDocumentIds:llm.claims.length?referenceIds:preservedIds??[],activeDocumentIds:[...used]},
     retrievalContext:{query:plan.query,queryTruncated:plan.queryTruncated,resolution:plan.resolution,resolvedDocumentIds:plan.filters.documentIds||[],

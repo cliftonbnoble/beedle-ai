@@ -2,9 +2,17 @@ import { z } from "zod";
 import { extractCitations } from "./legal-citations";
 import { assistantCaseCitations } from "./assistant-retrieval-plan";
 import type { AssistantChatResponse, SearchResponse } from "@beedle/shared";
+import type { AssistantQuoteSource } from "./assistant-quote-anchors";
 
+type AssistantPassage = NonNullable<SearchResponse['results'][number]['matchedPassage']> & { quoteSource?: AssistantQuoteSource };
 export type AssistantDecision = Pick<SearchResponse['results'][number],
- 'documentId'|'title'|'citation'|'authorName'|'sourceLink'|'primaryAuthorityPassage'|'supportingFactPassage'|'matchedPassage'|'snippet'|'score'> & {corpusTier?:SearchResponse['results'][number]['corpusTier'];additionalPassages?:Array<NonNullable<SearchResponse['results'][number]['matchedPassage']>>};
+ 'documentId'|'title'|'citation'|'authorName'|'sourceLink'|'snippet'|'score'> & {
+   corpusTier?: SearchResponse['results'][number]['corpusTier'];
+   primaryAuthorityPassage?: AssistantPassage;
+   supportingFactPassage?: AssistantPassage;
+   matchedPassage?: AssistantPassage;
+   additionalPassages?: AssistantPassage[];
+ };
 export type AssistantEvidence = {id:string;documentId:string;chunkId:string;sectionLabel:string;citationAnchor:string;paragraphAnchor:string;text:string;kind:string};
 const compact=(value:string)=>value.replace(/\s+/g,' ').trim();
 const claimText=z.string().trim().min(1).max(1200);

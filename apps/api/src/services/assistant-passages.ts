@@ -327,20 +327,20 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
         .flatMap(term => term==='repair' ? ['repair','repairs','repaired','unrepaired','repairing'] : [term]);
     const rows = (await mapPartitions(groups, async group => {
         const shard = {...env, DB: group.database};
-        const indexed = await indexedLexicalSearch(shard,where,params,terms.length ? terms : [request.query],96,group.ids);
+        const indexed = await indexedLexicalSearch(shard,where,params,terms.length ? terms : [request.query],96,group.ids,{includeParagraphEnd:true});
         if(!partitioned || noticeUnit)return indexed;
         const known = new Set(indexed.map(row => row.chunkId));
         const missing = [...new Set(decisions.filter(decision => group.ids.includes(decision.documentId))
             .flatMap(decision => [decision.primaryAuthorityPassage,decision.supportingFactPassage,decision.matchedPassage])
             .flatMap(passage => passage && !known.has(passage.chunkId) ? [passage.chunkId] : []))];
-        return missing.length ? [...indexed,...await fetchChunksByIds(shard,missing,where,params)] : indexed;
+        return missing.length ? [...indexed,...await fetchChunksByIds(shard,missing,where,params,true)] : indexed;
     })).flat();
     return decisions.flatMap(decision => {
         const matchingRows = rows.filter(row => row.documentId === decision.documentId);
         const toPassage = (row: typeof rows[number], snippet: string) => ({
             chunkId: row.chunkId, snippet, sectionLabel: row.sectionLabel, sectionHeading: row.sectionLabel,
             citationAnchor: row.citationAnchor, paragraphAnchor: row.paragraphAnchor,
-            chunkType: normalizeChunkTypeLabel(row.sectionLabel), score: row.lexicalRank || 0
+            chunkType: normalizeChunkTypeLabel(row.sectionLabel), score: row.lexicalRank || 0, quoteSource: row
         });
         if (noticeUnit) {
             const dates = new Map<string, NonNullable<AssistantDecision['matchedPassage']>>();
@@ -354,14 +354,14 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
             return [{ ...decision, primaryAuthorityPassage: dates.values().next().value,
                 supportingFactPassage: undefined, matchedPassage: undefined, additionalPassages: [] }];
         }
-        const chunks=new Map(matchingRows.map(row=>[row.chunkId,row.chunkText]));
+        const chunks=new Map(matchingRows.map(row=>[row.chunkId,row]));
         const excerpt=(chunk:string,snippet:string,label:string) => completePassage(chunk,snippet,targets.length ? targets : terms,disposition,label,filing,requested,wholeOrder,decision.citation);
         const finish=(passage:AssistantDecision['matchedPassage'])=>{
             const chunk=passage && chunks.get(passage.chunkId);
             if(!passage)return undefined;
             if(!chunk)return partitioned ? undefined : passage;
-            const snippet=excerpt(chunk,passage.snippet,passage.sectionLabel);
-            return snippet ? {...passage,snippet} : undefined;
+            const snippet=excerpt(chunk.chunkText,passage.snippet,passage.sectionLabel);
+            return snippet ? {...passage,snippet,quoteSource:chunk} : undefined;
         };
         const known = new Set([decision.primaryAuthorityPassage?.chunkId, decision.supportingFactPassage?.chunkId, decision.matchedPassage?.chunkId]);
         const ranked = matchingRows.filter(row => !known.has(row.chunkId)).map(row => {

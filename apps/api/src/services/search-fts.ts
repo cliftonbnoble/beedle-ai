@@ -739,14 +739,15 @@ export async function fetchChunksByIds(
   env: Env,
   chunkIds: string[],
   where: string,
-  params: Array<string | number>
+  params: Array<string | number>,
+  includeParagraphEnd = false
 ): Promise<ChunkRow[]> {
   if (chunkIds.length === 0) return [];
   if (chunkIds.length > maxSqliteIdBatchSize) {
     const out: ChunkRow[] = [];
     for (let index = 0; index < chunkIds.length; index += maxSqliteIdBatchSize) {
       const batch = chunkIds.slice(index, index + maxSqliteIdBatchSize);
-      out.push(...(await fetchChunksByIds(env, batch, where, params)));
+      out.push(...(await fetchChunksByIds(env, batch, where, params, includeParagraphEnd)));
     }
     return out;
   }
@@ -772,7 +773,7 @@ export async function fetchChunksByIds(
       d.rules_sections_json as rulesSectionsJson,
       d.ordinance_sections_json as ordinanceSectionsJson,
       c.section_label as sectionLabel,
-      c.paragraph_anchor as paragraphAnchor,
+      c.paragraph_anchor as paragraphAnchor${includeParagraphEnd ? ", c.paragraph_anchor_end as paragraphAnchorEnd" : ""},
       c.citation_anchor as citationAnchor,
       c.chunk_text as chunkText,
       c.created_at as createdAt,
@@ -798,7 +799,7 @@ export async function fetchChunksByIds(
       d.rules_sections_json as rulesSectionsJson,
       d.ordinance_sections_json as ordinanceSectionsJson,
       rs.section_label as sectionLabel,
-      rs.paragraph_anchor as paragraphAnchor,
+      rs.paragraph_anchor as paragraphAnchor${includeParagraphEnd ? ", NULL as paragraphAnchorEnd" : ""},
       rs.citation_anchor as citationAnchor,
       rs.chunk_text as chunkText,
       rs.created_at as createdAt,
@@ -829,7 +830,7 @@ export async function fetchChunksByIds(
           d.rules_sections_json as rulesSectionsJson,
           d.ordinance_sections_json as ordinanceSectionsJson,
           c.section_label as sectionLabel,
-          c.paragraph_anchor as paragraphAnchor,
+          c.paragraph_anchor as paragraphAnchor${includeParagraphEnd ? ", c.paragraph_anchor_end as paragraphAnchorEnd" : ""},
           c.citation_anchor as citationAnchor,
           c.chunk_text as chunkText,
           c.created_at as createdAt,
