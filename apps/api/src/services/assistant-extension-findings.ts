@@ -1,5 +1,6 @@
 import { assistantCaseCitations } from './assistant-retrieval-plan';
-import { assistantPartyRequest, completeAssistantSentences, isAssistantOrderSection } from './assistant-evidence';
+import { assistantEvidence, assistantPartyRequest, completeAssistantSentences, extractiveAssistantClaims, isAssistantOrderSection, type AssistantDecision, type AssistantEvidence } from './assistant-evidence';
+import { assistantOwnExcerpt } from './assistant-provenance';
 import { isConclusionsLikeSectionLabel } from './search-query-analysis';
 
 const project = /\b(?:construction|rehabilitation|building work|capital improvements?|complete (?:the |this |its )?work|work (?:will|would|could|cannot|couldn't) (?:take|be completed))\b/i;
@@ -57,4 +58,123 @@ export function constructionExtensionFinding(chunk:string, label:string, citatio
         if (!best || rank > best.rank) best = {snippet,rank,order,outcome};
     }
     return best;
+}
+
+
+export function asksConstructionExtensionConsiderations(question:string, focused=false) {
+    return !focused && !assistantCaseCitations(question).length
+        && !/\b(?:compare|contrast|versus|granted and denied|granted or denied)\b/i.test(question)
+        && asksConstructionExtensionRuling(question)
+        && /\b(?:what|which)\b[^?.!]*\b(?:consider(?:ed)?|weigh(?:ed)?|reasons?|grounds|factors?)\b/i.test(question);
+}
+
+const date = String.raw`(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2},? \d{4}`;
+const estimateDate = new RegExp(String.raw`\b(?:estimate|time(?:line|table)?) (?:of|to) (${date})\b`, 'i');
+const orderDate = new RegExp(String.raw`\b(?:until|through|by) (${date})\b`, 'i');
+const normalizeDate = (value?:string) => value?.toLowerCase().replaceAll(',','');
+const streetTypes:Record<string,string>={street:'st',st:'st',avenue:'ave',ave:'ave',road:'rd',rd:'rd',
+    boulevard:'blvd',blvd:'blvd',drive:'dr',dr:'dr',lane:'ln',ln:'ln',court:'ct',ct:'ct',
+    place:'pl',pl:'pl',terrace:'ter',ter:'ter',way:'way',circle:'cir',cir:'cir'};
+const streetAddress = /\b(\d{1,6}(?:-\d{1,6})?)\s+([a-z0-9.-]+(?:\s+[a-z0-9.-]+){0,4}?)\s+(street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|court|ct|place|pl|terrace|ter|way|circle|cir)\b/gi;
+const likelyAddress = /\b(?:at|for)\s+\d{1,6}(?:-\d{1,6})?\s+(?!(?:minutes?|hours?|days?|weeks?|months?|years?|a\.?m\.?|p\.?m\.?)\b)[a-z]/gi;
+const unitNumber = /\b(?:unit|apt|apartment|suite)\.?\s*#?\s*(\d[a-z0-9-]*|[a-z](?:-?\d+[a-z]?)?)\b|#\s*([a-z0-9][a-z0-9-]*)\b/gi;
+
+function projectLocation(text:string) {
+    const addresses=[...text.matchAll(streetAddress)];
+    const address=new Set(addresses.map(match=>`${match[1]} ${match[2]!.toLowerCase().replaceAll('.','')} ${streetTypes[match[3]!.toLowerCase()]}`));
+    const unit=new Set([...text.matchAll(unitNumber)].map(match=>(match[1] ?? match[2])!.toLowerCase()));
+    const uncertain=address.size>1 || unit.size>1 || [...text.matchAll(likelyAddress)].some(hint=>
+        !addresses.some(found=>found.index>=hint.index && found.index<hint.index+hint[0].length));
+    return {address:[...address][0],unit:[...unit][0],uncertain};
+}
+
+function sameProject(left:ReturnType<typeof projectLocation>,right:ReturnType<typeof projectLocation>) {
+    return !left.uncertain && !right.uncertain && left.address===right.address && left.unit===right.unit;
+}
+
+function extensionOrderSentences(text:string) {
+    const sentences=completeAssistantSentences(text);
+    const merged:typeof sentences=[];
+    for(const sentence of sentences) {
+        const previous=merged.at(-1);
+        // A dotted street or apartment abbreviation is not the end of an order sentence.
+        if(previous && /\b(?:st|ave|rd|blvd|dr|ln|ct|pl|ter|cir|apt)\.$/i.test(previous.text)
+            && /^(?:unit\b|apt\b|apartment\b|suite\b|#|\d)/i.test(sentence.text)) {
+            previous.end=sentence.end;
+            previous.text=text.slice(previous.start,previous.end);
+        } else merged.push({...sentence});
+    }
+    return merged;
+}
+
+function grantInFinding(source:AssistantEvidence,chunk:string,citation:string,snippet:string,target:string|undefined,requested?:ExtensionOutcome) {
+    if(!target)return [];
+    const own=assistantOwnExcerpt(chunk,citation,false);
+    if(!own(snippet))return [];
+    const paragraph=chunk.split(/\n{2,}/u).map(text=>text.replace(/\s+/g,' ').trim()).find(text=>text.includes(snippet));
+    if(!paragraph)return [];
+    const start=paragraph.indexOf(snippet);
+    const end=start+snippet.length;
+    for(const sentence of completeAssistantSentences(paragraph)) {
+        if(sentence.start<end || sentence.start-end>180)continue;
+        const gap=paragraph.slice(end,sentence.start).trim();
+        if(gap && !/^(?:accordingly|therefore|thus),?[^.!?]*[.!?]$/i.test(gap))return [];
+        const ruling=constructionExtensionFinding(sentence.text.replace(/(\b\w+ \d{1,2}), (\d{4}\b)/g,'$1 $2'),source.sectionLabel,citation);
+        if(!gap && !ruling?.outcome && /^(?:accordingly|therefore|thus),?[^.!?]*[.!?]$/i.test(sentence.text))continue;
+        const combined=paragraph.slice(start,sentence.end);
+        if(!ruling?.outcome || (requested && requested!==ruling.outcome)
+            || normalizeDate(orderDate.exec(sentence.text)?.[1])!==target
+            || !/\b(?:accordingly|therefore|thus)\b/i.test(gap+' '+sentence.text)
+            || /\b(?:fees?|reimbursement)\b/i.test(gap+' '+sentence.text)
+            || !sameProject(projectLocation(snippet),projectLocation(gap+' '+sentence.text))
+            || combined.length>1200 || !own(combined))return [];
+        return exactExtensionClaim({...source,text:combined},combined);
+    }
+    return [];
+}
+
+function exactExtensionClaim(source:AssistantEvidence,quote:string) {
+    const start=source.text.indexOf(quote);
+    if(start<0 || source.text.indexOf(quote,start+1)>=0)return [];
+    return extractiveAssistantClaims([source]).map(claim=>({...claim,text:quote,
+        evidence:claim.evidence.map(span=>({...span,quote,start,end:start+quote.length}))}));
+}
+
+export function constructionExtensionConsiderations(decisions:AssistantDecision[],question:string) {
+    const evidence=assistantEvidence(decisions);
+    const requested=requestedExtensionOutcome(question);
+    const alternatives=decisions.flatMap(decision=>{
+        const own=evidence.filter(source=>source.documentId===decision.documentId);
+        const reasons=own.flatMap(source=>{
+            if(!isConclusionsLikeSectionLabel(source.sectionLabel))return [];
+            const finding=constructionExtensionFinding(source.text,source.sectionLabel,decision.citation);
+            const first=finding && completeAssistantSentences(finding.snippet)[0]?.text;
+            if(!finding || !first || !estimateFinding.test(first) || /\b(?:legal fees|attorney['’]s fees|reimbursement)\b/i.test(first))return [];
+            const target=normalizeDate(estimateDate.exec(first)?.[1]);
+            const claims=exactExtensionClaim(source,finding.snippet);
+            const passage=[decision.primaryAuthorityPassage,decision.supportingFactPassage,decision.matchedPassage,...(decision.additionalPassages ?? [])]
+                .find(item=>item?.chunkId===source.chunkId && item.quoteSource);
+            const complete=passage?.quoteSource ? grantInFinding(source,passage.quoteSource.chunkText,decision.citation,finding.snippet,target,requested) : [];
+            return claims.length ? [{claims,target,location:projectLocation(finding.snippet),complete,rank:finding.rank}] : [];
+        });
+        const orders=own.flatMap(source=>{
+            if(!isAssistantOrderSection(source.sectionLabel))return [];
+            return extensionOrderSentences(source.text).flatMap(({text})=>{
+                const ruling=constructionExtensionFinding(text,source.sectionLabel,decision.citation);
+                const target=normalizeDate(orderDate.exec(text)?.[1]);
+                if(!ruling?.outcome || !target || (requested && requested!==ruling.outcome)
+                    || /\b(?:fees?|reimbursement)\b/i.test(text))return [];
+                const claims=exactExtensionClaim(source,text);
+                return claims.length ? [{claims,target,location:projectLocation(text)}] : [];
+            });
+        });
+        return reasons.map(reason=>{
+            if(reason.complete.length)return {claims:reason.complete,complete:true,rank:reason.rank};
+            const matchingOrders=orders.filter(candidate=>reason.target===candidate.target && sameProject(reason.location,candidate.location));
+            const order=matchingOrders.length===1 ? matchingOrders[0] : undefined;
+            return {claims:[...reason.claims,...(order?.claims ?? [])],complete:Boolean(order),rank:reason.rank};
+        });
+    }).sort((a,b)=>Number(b.complete)-Number(a.complete)||b.rank-a.rank);
+    const selected=alternatives[0];
+    return {claims:(selected?.claims ?? []).map((claim,index)=>({...claim,id:`C${index+1}`})),complete:Boolean(selected?.complete)};
 }

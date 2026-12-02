@@ -1,3 +1,4 @@
+import { asksFocusedRefundOrder, isRefundOrderLead, refundOrderPassages, type RefundSourceRow } from './assistant-refund';
 import { assistantTimingExcerpts, assistantTimingIssue } from './assistant-timing';
 import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
 import { assistantOwnExcerpt } from './assistant-provenance';
@@ -366,11 +367,13 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
     const wholeOrder = asksForWholeOrder(question,focused);
     const disposition = wholeOrder || Boolean(requested) || asksForDisposition(question);
     const filing = filingQuestionObject(question);
+    const refundOrder=asksFocusedRefundOrder(question,request.filters.documentIds);
     const timingIssue=!mixedExpenses && !noticeUnit && !focused && !extensionRuling ? assistantTimingIssue(question) : undefined;
     const terms = mixedExpenses ? ['not certified','not allowed','certified capital improvement','maintenance','repair','seismic',...focus] : extensionRuling ? ['extension of time','time estimate','construction','rehabilitation','work','delay'] : wholeOrder ? ['order','shall','granted','denied','is liable','rent is reduced',
         'may increase','may collect','may charge','may impose','may apply','may offset',
         'not lawful','unlawful','is invalid','was invalid','is void','was void','rent increase',...focus]
         : focus.length ? focus : keywordCandidateTerms(request.query).filter(term => Array.from(term).length >= 3);
+    if(refundOrder)terms.push('refund','civil court','timely appeal','liable for the sum','offsets','pending any appeal');
     if(timingIssue==='notice_after_departure')terms.push('rescission','rescinded','constraints');
     const groups = await assistantShards(env, decisions.map(row => row.documentId));
     const partitioned = Boolean(corpusPartitions(env));
@@ -383,6 +386,25 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
     const rows = (await mapPartitions(groups, async group => {
         const shard = {...env, DB: group.database};
         const indexed = await indexedLexicalSearch(shard,where,params,terms.length ? terms : [request.query],96,group.ids,{includeParagraphEnd:true});
+        if(refundOrder) {
+            const leads=indexed.filter(isRefundOrderLead).slice(0,4);
+            if(!leads.length)return indexed;
+            const markers=leads.map(row=>({documentId:row.documentId,rank:row.orderRank}));
+            const result=await shard.DB.prepare(`SELECT DISTINCT c.id AS chunkId,d.id AS documentId,
+                c.section_label AS sectionLabel,c.paragraph_anchor AS paragraphAnchor,
+                c.paragraph_anchor_end AS paragraphAnchorEnd,c.citation_anchor AS citationAnchor,
+                c.chunk_text AS chunkText,c.chunk_order AS orderRank,
+                NOT EXISTS(SELECT 1 FROM document_chunks later WHERE later.document_id=d.id
+                    AND later.chunk_order>=c.chunk_order AND later.id<>c.id) AS isLastOriginalChunk
+                FROM json_each(?) AS lead CROSS JOIN documents d CROSS JOIN document_chunks c
+                ${where} AND d.id=json_extract(lead.value,'$.documentId') AND c.document_id=d.id
+                AND c.chunk_order BETWEEN json_extract(lead.value,'$.rank') AND json_extract(lead.value,'$.rank')+3
+                LIMIT 16`).bind(JSON.stringify(markers),...params).all<Pick<RefundSourceRow,'chunkId'|'documentId'|'sectionLabel'|'paragraphAnchor'|'paragraphAnchorEnd'|'citationAnchor'|'chunkText'|'orderRank'|'isLastOriginalChunk'>>();
+            const known=new Set(indexed.map(row=>row.chunkId));
+            const finalChunks=new Set(result.results.filter(row=>row.isLastOriginalChunk===1).map(row=>row.chunkId));
+            return [...indexed.map(row=>finalChunks.has(row.chunkId) ? {...row,isLastOriginalChunk:1} : row),
+                ...result.results.filter(row=>!known.has(row.chunkId)).map(row=>({...leads[0]!,...row}))];
+        }
         if(!partitioned || noticeUnit)return indexed;
         const known = new Set(indexed.map(row => row.chunkId));
         const missing = [...new Set(decisions.filter(decision => group.ids.includes(decision.documentId))
@@ -397,6 +419,13 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
             citationAnchor: row.citationAnchor, paragraphAnchor: row.paragraphAnchor,
             chunkType: normalizeChunkTypeLabel(row.sectionLabel), score: row.lexicalRank || 0, quoteSource: row
         });
+        if(refundOrder) {
+            const passages=refundOrderPassages(matchingRows,decision.citation);
+            if(!passages.length)return [];
+            return [{...decision,primaryAuthorityPassage:toPassage(passages[0]!.row,passages[0]!.snippet),
+                supportingFactPassage:undefined,matchedPassage:undefined,
+                additionalPassages:passages.slice(1).map(({row,snippet})=>toPassage(row,snippet))}];
+        }
         if (extensionRuling) {
             const findings = matchingRows.flatMap(row => {
                 env.SEARCH_WORK_BUDGET?.consume('scoringOperations');

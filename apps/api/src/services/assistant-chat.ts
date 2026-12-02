@@ -1,7 +1,8 @@
+import { asksFocusedRefundOrder } from './assistant-refund';
 import { assistantTimingClaims, assistantTimingIssue } from './assistant-timing';
 import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
 import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
-import { asksConstructionExtensionRuling } from './assistant-extension-findings';
+import { asksConstructionExtensionRuling, asksConstructionExtensionConsiderations, constructionExtensionConsiderations } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
 import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
 import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, assistantComparisonPassageMatches, assistantDecisionHasDisposition, assistantBareCaseQuestion, assistantRentNoticeUnit } from "./assistant-passages";
@@ -77,7 +78,7 @@ async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:st
   const noticeUnit = plan.filters.documentIds?.length === 1 ? assistantRentNoticeUnit(question) : undefined;
   const screen = async (batch:AssistantDecision[]) => {
     const enriched=await addAssistantPassages(env,request,question,batch,noticeUnit);
-    return noticeUnit || asksMixedExpenseCertification(question,focused) || (!focused && asksConstructionExtensionRuling(question)) ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
+    return noticeUnit || asksFocusedRefundOrder(question,plan.filters.documentIds) || asksMixedExpenseCertification(question,focused) || (!focused && asksConstructionExtensionRuling(question)) ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
   };
   const decisions=await screen(shortlist.slice(0,limit));
   if((decisions.length<limit || compareDispositions) && shortlist.length>limit) {
@@ -325,7 +326,22 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     ? namedAssistantOrderClaims(decisions,amountKind) : [];
   const timingIssue=!mixedExpenses && !noticeUnit && !plan.filters.documentIds?.length ? assistantTimingIssue(question) : undefined;
   const timingClaims=timingIssue ? assistantTimingClaims(timingIssue,decisions) : [];
-  let llm = timingIssue ? {
+  const extensionConsiderations=!noticeUnit && !mixedExpenses
+    && asksConstructionExtensionConsiderations(question,Boolean(plan.filters.documentIds?.length));
+  const refundOrder=asksFocusedRefundOrder(question,plan.filters.documentIds);
+  const refundClaims=refundOrder ? assistantEvidence(decisions).flatMap(source=>extractiveAssistantClaims([source]))
+    .map((claim,index)=>({...claim,id:`C${index+1}`})) : [];
+  let llm = refundOrder ? {
+    claims:refundClaims,model:'grounded-extractive-fallback',fallbackReason:refundClaims.length ? undefined : 'no_evidence',
+    answer:refundClaims.length ? renderAssistantClaims(refundClaims,true,scopeLabel)
+      : 'The retrieved order did not establish the refund terms and any restrictions on collection.'
+  } : extensionConsiderations ? (() => {
+    const {claims,complete}=constructionExtensionConsiderations(decisions,question);
+    const unavailable="The retrieved passages did not establish the decision’s own reasons for the construction extension.";
+    const incomplete=complete ? '' : '\n\nThe retrieved finding does not establish the corresponding extension order.';
+    return {claims,model:'grounded-extractive-fallback',fallbackReason:claims.length ? undefined : 'no_evidence',
+      answer:claims.length ? renderAssistantClaims(claims,true,scopeLabel)+incomplete : unavailable};
+  })() : timingIssue ? {
     claims:timingClaims,model:'grounded-extractive-fallback',fallbackReason:timingClaims.length ? undefined : 'no_evidence',
     answer:timingClaims.length ? (timingIssue==='notice_after_departure'
       ? 'The cited decision addresses rescission of the recorded rental constraints after service of an owner move-in notice.\n\n' : '')
@@ -357,7 +373,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
   const positiveExample=!plan.filters.documentIds?.length && positiveRentExampleMatcher(question);
-  if(!noticeUnit && !timingIssue && !mixedExpenses && (asksAssistantDispositionComparison(question) || positiveExample)) {
+  if(!noticeUnit && !timingIssue && !mixedExpenses && !extensionConsiderations && (asksAssistantDispositionComparison(question) || positiveExample)) {
     const onTopic=positiveExample || assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length));
     const {claims,missing}=completeAssistantComparison(llm.claims,decisions,onTopic,positiveExample ? ['favorable'] : undefined);
     const unavailable=positiveExample && missing.length ? 'The retrieved passages did not establish a rent reduction for the requested issue.'
