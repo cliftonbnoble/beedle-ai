@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 const chatEndpoint = "http://127.0.0.1:8819/api/assistant/chat";
-const composer = (page: Page) => page.getByPlaceholder("Ask about prior decisions…");
+const composer = (page: Page) => page.getByRole("textbox", { name: "Ask a question about the decisions" });
 const history = (page: Page) => page.getByRole("navigation", { name: "Chat history", exact: true });
 const sendButton = (page: Page) => page.getByRole("button", { name: "Send", exact: true });
 
@@ -23,6 +23,80 @@ async function send(page: Page, question: string) {
 
 test.beforeEach(async ({ context }) => { await localOnly(context); });
 
+test("a fresh phone can edit a starter with the keyboard and send without filters", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto("/case-assistant");
+  await expect(page).toHaveURL(/thread=thread-/);
+  const input = composer(page);
+  await expect(input).toBeInViewport({ ratio: 0.9 });
+  await expect(page.getByText("All published decisions", { exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Judge filters" })).toBeHidden();
+
+  const starter = "What kinds of repair problems have led to rent reductions?";
+  const example = page.getByRole("button", { name: starter, exact: true });
+  await input.focus();
+  await page.keyboard.press("Tab");
+  await expect(example).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(starter);
+  await expect(page.getByRole("article")).toHaveCount(0);
+
+  const question = "What did the Board say about the repair notice?";
+  await input.fill(question);
+  const sent = page.waitForRequest(request => request.url() === chatEndpoint && request.method() === "POST");
+  await input.press("Enter");
+  const payload = (await sent).postDataJSON();
+  expect(payload.messages).toEqual([{ role: "user", content: question }]);
+  expect(payload.filters).toEqual({ indexCodes: [], judgeNames: [] });
+  await expect(page.getByRole("group", { name: "Example questions" })).toHaveCount(0);
+  await expect(input).toBeInViewport({ ratio: 0.9 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+});
+
+test("a temporary answer limit keeps the exact passage, original and optional focus available", async ({ page }) => {
+  await page.goto("/case-assistant");
+  await expect(page).toHaveURL(/thread=thread-/);
+  await page.route(chatEndpoint, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, fallbackReason: "provider_rate_limited" } });
+  });
+
+  const response = page.waitForResponse(result => result.url() === chatEndpoint && result.request().method() === "POST");
+  await send(page, "repair notice Alpha");
+  const body = await (await response).json();
+  const exact = body.claims[0].evidence[0];
+  const source = body.citations.find((citation: { documentId: string }) => citation.documentId === exact.documentId);
+
+  await expect(page.getByRole("status").filter({ hasText: "The answer service is temporarily rate limited" })).toBeVisible();
+  const passage = page.locator(".assistant-claim-passages").first();
+  await passage.locator("summary").press("Enter");
+  await expect(passage.locator("blockquote")).toHaveText(exact.quote);
+  const jump = passage.getByRole("link", { name: "Read passage in decision" });
+  expect((await jump.getAttribute("href"))?.endsWith("#" + encodeURIComponent(exact.paragraphAnchor))).toBe(true);
+  await expect(passage.getByRole("link", { name: "Open source document" })).toHaveAttribute("href", source.sourceLink);
+
+  const opened = page.waitForEvent("popup");
+  await jump.click();
+  const reader = await opened;
+  const paragraph = reader.locator(".decision-reader").locator(`[id="${exact.paragraphAnchor}"]`);
+  await expect(paragraph).toBeVisible();
+  await expect(reader.locator(".decision-reader")).toContainText(exact.quote);
+  await reader.close();
+
+  await page.locator("summary").filter({ hasText: /^All retrieved decisions/ }).click();
+  await page.getByRole("checkbox", { name: `Focus ${source.title}`, exact: true }).check();
+  const clearFocus = page.getByRole("button", { name: `Clear focus on ${source.title}` });
+  await expect(clearFocus).toBeVisible();
+  await expect(page.getByText("Chats saved on this browser", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(clearFocus).toBeVisible();
+  await clearFocus.click();
+  await expect(clearFocus).toHaveCount(0);
+});
+
 test("research filters disclose active scope and the composer shows feedback when needed", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await page.goto("/case-assistant");
@@ -38,18 +112,31 @@ test("research filters disclose active scope and the composer shows feedback whe
   await judges.fill("Judge Example");
   await addIndex.click();
   const dialog = page.getByRole("dialog", { name: "Add index codes" });
-  await dialog.getByRole("button", { name: "+", exact: true }).first().click();
-  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  const codeFilter = dialog.getByRole("textbox", { name: "Filter index codes" });
+  await expect(codeFilter).toBeFocused();
+  await dialog.getByRole("button", { name: /^Add index code / }).first().click();
+  await codeFilter.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(addIndex).toBeFocused();
   await summary.click();
   await expect(summary).toHaveText("Research filters (2 active)");
   await expect(judges).toBeHidden();
+  const restrictions = page.getByRole("list", { name: "Active restrictions" });
+  await expect(restrictions.getByRole("listitem")).toHaveCount(2);
+  await expect(restrictions).toContainText("Judge Example");
   await expect(page.getByText("Chats saved on this browser", { exact: true })).toBeVisible();
   await page.reload();
   await expect(summary).toHaveText("Research filters (2 active)");
   await summary.press("Enter");
   await expect(judges).toHaveValue("Judge Example");
-  await expect(page.getByRole("button", { name: "Clear index codes", exact: true })).toBeVisible();
   await summary.click();
+  await expect(restrictions.getByRole("button", { name: "Remove judge Judge Example" })).toBeVisible();
+  await restrictions.getByRole("button", { name: "Remove judge Judge Example" }).click();
+  await expect(summary).toHaveText("Research filters (1 active)");
+  await page.getByRole("button", { name: "Clear all restrictions" }).click();
+  await expect(summary).toHaveText("Research filters");
+  await expect(restrictions).toHaveCount(0);
+  await expect(page.getByText("All published decisions", { exact: true })).toBeVisible();
 
   const count = page.locator("#assistant-question-count");
   const input = composer(page);

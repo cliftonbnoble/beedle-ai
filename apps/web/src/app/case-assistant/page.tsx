@@ -3,7 +3,7 @@
 import { Suspense, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { assistantGenerationStatus, assistantChatRequestSchema, assistantContextWindow, assistantContextLimits, assistantQuestionError, boundAssistantRetrievalQuery, canonicalIndexCodeOptions } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, X } from "lucide-react";
 import {
   acceptedChatTurns,
   createMessage,
@@ -17,8 +17,14 @@ import type { AssistantSnapshot } from "@/components/assistant-live-store";
 import { ApiError, runAssistantChat } from "@/lib/api";
 import { protectedAssistant } from "@/lib/deployment";
 import { useAssistantNavigation } from "@/lib/assistant-navigation";
+import { AssistantAnswer } from "./assistant-answer";
 
-function buildDecisionHref(documentId: string, message: ChatMessage) {
+const exampleQuestions = [
+  "What kinds of repair problems have led to rent reductions?",
+  "What evidence did the Board consider when deciding rent increases?"
+];
+
+function buildDecisionHref(documentId: string, message: ChatMessage, paragraphAnchor?: string) {
   if (protectedAssistant) return `/ingest/assistant/decisions/${encodeURIComponent(documentId)}`;
   const scope = message.effectiveScope;
   const source = message.citations?.find(citation => citation.documentId === documentId)
@@ -37,7 +43,8 @@ function buildDecisionHref(documentId: string, message: ChatMessage) {
   for (const key of ["jurisdiction", "rulesSection", "ordinanceSection", "partyName", "decisionSeries", "fromDate", "toDate"] as const) {
     if (scope?.[key]) params.set(key, scope[key]);
   }
-  return `/search/decision/${encodeURIComponent(documentId)}?${params.toString()}`;
+  const fragment = paragraphAnchor ? `#${encodeURIComponent(paragraphAnchor)}` : "";
+  return `/search/decision/${encodeURIComponent(documentId)}?${params.toString()}${fragment}`;
 }
 
 function assistantScopeLabel(indexCodes: string[]) {
@@ -48,6 +55,20 @@ function assistantScopeLabel(indexCodes: string[]) {
 
 function toApiMessages(messages: ConversationThread["messages"]) {
   return assistantContextWindow(messages).messages;
+}
+
+function publicGenerationStatus(message: ChatMessage) {
+  if (!message.fallbackReason || ["no_evidence", "clarification_required"].includes(message.fallbackReason)) return null;
+  const passages = message.claims?.some(claim => claim.evidence.length) || message.citations?.length
+    ? " You can still read the retrieved passages below."
+    : "";
+  if (message.fallbackReason === "provider_rate_limited") {
+    return `The answer service is temporarily rate limited.${passages}`;
+  }
+  if (message.fallbackReason === "compute_limited") {
+    return `The Assistant reached a temporary answer limit.${passages}`;
+  }
+  return `The Assistant couldn’t generate an answer.${passages}`;
 }
 
 function thinkingDots() {
@@ -146,6 +167,9 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
   const [error, setError] = useState<string | null>(null);
   const [streamingState, setStreamingState] = useState<{ messageId: string; visibleChars: number } | null>(null);
   const [composerOverflow, setComposerOverflow] = useState<"hidden" | "auto">("hidden");
+  const indexCodeDialogRef = useRef<HTMLDialogElement | null>(null);
+  const indexCodeInputRef = useRef<HTMLInputElement | null>(null);
+  const addIndexCodeRef = useRef<HTMLButtonElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const dedupedIndexCodeOptions = useMemo(() => dedupeIndexCodeOptions(canonicalIndexCodeOptions), []);
@@ -168,9 +192,20 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
   }, [filteredIndexCodeOptions]);
 
   const messages = activeThread?.messages || [];
-  const indexCodes=activeThread?.indexCodes||[];
-  const focusedCount = activeThread?.selectedDocumentIds?.length ?? 0;
-  const activeFilterCount = indexCodes.length + (activeThread?.judgeNames?.length ?? 0) + focusedCount;
+  const isEmpty = messages.length === 0 && !activeThread?.interrupted;
+  const indexCodes = activeThread?.indexCodes ?? [];
+  const judgeNames = [...new Set(activeThread?.judgeNames)];
+  const focusedIds = activeThread?.selectedDocumentIds ?? [];
+  const activeFilterCount = indexCodes.length + judgeNames.length + focusedIds.length;
+  const decisionTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const message of activeThread?.messages ?? []) {
+      for (const source of [...(message.retrievedSources ?? []), ...(message.citations ?? [])]) {
+        titles.set(source.documentId, source.title);
+      }
+    }
+    return titles;
+  }, [activeThread?.messages]);
   const loading = messages.some(message=>message.pending);
   const questionError = assistantQuestionError(draft);
   const draftLength = draft.trim().length;
@@ -203,17 +238,32 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
   }, [activeThread?.judgeNames]);
 
   useEffect(() => {
-    if (!isIndexCodeModalOpen) return;
+    const dialog = indexCodeDialogRef.current;
+    if (!isIndexCodeModalOpen || !dialog) return;
     const previousOverflow = document.body.style.overflow;
+    const opener = addIndexCodeRef.current;
+    dialog.showModal();
+    indexCodeInputRef.current?.focus();
     document.body.style.overflow = "hidden";
     return () => {
+      dialog.close();
       document.body.style.overflow = previousOverflow;
+      opener?.focus();
     };
   }, [isIndexCodeModalOpen]);
 
   useEffect(() => {
-    if (!scrollerRef.current) return;
-    scrollerRef.current.scrollTo({ top: scrollerRef.current.scrollHeight, behavior: "smooth" });
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const lastMessage = messages.at(-1);
+    const lastTurnHeight = scroller.lastElementChild?.getBoundingClientRect().height ?? 0;
+    // Keep the beginning of a long completed answer visible when it arrives.
+    const showAnswerStart = !protectedAssistant && lastMessage?.role === "assistant"
+      && !lastMessage.pending && lastTurnHeight > scroller.clientHeight;
+    scroller.scrollTo({
+      top: showAnswerStart ? scroller.scrollHeight - lastTurnHeight : scroller.scrollHeight,
+      behavior: protectedAssistant ? "smooth" : "instant"
+    });
   }, [messages, streamingState]);
 
   function updateThread(threadId: string, updater: (thread: ConversationThread) => ConversationThread) {
@@ -275,8 +325,23 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
     if(activeThread)updateThread(activeThread.id,thread=>({...thread,indexCodes:thread.indexCodes.filter(value=>value!==code),updatedAt:Date.now()}));
   }
 
-  function clearIndexCodes() {
-    if(activeThread)updateThread(activeThread.id,thread=>({...thread,indexCodes:[],updatedAt:Date.now()}));
+  function clearFilters() {
+    if (!activeThread) return;
+    setJudgeFilterText("");
+    setError(null);
+    updateThread(activeThread.id, thread => ({
+      ...thread, indexCodes: [], judgeNames: [], selectedDocumentIds: [], updatedAt: Date.now()
+    }));
+  }
+
+  function removeJudge(name: string) {
+    if (!activeThread) return;
+    const names = judgeNames.filter(judge => judge !== name);
+    setJudgeFilterText(names.join("; "));
+    setError(null);
+    updateThread(activeThread.id, thread => ({
+      ...thread, judgeNames: thread.judgeNames?.filter(judge => judge !== name), updatedAt: Date.now()
+    }));
   }
 
   function setFocusedDecision(documentId:string,selected:boolean) {
@@ -331,7 +396,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           scopeLabel: response.scopeLabel,
           query: response.retrievalContext?.query || boundAssistantRetrievalQuery(trimmed).query,
           indexCodes: thread.indexCodes,
-          streaming: true
+          streaming: protectedAssistant
         });
       store.complete(pendingMessage.id, assistantMessage);
     } catch (nextError) {
@@ -369,54 +434,16 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           minHeight: 0,
           height: "100%",
           display: "grid",
-          gridTemplateRows: "auto minmax(0, 1fr) auto"
+          gridTemplateRows: isEmpty ? "auto minmax(0, 1fr)" : "minmax(0, 1fr) auto auto"
         }}
       >
-        <div className="assistant-toolbar">
-          <details className="assistant-filters">
-            <summary>Research filters{activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ""}</summary>
-            <div className="assistant-filter-controls">
-              <label className="assistant-judge-filter">Judges
-                <input aria-label="Judge filters" aria-describedby="assistant-judge-help" value={judgeFilterText} disabled={!activeThread} onChange={event=>{
-                  const value=event.target.value;setJudgeFilterText(value);
-                  const names=value.split(";").map(name=>name.trim()).filter(Boolean);
-                  if(names.length>12 || names.some(name=>name.length>200)){setError("Choose up to 12 judges, with each full name at most 200 characters.");return;}
-                  setError(null);
-                  if(activeThread)updateThread(activeThread.id,thread=>({...thread,judgeNames:names,updatedAt:Date.now()}));
-                }} />
-                <span id="assistant-judge-help">Separate full names with semicolons.</span>
-              </label>
-              {activeThread && focusedCount > 0 ? <span>{focusedCount} focused {focusedCount === 1 ? "decision" : "decisions"} <button type="button" onClick={() => updateThread(activeThread.id, thread => ({...thread, selectedDocumentIds: [], updatedAt: Date.now()}))}>Clear focus</button></span> : null}
-              <button type="button" className="drafting-inline-button" disabled={!activeThread} onClick={() => setIsIndexCodeModalOpen(true)}>
-                + Add Index Code
-              </button>
-              {indexCodes.length > 0 ? (
-                <>
-                  <button type="button" className="drafting-inline-button" onClick={clearIndexCodes}>Clear index codes</button>
-                  <div className="drafting-index-field__chips assistant-filter-chips">
-                    {indexCodes.map(code => (
-                      <span key={code} className="drafting-index-chip">
-                        <span>{code}</span>
-                        <button type="button" onClick={() => removeIndexCode(code)} aria-label={`Remove ${code}`}>×</button>
-                      </span>
-                    ))}
-                  </div>
-                </>
-              ) : null}
-            </div>
-          </details>
-          {chatStore.status !== "unavailable" ? <span className="assistant-save-status" role="status">{chatStore.status === "saved" ? "Chats saved on this browser" : chatStore.status === "saving" ? "Saving chats…" : chatStore.status === "loading" ? "Loading saved chats…" : "Unsaved chat changes"}</span> : null}
-          {chatStore.error ? <span className="assistant-storage-feedback" role="alert">{chatStore.error} <button type="button" onClick={() => void browserAssistantStore().retry()}>Retry saving</button></span> : null}
-          {chatStore.warning ? <span className="assistant-storage-feedback" role="status">{chatStore.warning}</span> : null}
-        </div>
-
         <div
           ref={scrollerRef}
           style={{
             overflowY: "auto",
             minHeight: 0,
             padding: "0.22rem 0.52rem 0.02rem",
-            display: "flex",
+            display: isEmpty ? "none" : "flex",
             flexDirection: "column",
             alignItems: "stretch",
             gap: "0.42rem",
@@ -425,27 +452,14 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           }}
         >
           {activeThread?.interrupted?<p role="status">A response was pending when this chat was saved. Only its original tab can finish that request. Restate the question if that tab was closed.</p>:null}
-          {messages.length === 0 ? (
-            <div
-              style={{
-                minHeight: "100%",
-                display: "grid",
-                placeItems: "center",
-                padding: "0.65rem 1rem 0.45rem"
-              }}
-            >
-              <div style={{ display: "grid", gap: "0.24rem", justifyItems: "center", textAlign: "center", maxWidth: "25rem" }}>
-                <strong style={{ fontSize: "0.84rem" }}>Start a new conversation</strong>
-                <span style={{ color: "var(--muted)", lineHeight: 1.4, fontSize: "0.8rem" }}>
-                  Ask about prior decisions, rent reductions, recurring issues, or other decision patterns.
-                </span>
-              </div>
-            </div>
-          ) : null}
-
           {messages.map((message) => {
             const isAssistant = message.role === "assistant";
             const isStreaming = message.streaming && streamingState?.messageId === message.id;
+            const completed = isAssistant && !message.pending && !message.streaming;
+            const structuredAnswer = completed && !protectedAssistant && Boolean(message.claims?.length);
+            const generationStatus = completed && !failedAssistantRequest(message)
+              ? protectedAssistant ? assistantGenerationStatus(message.fallbackReason) : publicGenerationStatus(message)
+              : null;
             const renderedContent = message.pending
               ? ""
               : isStreaming
@@ -474,9 +488,9 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                   <div style={{ display: "flex", justifyContent: "space-between", gap: "0.55rem", marginBottom: isAssistant ? "0.36rem" : "0.08rem", alignItems: "center", flexWrap: "wrap" }}>
                     <strong
                       style={{
-                        fontSize: isAssistant ? "0.79rem" : "0.56rem",
+                        fontSize: isAssistant ? "0.79rem" : "0.72rem",
                         letterSpacing: isAssistant ? "0.02em" : "0.08em",
-                        color: isAssistant ? "#174d82" : "rgba(24, 38, 56, 0.46)"
+                        color: isAssistant ? "#174d82" : "var(--muted)"
                       }}
                     >
                       {isAssistant ? "ASSISTANT" : "YOU"}
@@ -486,12 +500,16 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                     ) : null}
                   </div>
 
-                  <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.68, fontSize: isAssistant ? "0.98rem" : "0.95rem" }}>
-                    {message.pending ? thinkingDots() : renderedContent}
-                    {isStreaming ? <span className="assistant-stream-cursor" /> : null}
-                  </div>
-
-                  {isAssistant && !message.pending && !message.streaming && message.fallbackReason && !failedAssistantRequest(message) ? <p role="status">{assistantGenerationStatus(message.fallbackReason)}</p> : null}
+                  {generationStatus ? <p className="assistant-generation-status" role="status">{generationStatus}</p> : null}
+                  {structuredAnswer ? (
+                    <AssistantAnswer message={message} decisionHref={(id, anchor) => buildDecisionHref(id, message, anchor)} />
+                  ) : (
+                    <div role={completed && failedAssistantRequest(message) ? "alert" : undefined}
+                      style={{ whiteSpace: "pre-wrap", lineHeight: 1.68, fontSize: isAssistant ? "0.98rem" : "0.95rem" }}>
+                      {message.pending ? <span role="status" aria-label="Finding decisions">{thinkingDots()}</span> : renderedContent}
+                      {isStreaming ? <span className="assistant-stream-cursor" /> : null}
+                    </div>
+                  )}
                   {isAssistant && !message.pending && !message.streaming && message.assessmentVersion!=="claims-1" ? (
                     <p>Saved legacy response. Its claims and source links were not checked by the current evidence checks.</p>
                   ):null}
@@ -509,7 +527,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                       {message.retrievalContext.unrepresentedDocumentIds.length?<p>Some focused decisions have no passages in this bounded result set.</p>:null}
                     </details>
                   ):null}
-                  {isAssistant && !message.pending && !message.streaming && message.claims?.length ? (
+                  {protectedAssistant && completed && message.claims?.length ? (
                     <details><summary>Claims and quoted evidence — review required</summary>
                       {message.evidenceCapturedAt?<p>Evidence retrieved {new Date(message.evidenceCapturedAt).toLocaleString()}. Review the current original decision before relying on this saved response.</p>:null}
                       {message.claims.map(claim=><article key={claim.id} style={{padding:"0.5rem 0"}}>
@@ -523,7 +541,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                     </details>
                   ):null}
                   {isAssistant && !message.pending && !message.streaming && message.retrievedSources?.length ? (
-                    <details><summary>All retrieved decisions — retrieval does not verify claim support ({message.retrievedSources.length})</summary>
+                    <details className="assistant-more-sources"><summary>All retrieved decisions ({message.retrievedSources.length})</summary>
                       {message.retrievedSources.map(source=><p key={source.documentId}>
                         <a href={buildDecisionHref(source.documentId, message)} target="_blank" rel="noopener noreferrer">{source.referenceNumber?`Case ${source.referenceNumber}: `:""}{source.title} · {source.citation}</a>
                         <label style={{marginLeft:"0.5rem"}}><input type="checkbox" aria-label={`Focus ${source.title}`} checked={Boolean(activeThread?.selectedDocumentIds?.includes(source.documentId))}
@@ -548,7 +566,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                           color: "var(--muted)"
                         }}
                       >
-                        {message.evidenceStatus === "retrieved_excerpts" ? "Quoted decisions — relevance requires review" : "Cited decisions — claim support unverified"} ({message.citations.length})
+                        {message.evidenceStatus === "retrieved_excerpts" ? "Quoted decisions" : "Cited decisions"} ({message.citations.length})
                       </summary>
                       <div style={{ display: "grid", gap: "0.7rem", marginTop: "0.8rem" }}>
                         {message.citations.map((citation) => (
@@ -606,17 +624,8 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           })}
         </div>
 
-        <div
-          style={{
-            position: "sticky",
-            bottom: 0,
-            zIndex: 1,
-            borderTop: "1px solid rgba(24, 38, 56, 0.08)",
-            padding: "0.18rem 0.42rem 0.2rem",
-            background: "linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.98) 22%)",
-            backdropFilter: "blur(14px)"
-          }}
-        >
+        <div className={isEmpty ? "assistant-composer assistant-composer--start" : "assistant-composer"}>
+          {isEmpty ? <label className="assistant-composer-label" htmlFor="assistant-question">Ask a question about the decisions</label> : null}
           {error ? (
             <p role="alert" style={{ margin: "0 0 0.7rem", color: "#8b2a2a", fontSize: "0.9rem" }}>{error}</p>
           ) : null}
@@ -638,6 +647,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           >
             <textarea
               ref={composerRef}
+              id="assistant-question"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
@@ -648,8 +658,8 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
               }}
               rows={1}
               disabled={!activeThread}
-              placeholder="Ask about prior decisions…"
-              aria-label="Ask about prior decisions"
+              placeholder={isEmpty ? undefined : "Ask a follow-up…"}
+              aria-label="Ask a question about the decisions"
               aria-describedby={questionDescription}
               aria-invalid={Boolean(visibleQuestionError)}
               style={{
@@ -688,85 +698,149 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
               <ArrowUp size={16} />
             </button>
           </form>
+          {isEmpty && !protectedAssistant ? (
+            <div className="assistant-examples" role="group" aria-label="Example questions">
+              {exampleQuestions.map(question => (
+                <button key={question} type="button" disabled={!activeThread} onClick={() => {
+                  setDraft(question);
+                  composerRef.current?.focus();
+                }}>{question}</button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        <div className="assistant-toolbar">
+          <details className="assistant-filters">
+            <summary>Research filters{activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ""}</summary>
+            <div className="assistant-filter-controls">
+              <label className="assistant-judge-filter">Judges
+                <input aria-label="Judge filters" aria-describedby="assistant-judge-help" value={judgeFilterText} disabled={!activeThread} onChange={event=>{
+                  const value=event.target.value;setJudgeFilterText(value);
+                  const names=value.split(";").map(name=>name.trim()).filter(Boolean);
+                  if(names.length>12 || names.some(name=>name.length>200)){setError("Choose up to 12 judges, with each full name at most 200 characters.");return;}
+                  setError(null);
+                  if(activeThread)updateThread(activeThread.id,thread=>({...thread,judgeNames:names,updatedAt:Date.now()}));
+                }} />
+                <span id="assistant-judge-help">Separate full names with semicolons.</span>
+              </label>
+              <button ref={addIndexCodeRef} type="button" className="drafting-inline-button" disabled={!activeThread} onClick={() => setIsIndexCodeModalOpen(true)}>
+                + Add Index Code
+              </button>
+            </div>
+          </details>
+          {chatStore.status !== "unavailable" ? <span className="assistant-save-status" role="status">{chatStore.status === "saved" ? "Chats saved on this browser" : chatStore.status === "saving" ? "Saving chats…" : chatStore.status === "loading" ? "Loading saved chats…" : "Unsaved chat changes"}</span> : null}
+          {activeFilterCount > 0 ? (
+            <div className="assistant-active-filters">
+              <ul aria-label="Active restrictions">
+                {judgeNames.map(name => (
+                  <li key={name} className="drafting-index-chip">
+                    <span>{name}</span>
+                    <button type="button" onClick={() => removeJudge(name)} aria-label={`Remove judge ${name}`}><X size={12} /></button>
+                  </li>
+                ))}
+                {indexCodes.map(code => (
+                  <li key={code} className="drafting-index-chip">
+                    <span>Index code {code}</span>
+                    <button type="button" onClick={() => removeIndexCode(code)} aria-label={`Remove index code ${code}`}><X size={12} /></button>
+                  </li>
+                ))}
+                {focusedIds.map(id => {
+                  const title = decisionTitles.get(id) || id;
+                  return <li key={id} className="drafting-index-chip">
+                    <span>Focused decision · {title}</span>
+                    <button type="button" onClick={() => setFocusedDecision(id, false)} aria-label={`Clear focus on ${title}`}><X size={12} /></button>
+                  </li>;
+                })}
+              </ul>
+              <button type="button" className="drafting-inline-button" onClick={clearFilters}>Clear all restrictions</button>
+            </div>
+          ) : isEmpty && !protectedAssistant ? <span className="assistant-default-scope">All published decisions</span> : null}
+          {chatStore.error ? <span className="assistant-storage-feedback" role="alert">{chatStore.error} <button type="button" onClick={() => void browserAssistantStore().retry()}>Retry saving</button></span> : null}
+          {chatStore.warning ? <span className="assistant-storage-feedback" role="status">{chatStore.warning}</span> : null}
         </div>
       </section>
 
       {isIndexCodeModalOpen ? (
-        <div className="drafting-index-modal__backdrop" onClick={() => setIsIndexCodeModalOpen(false)}>
-          <div className="drafting-index-modal" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-label="Add index codes">
-            <div className="drafting-index-modal__header">
-              <div>
-                <h3>Add Index Codes</h3>
-                <p>Search by code or description, then add the ones you want into this assistant chat.</p>
-              </div>
-              <button type="button" className="drafting-index-modal__close" onClick={() => setIsIndexCodeModalOpen(false)} aria-label="Close">
-                ×
-              </button>
+        <dialog ref={indexCodeDialogRef} className="drafting-index-modal assistant-index-dialog" aria-label="Add index codes"
+          onCancel={event => { event.preventDefault(); setIsIndexCodeModalOpen(false); }}
+          onClick={event => {
+            if (event.target === event.currentTarget) setIsIndexCodeModalOpen(false);
+          }}
+        >
+          <div className="drafting-index-modal__header">
+            <div>
+              <h3>Add Index Codes</h3>
+              <p>Search by code or description, then add the ones you want into this assistant chat.</p>
             </div>
+            <button type="button" className="drafting-index-modal__close" onClick={() => setIsIndexCodeModalOpen(false)} aria-label="Close">
+              ×
+            </button>
+          </div>
 
-            <div className="drafting-index-modal__toolbar">
-              <input
-                value={indexCodeFilterText}
-                onChange={(event) => setIndexCodeFilterText(event.target.value)}
-                placeholder="Filter index codes by code or description"
-                className="field drafting-index-modal__search"
-                autoFocus
-              />
-              <div className="drafting-index-modal__count">
-                {indexCodes.length === 0 ? "No codes selected" : `${indexCodes.length} selected`}
-              </div>
-            </div>
-
-            <div className="drafting-index-modal__list">
-              {groupedIndexCodeOptions.map(([family, options]) => (
-                <details key={family} className="drafting-index-modal__family" open>
-                  <summary>
-                    {family} family · {options.length} code{options.length === 1 ? "" : "s"}
-                  </summary>
-                  <div className="drafting-index-modal__family-list">
-                    {options.map((option) => {
-                      const selected = indexCodes.includes(option.code);
-                      return (
-                        <div key={option.code} className="drafting-index-modal__option">
-                          <div className="drafting-index-modal__option-body">
-                            <div className="drafting-index-modal__option-topline">
-                              <strong>{option.code}</strong>
-                            </div>
-                            <div className="drafting-index-modal__option-description">{option.description}</div>
-                            {(option.ordinance || option.rules) ? (
-                              <div className="drafting-index-modal__option-meta">
-                                {option.ordinance ? `Ord. ${option.ordinance}` : ""}
-                                {option.ordinance && option.rules ? " · " : ""}
-                                {option.rules ? `R&R ${option.rules}` : ""}
-                              </div>
-                            ) : null}
-                          </div>
-                          <button
-                            type="button"
-                            className={`drafting-index-modal__add ${selected ? "is-selected" : ""}`}
-                            onClick={() => addIndexCode(option.code)}
-                            disabled={selected}
-                          >
-                            {selected ? "Added" : "+"}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </details>
-              ))}
-            </div>
-
-            <div className="drafting-index-modal__footer">
-              <div className="drafting-index-modal__selected-line">
-                {indexCodes.length > 0 ? `Selected: ${indexCodes.join(", ")}` : "Select one or more index codes to narrow the assistant search."}
-              </div>
-              <button type="button" className="button-secondary" onClick={() => setIsIndexCodeModalOpen(false)}>
-                Done
-              </button>
+          <div className="drafting-index-modal__toolbar">
+            <input
+              ref={indexCodeInputRef}
+              aria-label="Filter index codes"
+              value={indexCodeFilterText}
+              onChange={(event) => setIndexCodeFilterText(event.target.value)}
+              placeholder="Filter index codes by code or description"
+              className="field drafting-index-modal__search"
+            />
+            <div className="drafting-index-modal__count">
+              {indexCodes.length === 0 ? "No codes selected" : `${indexCodes.length} selected`}
             </div>
           </div>
-        </div>
+
+          <div className="drafting-index-modal__list">
+            {groupedIndexCodeOptions.map(([family, options]) => (
+              <details key={family} className="drafting-index-modal__family" open>
+                <summary>
+                  {family} family · {options.length} code{options.length === 1 ? "" : "s"}
+                </summary>
+                <div className="drafting-index-modal__family-list">
+                  {options.map((option) => {
+                    const selected = indexCodes.includes(option.code);
+                    return (
+                      <div key={option.code} className="drafting-index-modal__option">
+                        <div className="drafting-index-modal__option-body">
+                          <div className="drafting-index-modal__option-topline">
+                            <strong>{option.code}</strong>
+                          </div>
+                          <div className="drafting-index-modal__option-description">{option.description}</div>
+                          {(option.ordinance || option.rules) ? (
+                            <div className="drafting-index-modal__option-meta">
+                              {option.ordinance ? `Ord. ${option.ordinance}` : ""}
+                              {option.ordinance && option.rules ? " · " : ""}
+                              {option.rules ? `R&R ${option.rules}` : ""}
+                            </div>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          className={`drafting-index-modal__add ${selected ? "is-selected" : ""}`}
+                          onClick={() => addIndexCode(option.code)}
+                          disabled={selected}
+                          aria-label={selected ? `${option.code} added` : `Add index code ${option.code}`}
+                        >
+                          {selected ? "Added" : "+"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
+            ))}
+          </div>
+
+          <div className="drafting-index-modal__footer">
+            <div className="drafting-index-modal__selected-line">
+              {indexCodes.length > 0 ? `Selected: ${indexCodes.join(", ")}` : "Select one or more index codes to narrow the assistant search."}
+            </div>
+            <button type="button" className="button-secondary" onClick={() => setIsIndexCodeModalOpen(false)}>
+              Done
+            </button>
+          </div>
+        </dialog>
       ) : null}
 
       <style jsx>{`
@@ -780,13 +854,168 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           min-width: 0;
         }
 
+        .assistant-composer {
+          border-top: 1px solid var(--border);
+          background: var(--surface, white);
+          padding: 0.55rem 0.65rem;
+          min-width: 0;
+        }
+
+        .assistant-composer--start {
+          border-top: 0;
+          padding: clamp(0.7rem, 2.4vw, 1.65rem);
+        }
+
+        .assistant-composer-label {
+          display: block;
+          font-weight: 700;
+          font-size: clamp(1rem, 2.2vw, 1.25rem);
+          margin-bottom: 0.65rem;
+        }
+
+        .assistant-examples {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0.45rem;
+          margin-top: 0.7rem;
+        }
+
+        .assistant-examples button {
+          appearance: none;
+          max-width: 100%;
+          color: #174d82;
+          background: #f6f9fc;
+          border: 1px solid var(--border-strong);
+          border-radius: 0.6rem;
+          padding: 0.46rem 0.65rem;
+          font: inherit;
+          font-size: 0.86rem;
+          text-align: left;
+          cursor: pointer;
+        }
+
+        .assistant-examples button:hover {
+          background: #eaf2fa;
+        }
+
         .assistant-toolbar {
           display: grid;
           grid-template-columns: minmax(0, 1fr) auto;
           align-items: start;
           gap: 0.35rem 0.65rem;
           padding: 0.4rem 0.65rem;
-          border-bottom: 1px solid var(--border);
+          border-top: 1px solid var(--border);
+          overflow: auto;
+        }
+
+        .assistant-active-filters {
+          grid-column: 1 / -1;
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0.35rem 0.65rem;
+          align-items: center;
+        }
+
+        .assistant-active-filters ul {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0.35rem;
+          max-width: 100%;
+          max-height: 18dvh;
+          overflow-y: auto;
+          margin: 0;
+          padding: 0.2rem;
+          list-style: none;
+        }
+
+        .assistant-active-filters li {
+          max-width: 100%;
+          overflow-wrap: anywhere;
+          white-space: normal;
+        }
+
+        .assistant-active-filters li button {
+          color: #174d82;
+          flex: 0 0 auto;
+          width: 1.5rem;
+          height: 1.5rem;
+          display: grid;
+          place-items: center;
+        }
+
+        .assistant-default-scope {
+          grid-column: 1 / -1;
+          color: var(--muted);
+          font-size: 0.8rem;
+        }
+
+        .assistant-index-dialog {
+          margin: auto;
+          max-width: calc(100vw - 2rem);
+          padding: 0;
+        }
+
+        .assistant-index-dialog:not([open]) {
+          display: none;
+        }
+
+        .assistant-index-dialog::backdrop {
+          background: rgba(15, 22, 33, 0.32);
+        }
+
+        .assistant-generation-status {
+          margin: 0.4rem 0 0.75rem;
+          font-size: 0.88rem;
+        }
+
+        .assistant-more-sources summary {
+          color: var(--muted);
+          cursor: pointer;
+          font-size: 0.8rem;
+          font-weight: 700;
+        }
+
+        :global(.assistant-answer) {
+          line-height: 1.68;
+        }
+
+        :global(.assistant-answer-paragraph) {
+          margin-bottom: 0.55rem;
+          white-space: pre-wrap;
+        }
+
+        :global(.assistant-answer small) {
+          color: var(--muted);
+        }
+
+        :global(.assistant-claim-passages summary) {
+          width: fit-content;
+          cursor: pointer;
+          color: #174d82;
+          font-size: 0.85rem;
+          font-weight: 700;
+        }
+
+        :global(.assistant-claim-passages figure) {
+          margin: 0.25rem 0 0.6rem;
+          padding: 0.55rem 0.65rem;
+          background: #f6f9fc;
+          border-left: 2px solid #a8c0dc;
+          font-size: 0.88rem;
+        }
+
+        :global(.assistant-claim-passages figcaption) {
+          font-weight: 700;
+        }
+
+        :global(.assistant-claim-passages blockquote) {
+          margin: 0.3rem 0;
+        }
+
+        :global(.assistant-claim-passages figure div) {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 0.3rem 0.85rem;
         }
 
         .assistant-filters summary {
@@ -820,7 +1049,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           font-size: 0.85rem;
         }
 
-        .assistant-judge-filter, .assistant-filter-chips {
+        .assistant-judge-filter {
           display: flex;
           align-items: center;
           flex-wrap: wrap;
