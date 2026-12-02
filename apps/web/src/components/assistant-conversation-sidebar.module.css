@@ -1,0 +1,68 @@
+.history {
+  padding: 3px;
+  overscroll-behavior: contain;
+}
+
+.history .title {
+  mask-image: none;
+}
+
+.history .deleteButton {
+  opacity: 1;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.history :where(button, a):focus-visible,
+.actions button:focus-visible {
+  outline-color: var(--accent-soft);
+  outline-offset: -2px;
+}
+
+.actions button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.actions .toggle {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .panel {
+    grid-template-rows: auto auto;
+  }
+
+  .panel .heading {
+    display: none;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+  }
+
+  .actions button {
+    gap: 0.4rem;
+    min-height: 2.75rem;
+  }
+
+  .actions .toggle {
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .toggle[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+
+  .panel .history {
+    max-height: min(30dvh, 15rem);
+  }
+
+  .panel .history:not(.historyOpen) {
+    display: none;
+  }
+}

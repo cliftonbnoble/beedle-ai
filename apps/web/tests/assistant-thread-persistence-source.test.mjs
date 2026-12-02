@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 test('chat and sidebar subscribe to the same live store rather than reloading their own saves',async()=>{
- for(const path of ['src/app/case-assistant/page.tsx','src/components/app-shell.tsx']){
+ for(const path of ['src/app/case-assistant/page.tsx','src/components/assistant-conversation-sidebar.tsx']){
   const source=await fs.readFile(path,'utf8');assert.match(source,/useAssistantThreads\(/);assert.doesNotMatch(source,/loadAssistantThreads|saveAssistantThreads|assistantThreadsUpdatedEvent/);
  }
 });

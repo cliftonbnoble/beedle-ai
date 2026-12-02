@@ -62,6 +62,7 @@ declare namespace Cloudflare {
 		TELEMETRY_SUCCESS_SAMPLE_RATE: string;
 		CORPUS_PARTITIONS_JSON: string;
 		CORPUS_COLLECTION_INVENTORY: string;
+		ASSISTANT_MODEL: Fetcher /* beedle-upload-staging */;
 	}
 	interface ProductionEnv {
 		SOURCE_BUCKET: R2Bucket;
@@ -120,6 +121,7 @@ declare namespace Cloudflare {
 		TELEMETRY_SUCCESS_SAMPLE_RATE: string;
 		CORPUS_PARTITIONS_JSON: string;
 		CORPUS_COLLECTION_INVENTORY: string;
+		ASSISTANT_MODEL: Fetcher /* beedle-upload-operator */;
 	}
 	interface Env {
 		SOURCE_BUCKET: R2Bucket;
@@ -178,6 +180,7 @@ declare namespace Cloudflare {
 		TELEMETRY_SUCCESS_SAMPLE_RATE: string;
 		CORPUS_PARTITIONS_JSON?: string;
 		CORPUS_COLLECTION_INVENTORY?: string;
+		ASSISTANT_MODEL?: Fetcher /* beedle-upload-staging */ | Fetcher /* beedle-upload-operator */;
 		VECTOR_JOBS_QUEUE?: Queue;
 	}
 }

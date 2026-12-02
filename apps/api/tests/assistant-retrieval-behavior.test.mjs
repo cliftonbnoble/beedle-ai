@@ -67,7 +67,7 @@ test('ambiguous, absent, conflicting and changed-scope references clarify rather
 });
 
 test('strict scope, legacy conflicts and malformed reference pointers reject before database work',async()=>{
- let calls=0;const env={DB:{prepare(){calls++;throw new Error('No database work expected');}}};
+ let calls=0;const env={APP_ENV:'local',DB:{prepare(){calls++;throw new Error('No database work expected');}}};
  const invalid=[{filters:{fileType:'rules_pdf'}},{filters:{approvedOnly:false}},{filters:{chunkType:'Findings'}},{filters:{unknown:true}},
   {unknown:true},{judgeNames:['Katayama'],filters:{judgeNames:['Yick']}},{indexCodes:['100'],filters:{indexCodes:['200']}},
   {filters:{documentId:'a',documentIds:['b']}},{filters:{fromDate:'2025-01-01',toDate:'2024-01-01'}},

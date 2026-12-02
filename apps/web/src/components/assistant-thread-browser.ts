@@ -53,28 +53,3 @@ const subscribe = (listener: () => void) => browserAssistantStore().subscribe(li
 const getSnapshot = () => typeof window === 'undefined' ? emptyAssistantSnapshot : browserAssistantStore().snapshot();
 export function useAssistantThreads() { return useSyncExternalStore(subscribe, getSnapshot, () => emptyAssistantSnapshot); }
 export function newAssistantThread(indexCodes: string[] = []) { return browserAssistantStore().add(createEmptyThread(indexCodes)); }
-export async function downloadAssistantChats(stored = false) {
-    const store = browserAssistantStore();
-    let data: string;
-    if (stored) {
-        try {
-            data = await store.exportStored();
-        }
-        catch {
-            let legacy: string | null = null;
-            try {
-                legacy = window.localStorage.getItem(assistantStorageKey);
-            }
-            catch { /* Export the readable portion. */ }
-            data = JSON.stringify({ version: 2, legacy, error: 'The browser database could not be read. Live chats are available through Export chats.' }, null, 2);
-        }
-    }
-    else
-        data = store.exportLive();
-    const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = stored ? 'beedle-saved-chat-recovery.json' : 'beedle-chats.json';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-}

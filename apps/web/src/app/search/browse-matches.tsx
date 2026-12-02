@@ -76,7 +76,6 @@ export function BrowseMatches({ input, decisionHref }: { input: SearchRequest; d
                   <a href={decisionHref(result.documentId)}>{result.title || result.citation || "View decision"}</a>
                   {result.citation && result.citation !== result.title ? ` · ${result.citation}` : ""}
                   {result.decisionDate ? ` · ${result.decisionDate}` : ""}
-                  {result.corpusTier === "provisional" ? " · Provisional" : ""}
                 </li>
               ))}
             </ol>

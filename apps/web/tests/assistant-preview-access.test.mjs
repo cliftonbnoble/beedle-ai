@@ -39,12 +39,14 @@ test('a refused session, another refusal, a redirect or uncertain completion can
  }
 });
 
-test('a denied exchange stays in local history and leaves the preceding research context usable',()=>{
+test('a failed exchange stays in local history and leaves the preceding research context usable',()=>{
  const lead={id:'a',role:'assistant',content:'Finding',referenceContext:{documents:['L190256']}};
  const prompt={role:'user',content:'What did the first decision say?'};
  for(const refusal of [
   {role:'assistant',content:'Sign in again.',fallbackReason:'operator_access_required'},
-  {role:'assistant',content:"I couldn't complete that chat request yet. Operator access required"}
+  {role:'assistant',content:"I couldn't complete that chat request yet. Operator access required"},
+  {role:'assistant',content:"Please try again.",fallbackReason:'request_failed'},
+  {role:'assistant',content:"I couldn't complete that chat request yet. The service hit a temporary problem."}
  ]){
   const saved=[lead,prompt,refusal];
   assert.deepEqual(acceptedChatTurns(saved),[lead]);

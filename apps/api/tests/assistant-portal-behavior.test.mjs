@@ -33,6 +33,25 @@ test('the operator gates model RPC, original downloads and HTML on a matching Ac
   assert.deepEqual([chats,readers],[1,1]);
 });
 
+test('the authenticated operator redirects upload aliases and the corresponding public research links',async()=>{
+  const portal=createAssistantPortal({});
+  for(const [host,site] of [
+    [origin,'https://beedle-ai.pages.dev'],
+    ['https://beedle-upload-staging.clifton23.workers.dev','https://codex-audit-remediation.beedle-ai.pages.dev']
+  ]){
+    const env={UPLOAD_ORIGIN:host,UPLOAD_ACCESS_AUD:'test-audience',UPLOAD_OPERATOR_EMAIL:'test@example.test',
+      CORPUS_UPLOAD_INTAKE:{fetch(){assert.fail('Navigation should not call intake');}}};
+    for(const [path,location] of [['/uploads','/ingest/upload'],['/add-decision','/ingest/upload'],
+      ['/dashboard',site+'/dashboard'],['/search',site+'/search']]){
+      const link=new Request(host+path);
+      assert.equal((await portal.fetch(link,env,{access:{aud:'wrong'}})).status,403);
+      const response=await portal.fetch(link,env,operator);
+      assert.equal(response.status,302);
+      assert.equal(response.headers.get('location'),location);
+    }
+  }
+});
+
 test('the partitioned research facade supports real search and ordinal follow-up and denies writes',async()=>{
   const fixture=await createPartitionFixture();
   try {

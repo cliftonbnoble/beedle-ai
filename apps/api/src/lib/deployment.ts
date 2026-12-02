@@ -16,6 +16,7 @@ export function deploymentEnvironment(env: Env): Env {
     delete local.VECTOR_INDEX;
     delete local.LLM_API_KEY;
     delete local.LLM_BASE_URL;
+    delete local.ASSISTANT_MODEL;
     return local;
   }
   return env;

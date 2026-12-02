@@ -50,7 +50,7 @@ export function DeleteConversationDialog({ title, onCancel, onDelete, fallbackFo
       <p className="app-confirm-modal__eyebrow">Delete conversation</p>
       <h2 id="delete-conversation-title" className="app-confirm-modal__title">Remove this chat?</h2>
       <p id="delete-conversation-description" className="app-confirm-modal__copy">
-        This removes "{title}" from active chat history on this browser. Original legacy recovery data is retained separately; clear site data to remove all local copies.
+        This removes "{title}" from chat history on this browser. If the chat was migrated from an older version, its original copy stays in this site's browser data. Clearing the site's data removes older copies.
       </p>
     </div>
     <div className="app-confirm-modal__actions">

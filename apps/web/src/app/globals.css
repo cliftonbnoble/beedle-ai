@@ -1764,10 +1764,9 @@ mark {
 
 @media (max-width: 860px) {
   .app-sidebar {
-    position: sticky;
+    position: static;
     width: 100%;
     height: auto;
-    inset: 0;
   }
 
   .app-shell__content {
@@ -1790,9 +1789,6 @@ mark {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .app-sidebar__nav {
-    grid-template-columns: 1fr;
-  }
 
   .dashboard-metrics,
   .feature-spotlight__content,
@@ -1820,3 +1816,8 @@ mark {
   .reviewer-panels { grid-template-columns: minmax(0, 1fr); }
   .reviewer-panel { max-height: none; }
 }
+
+.decision-review-status { margin-top: 0.65rem; color: var(--muted); }
+.decision-review-status summary { width: fit-content; cursor: pointer; }
+.decision-review-status p { margin: 0.35rem 0; }
+.search-document-id { display: block; margin-top: 0.45rem; color: var(--muted); overflow-wrap: anywhere; }

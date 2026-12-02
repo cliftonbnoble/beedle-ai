@@ -14,7 +14,7 @@ build = Path(__file__).resolve().parents[2] / 'web/.next'
 pages = json.loads((build / 'app-build-manifest.json').read_text())['pages']
 html = (build / 'server/app/case-assistant.html').read_bytes()
 rsc = (build / 'server/app/case-assistant.rsc').read_bytes()
-assert b'/case-assistant' in html and b'Protected Assistant' in html
+assert b'/case-assistant' in html and b'data-assistant-surface="operator"' in html
 assert b'NEXT_REDIRECT' not in html and b'redirect' not in rsc[:100]
 paths = set(pages['/layout']) | set(pages['/case-assistant/page'])
 paths.update(re.findall(r'/_next/(static/[a-zA-Z0-9_./-]+\.(?:js|css))', html.decode()))

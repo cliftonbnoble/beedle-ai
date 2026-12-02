@@ -78,13 +78,14 @@ const router = AutoRouter<IRequest, [Env, ExecutionContext], Response>({
 export type CostClass = "free" | "search" | "browse" | "ingest" | "llm" | "admin-write" | "review-read" | "export";
 type RouteHandler = (request:Request,env:Env,ctx:ExecutionContext)=>Response|Promise<Response>;
 const declaredRoutes: Array<{method:string;path:string;cost:CostClass;pattern:RegExp}> = [];
-type RouteOptions={vectorMaintenance?:boolean;reviewerMaintenance?:boolean};
+type RouteOptions={vectorMaintenance?:boolean;reviewerMaintenance?:boolean;publicAssistant?:boolean};
 function declareRoute(method:"get"|"post",path:string,cost:CostClass,handler:RouteHandler,options:RouteOptions={}) {
   const pattern=new RegExp("^"+path.split("/").map(segment=>segment.startsWith(":") ? "[^/]+" : segment.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("/")+"/?$");
   declaredRoutes.push({method:method.toUpperCase(),path,cost,pattern});
   router[method](path,async (request:Request,env:Env,ctx:ExecutionContext)=> {
-    if(corpusPartitions(env)){
-      if(cost==='admin-write'||cost==='ingest'||cost==='llm'||(method==='post'&&cost==='export'))
+    const partitioned=Boolean(corpusPartitions(env));
+    if(partitioned){
+      if(cost==='admin-write'||cost==='ingest'||(cost==='llm'&&!options.publicAssistant)||(method==='post'&&cost==='export'))
         return json({error:'The restored corpus is read-only during the verified provisional rollout. Content review and model operations remain deferred.'},{status:503});
       if(path.includes(':documentId')){
         const documentId=(request as IRequest).params?.documentId;
@@ -94,6 +95,11 @@ function declareRoute(method:"get"|"post",path:string,cost:CostClass,handler:Rou
     }
     const limited = await enforceCostControls(request, env, cost);
     if(limited) return limited;
+    if(env.APP_ENV!=='local' && options.publicAssistant) {
+      const origin = normalizeOrigin(request.headers.get('origin'));
+      if(!origin || !parseAllowedOrigins(env.CORS_ALLOWED_ORIGINS).includes(origin) || request.headers.get('X-Beedle-Assistant')!=='1')
+        return json({error:'Open the Beedle Assistant page to ask a question.'},{status:403});
+    }
     const budget=(cost==="search"||cost==="browse"||cost==="llm")?newSearchWorkBudget(env,request.signal):undefined;
     if(budget)env.TELEMETRY?.workBudget(()=>budget.snapshot());
     const response=await handler(request,budget?{...env,SEARCH_WORK_BUDGET:budget}:env,ctx);
@@ -166,7 +172,7 @@ post("/admin/retrieval/activation/rollback", "admin-write", (request: Request, e
 post("/admin/retrieval/vectors/backfill", "ingest", (request: Request, env: Env) => handleBackfillRetrievalVectors(request, env));
 post("/admin/retrieval/vectors/probe", "ingest", (request: Request, env: Env) => handleProbeRetrievalVectors(request, env));
 post("/api/case-assistant", "llm", (request: Request, env: Env) => handleCaseAssistant(request, env));
-post("/api/assistant/chat", "llm", (request: Request, env: Env) => handleAssistantChat(request, env));
+post("/api/assistant/chat", "llm", (request: Request, env: Env) => handleAssistantChat(request, env), {publicAssistant:true});
 post("/api/draft/conclusions", "llm", (request: Request, env: Env) => handleDraftConclusions(request, env));
 post("/api/draft/template", "llm", (request: Request, env: Env) => handleDraftTemplate(request, env));
 post("/api/draft/export", "export", (request: Request, env: Env) => handleDraftExport(request, env));
@@ -271,6 +277,7 @@ export default {
       response=withCors(response,request,env);
     }catch(error){span.tag('error',operationalReason(error));response=json({error:configured?'Internal error':'Deployment environment is not configured'},{status:configured?500:503});}
     const headers=new Headers(response.headers);headers.set('x-request-id',span.id);headers.set('server-timing',`app;dur=${span.elapsed().toFixed(2)}`);
+    if(method==='POST' && path.replace(/\/+$/u,'')==='/api/assistant/chat') headers.set('cache-control','private, no-store');
     span.finish(response.status);
     return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
   },

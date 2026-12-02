@@ -5,24 +5,19 @@ import { json, readJson, ServiceUnavailableError, toErrorResponse } from './lib/
 import type { Env } from './lib/types';
 import type { AssistantResearch } from './assistant-research-worker';
 import { completeAssistantViaOpenRouter, type AssistantModelCompletion } from './services/assistant-openrouter';
-import { corpusUploadClaimQuery } from '../scripts/lib/corpus-upload-targets.mjs';
+import { assistantOperatorModelRoute, assistantOperatorOrigins, type AssistantOperatorModelEnv } from './services/assistant-operator-model';
 
 type Gateway = Parameters<typeof gateway.fetch>[1];
 type AccessContext = Parameters<typeof gateway.fetch>[2];
-type PortalEnv = Gateway & {
+export type PortalEnv = Gateway & AssistantOperatorModelEnv & {
   ASSISTANT_RESEARCH: Pick<AssistantResearch,'chat'|'decision'>;
-  ASSISTANT_OPENROUTER_KEY?: string;
-  ASSISTANT_BUDGET_DB: D1Database;
-  ASSISTANT_BUDGET_ID: string;
 };
 type Assets = Readonly<Record<string, {type:string; gzip:string}>>;
-const production = 'https://beedle-upload-operator.clifton23.workers.dev';
-const staging = 'https://beedle-upload-staging.clifton23.workers.dev';
+const {production, preview: staging} = assistantOperatorOrigins;
 const privateHeaders = {
   'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',
   'X-Frame-Options':'DENY','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'
 };
-const budgetPolicy = JSON.stringify({llm:{perMinute:6,perDay:24},embedding:{perMinute:1,perDay:1},vector_write:{perMinute:1,perDay:1}});
 const decisions = /^\/ingest\/assistant\/decisions\/([a-z0-9_-]{1,128})(\/original)?$/i;
 const denied = () => new Response(null,{status:404,headers:privateHeaders});
 
@@ -51,8 +46,8 @@ export function createAssistantPortal(assets: Assets) {
       const decision=decisions.exec(url.pathname);
       const landing=url.pathname==='/ingest/assistant';
       const asset=url.pathname.startsWith('/_next/static/') && Object.hasOwn(assets,url.pathname);
-      const site=target==='production'?'https://beedle-ai.pages.dev':'https://upload-queue-d945a33.beedle-ai.pages.dev';
-      const destination=url.pathname==='/add-decision'?'/ingest/upload':
+      const site=target==='production'?'https://beedle-ai.pages.dev':'https://codex-audit-remediation.beedle-ai.pages.dev';
+      const destination=(url.pathname==='/uploads' || url.pathname==='/add-decision')?'/ingest/upload':
         (url.pathname==='/dashboard' || url.pathname==='/search')?site+url.pathname:undefined;
       if(!page && !chat && !decision && !landing && !asset && !destination) return gateway.fetch(request,operator,ctx);
       if(request.method!==(chat?'POST':'GET') || (!page && url.search)) return denied();
@@ -69,10 +64,7 @@ export function createAssistantPortal(assets: Assets) {
           const complete:AssistantModelCompletion=async(messages,deadlineAt)=>{
             if(requested) throw new ServiceUnavailableError('Assistant completion already requested');
             requested=true;
-            const claim=await budget.prepare(corpusUploadClaimQuery).first<{partitionIndex:number;resourceId:string}>();
-            if(claim?.partitionIndex!==17 || claim.resourceId!==env.ASSISTANT_BUDGET_ID)
-              throw new ServiceUnavailableError('Assistant budget storage is unavailable');
-            return completeAssistantViaOpenRouter({apiKey,budget:{APP_ENV:target,DB:budget,COMPUTE_BUDGETS_JSON:budgetPolicy}},
+            return completeAssistantViaOpenRouter(await assistantOperatorModelRoute(env,target),
               messages,{deadlineAt,signal:request.signal});
           };
           return privateReply(await research.chat(target,input,complete));

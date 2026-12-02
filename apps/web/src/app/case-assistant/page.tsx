@@ -1,36 +1,42 @@
 "use client";
-import {corpusPolicy} from '@/lib/corpus-policy';
 
 import { Suspense, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { redirect } from "next/navigation";
-import { assistantGenerationStatus, assistantChatRequestSchema, type AssistantChatResponse, assistantContextWindow, assistantContextLimits, assistantQuestionError, boundAssistantRetrievalQuery, canonicalIndexCodeOptions } from "@beedle/shared";
+import { assistantGenerationStatus, assistantChatRequestSchema, assistantContextWindow, assistantContextLimits, assistantQuestionError, boundAssistantRetrievalQuery, canonicalIndexCodeOptions } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
 import { ArrowUp } from "lucide-react";
-import { StatusPill } from "@/components/status-pill";
 import {
   acceptedChatTurns,
   createMessage,
   deriveThreadTitle,
+  failedAssistantRequest,
+  type ChatMessage,
   type ConversationThread
 } from "@/components/assistant-thread-store";
-import { browserAssistantStore, useAssistantThreads, newAssistantThread, downloadAssistantChats } from "@/components/assistant-thread-browser";
+import { browserAssistantStore, useAssistantThreads, newAssistantThread } from "@/components/assistant-thread-browser";
+import type { AssistantSnapshot } from "@/components/assistant-live-store";
 import { ApiError, runAssistantChat } from "@/lib/api";
-import { protectedAssistant, privateAssistantPortal } from "@/lib/deployment";
+import { protectedAssistant } from "@/lib/deployment";
 import { useAssistantNavigation } from "@/lib/assistant-navigation";
 
-function buildDecisionHref(documentId: string, query: string, indexCodes: string[], scope?: AssistantChatResponse["effectiveScope"]) {
+function buildDecisionHref(documentId: string, message: ChatMessage) {
   if (protectedAssistant) return `/ingest/assistant/decisions/${encodeURIComponent(documentId)}`;
+  const scope = message.effectiveScope;
+  const source = message.citations?.find(citation => citation.documentId === documentId)
+    ?? message.retrievedSources?.find(citation => citation.documentId === documentId);
+  const includeProvisional = source?.corpusTier === "provisional" || scope?.approvedOnly === false;
   const params = new URLSearchParams();
-  const boundedQuery=boundAssistantRetrievalQuery(query).query;
-  if(boundedQuery.length>=2)params.set("query", boundedQuery);
-  params.set("corpusMode", "trusted_only");
+  const boundedQuery = boundAssistantRetrievalQuery(message.query || "").query;
+  if (boundedQuery.length >= 2) params.set("query", boundedQuery);
+  params.set("corpusMode", includeProvisional ? "trusted_plus_provisional" : "trusted_only");
   params.set("limit", "20");
-  params.set("approvedOnly", "1");
-  for (const code of scope?.indexCodes || indexCodes) params.append("indexCode", code);
-  for (const judge of scope?.judgeNames || []) params.append("judgeName",judge);
-  if(scope?.indexCodeOperator)params.set("indexCodeOperator",scope.indexCodeOperator);
-  params.set("fileType","decision_docx");
-  for(const key of ["jurisdiction","rulesSection","ordinanceSection","partyName","decisionSeries","fromDate","toDate"] as const)if(scope?.[key])params.set(key,scope[key]);
+  params.set("approvedOnly", includeProvisional ? "0" : "1");
+  for (const code of scope?.indexCodes || message.indexCodes || []) params.append("indexCode", code);
+  for (const judge of scope?.judgeNames || []) params.append("judgeName", judge);
+  if (scope?.indexCodeOperator) params.set("indexCodeOperator", scope.indexCodeOperator);
+  params.set("fileType", "decision_docx");
+  for (const key of ["jurisdiction", "rulesSection", "ordinanceSection", "partyName", "decisionSeries", "fromDate", "toDate"] as const) {
+    if (scope?.[key]) params.set(key, scope[key]);
+  }
   return `/search/decision/${encodeURIComponent(documentId)}?${params.toString()}`;
 }
 
@@ -64,10 +70,8 @@ function thinkingDots() {
 }
 
 export default function CaseAssistantPage() {
-  if (corpusPolicy.readOnly && !protectedAssistant) redirect(privateAssistantPortal || "/search");
-
   return (
-    <Suspense fallback={<main className="page-shell"><section className="card" style={{ padding: "1.25rem" }}>Loading assistant…</section></main>}>
+    <Suspense fallback={<main className="page-shell" data-assistant-surface={protectedAssistant ? "operator" : "app"}><section className="card" style={{ padding: "1.25rem" }}>Loading assistant…</section></main>}>
       <CaseAssistantPageInner />
     </Suspense>
   );
@@ -78,21 +82,72 @@ function CaseAssistantPageInner() {
   const searchKey = searchParams.toString();
   const requestedThreadId = searchParams.get("thread") || "";
   const wantsNew = searchParams.get("new") === "1";
-
   const chatStore = useAssistantThreads();
-  const threads = chatStore.threads;
-  const [activeThreadId, setActiveThreadId] = useState<string>("");
+  const handledMoves = useRef(new Set<string>());
+  const handledNewKey = useRef<string | null>(null);
+  const drafts = useRef(new Map<string, string>());
+  const activeThread = wantsNew ? null
+    : chatStore.threads.find(thread => thread.id === requestedThreadId) ?? chatStore.threads[0] ?? null;
+
+  useEffect(() => {
+    if (!chatStore.hydrated) return;
+    let relocatedId = requestedThreadId;
+    for (const move of chatStore.relocations) {
+      if (handledMoves.current.has(move.id)) continue;
+      if (relocatedId === move.from) relocatedId = move.to;
+
+      const draft = drafts.current.get(move.from);
+      if (draft !== undefined) {
+        drafts.current.set(move.to, draft);
+        drafts.current.delete(move.from);
+      }
+    }
+    handledMoves.current = new Set(chatStore.relocations.map(move => move.id));
+    const currentThreads = browserAssistantStore().snapshot().threads;
+    for (const id of drafts.current.keys()) {
+      if (!currentThreads.some(thread => thread.id === id)) drafts.current.delete(id);
+    }
+
+    if (wantsNew) {
+      if (handledNewKey.current !== searchKey) {
+        handledNewKey.current = searchKey;
+        navigate(newAssistantThread().id, true);
+      }
+      return;
+    }
+
+    handledNewKey.current = null;
+    if (relocatedId !== requestedThreadId) navigate(relocatedId, true);
+    else if (!currentThreads.some(thread => thread.id === requestedThreadId)) {
+      // The live snapshot already contains a new thread if a prior effect created it.
+      navigate((currentThreads[0] ?? newAssistantThread()).id, true);
+    }
+  }, [chatStore.hydrated, chatStore.relocations, chatStore.threads, navigate, requestedThreadId, searchKey, wantsNew]);
+
+  return <AssistantThreadView key={activeThread?.id ?? "loading"} chatStore={chatStore} activeThread={activeThread}
+    initialDraft={activeThread ? drafts.current.get(activeThread.id) ?? "" : ""}
+    onDraftChange={value => {
+      if (!activeThread) return;
+      if (value) drafts.current.set(activeThread.id, value);
+      else drafts.current.delete(activeThread.id);
+    }} />;
+}
+
+function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftChange }: {
+  chatStore: AssistantSnapshot;
+  activeThread: ConversationThread | null;
+  initialDraft: string;
+  onDraftChange: (value: string) => void;
+}) {
   const [indexCodeFilterText, setIndexCodeFilterText] = useState("");
   const [isIndexCodeModalOpen, setIsIndexCodeModalOpen] = useState(false);
-  const [judgeFilterText, setJudgeFilterText] = useState("");
-  const [draft, setDraft] = useState("");
+  const [judgeFilterText, setJudgeFilterText] = useState(() => (activeThread?.judgeNames ?? []).join("; "));
+  const [draft, setDraftText] = useState(initialDraft);
   const [error, setError] = useState<string | null>(null);
   const [streamingState, setStreamingState] = useState<{ messageId: string; visibleChars: number } | null>(null);
   const [composerOverflow, setComposerOverflow] = useState<"hidden" | "auto">("hidden");
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const handledMoves=useRef(new Set<string>());
-  const handledNewKeyRef = useRef<string | null>(null);
   const dedupedIndexCodeOptions = useMemo(() => dedupeIndexCodeOptions(canonicalIndexCodeOptions), []);
   const filteredIndexCodeOptions = useMemo(() => {
     const filter = indexCodeFilterText.trim().toLowerCase();
@@ -112,62 +167,26 @@ function CaseAssistantPageInner() {
     return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [filteredIndexCodeOptions]);
 
-  useEffect(() => {
-    if (!chatStore.hydrated) return;
-    let movedId=activeThreadId || requestedThreadId;
-    for(const move of chatStore.relocations){
-      if(!handledMoves.current.has(move.id) && (movedId===move.from || (!movedId && requestedThreadId===move.from)))movedId=move.to;
-      handledMoves.current.add(move.id);
-    }
-    if(movedId && movedId!==(activeThreadId||requestedThreadId)){
-      setActiveThreadId(movedId);navigate(movedId,true);return;
-    }
-    if(!threads.length && !wantsNew){
-      const initial=newAssistantThread();setActiveThreadId(initial.id);
-      navigate(initial.id,true);return;
-    }
-
-    if (wantsNew) {
-      if (handledNewKeyRef.current === searchKey) return;
-      handledNewKeyRef.current = searchKey;
-      const next = newAssistantThread();
-      setActiveThreadId(next.id);
-      setDraft("");
-      setError(null);
-      setStreamingState(null);
-      navigate(next.id,true);
-      return;
-    }
-
-    handledNewKeyRef.current = null;
-
-    if (requestedThreadId) {
-      const requested = threads.find((thread) => thread.id === requestedThreadId);
-      if (requested) {
-        if (activeThreadId !== requested.id) setActiveThreadId(requested.id);
-        return;
-      }
-    }
-
-    const fallbackThread = threads[0];
-    if (fallbackThread && (!activeThreadId || !threads.some((thread) => thread.id === activeThreadId))) {
-      setActiveThreadId(fallbackThread.id);
-      navigate(fallbackThread.id,true);
-    }
-  }, [activeThreadId, requestedThreadId, navigate, searchKey, threads, wantsNew, chatStore.hydrated,chatStore.relocations]);
-
-  const activeThread = useMemo(
-    () => threads.find((thread) => thread.id === activeThreadId) || threads[0] || null,
-    [activeThreadId, threads]
-  );
-
   const messages = activeThread?.messages || [];
   const indexCodes=activeThread?.indexCodes||[];
+  const focusedCount = activeThread?.selectedDocumentIds?.length ?? 0;
+  const activeFilterCount = indexCodes.length + (activeThread?.judgeNames?.length ?? 0) + focusedCount;
   const loading = messages.some(message=>message.pending);
-  useEffect(()=>{setError(null);},[activeThread?.id]);
-  const questionError=assistantQuestionError(draft);
-  const canSend = (!corpusPolicy.readOnly || protectedAssistant) && !questionError && !loading;
-  const historyContext=useMemo(()=>assistantContextWindow(activeThread?.messages||[]),[activeThread?.messages]);
+  const questionError = assistantQuestionError(draft);
+  const draftLength = draft.trim().length;
+  const showQuestionCount = draftLength >= assistantContextLimits.messageChars * 0.9;
+  const visibleQuestionError = draftLength > 0 ? questionError : null;
+  const questionDescription = [
+    showQuestionCount ? "assistant-question-count" : null,
+    visibleQuestionError ? "assistant-question-error" : null
+  ].filter(Boolean).join(" ") || undefined;
+  const canSend = Boolean(activeThread) && !questionError && !loading;
+  const historyContext = useMemo(() => assistantContextWindow(acceptedChatTurns(activeThread?.messages ?? [])), [activeThread?.messages]);
+
+  function setDraft(value: string) {
+    setDraftText(value);
+    onDraftChange(value);
+  }
 
   useEffect(() => {
     if (!composerRef.current) return;
@@ -177,18 +196,11 @@ function CaseAssistantPageInner() {
     setComposerOverflow(composerRef.current.scrollHeight > 140 ? "auto" : "hidden");
   }, [draft]);
 
-  useEffect(() => {
-    if (!activeThread) return;
-    if (!requestedThreadId && !wantsNew) {
-      navigate(activeThread.id,true);
-    }
-  }, [activeThread, requestedThreadId, wantsNew, navigate]);
-
-  const judgeThreadRef=useRef<string|undefined>(undefined);
   useEffect(()=>{
-    const changedThread=judgeThreadRef.current!==activeThread?.id;judgeThreadRef.current=activeThread?.id;
-    setJudgeFilterText(current=>changedThread || JSON.stringify(current.split(";").map(name=>name.trim()).filter(Boolean))!==JSON.stringify(activeThread?.judgeNames||[])?(activeThread?.judgeNames||[]).join("; "):current);
-  },[activeThread?.id,activeThread?.judgeNames]);
+    const names = activeThread?.judgeNames ?? [];
+    setJudgeFilterText(current => JSON.stringify(current.split(";").map(name => name.trim()).filter(Boolean)) === JSON.stringify(names)
+      ? current : names.join("; "));
+  }, [activeThread?.judgeNames]);
 
   useEffect(() => {
     if (!isIndexCodeModalOpen) return;
@@ -275,25 +287,30 @@ function CaseAssistantPageInner() {
   }
 
   async function sendMessage(content: string) {
-    if (corpusPolicy.readOnly && !protectedAssistant) return;
+    if (!activeThread) return;
+    const store = browserAssistantStore();
+    const thread = store.snapshot().threads.find(item => item.id === activeThread.id);
+    if (!thread || thread.messages.some(message => message.pending)) return;
     const trimmed = content.trim();
-    if (loading || !activeThread) return;
-    const validation=assistantQuestionError(content);if(validation){setError(validation);return;}
+    const validation = assistantQuestionError(content);
+    if (validation) {
+      if (!trimmed) setError(validation);
+      return;
+    }
 
     const userMessage = createMessage("user", trimmed);
-    const history=acceptedChatTurns(activeThread.messages);
+    const history=acceptedChatTurns(thread.messages);
     const previousAssistant=[...history].reverse().find(message=>message.role==="assistant" && !message.pending);
     const request=assistantChatRequestSchema.safeParse({messages:toApiMessages([...history,userMessage]),
-      filters:{indexCodes,judgeNames:judgeFilterText.split(";").map(name=>name.trim()).filter(Boolean),documentIds:activeThread.selectedDocumentIds?.length?activeThread.selectedDocumentIds:undefined},
+      filters:{indexCodes:thread.indexCodes,judgeNames:judgeFilterText.split(";").map(name=>name.trim()).filter(Boolean),documentIds:thread.selectedDocumentIds?.length?thread.selectedDocumentIds:undefined},
       previousResearch:previousAssistant?.referenceContext||undefined,limit:6});
     if(!request.success){setError(request.error.issues.map(issue=>issue.message).join("; "));return;}
     const pendingMessage = createMessage("assistant", "Thinking through the corpus…", { pending: true });
-    const nextMessages = [...activeThread.messages.map(message=>message.streaming?{...message,streaming:false}:message), userMessage, pendingMessage];
+    const nextMessages = [...thread.messages.map(message=>message.streaming?{...message,streaming:false}:message), userMessage, pendingMessage];
 
-    updateThread(activeThread.id, (thread) => ({
-      ...thread,
+    store.update(thread.id, current => ({
+      ...current,
       title: deriveThreadTitle(nextMessages),
-      indexCodes,
       updatedAt: Date.now(),
       interrupted:false,
       messages: nextMessages
@@ -313,21 +330,21 @@ function CaseAssistantPageInner() {
           model: response.model,fallbackReason:response.fallbackReason,
           scopeLabel: response.scopeLabel,
           query: response.retrievalContext?.query || boundAssistantRetrievalQuery(trimmed).query,
-          indexCodes,
+          indexCodes: thread.indexCodes,
           streaming: true
         });
-      browserAssistantStore().complete(pendingMessage.id,assistantMessage);
+      store.complete(pendingMessage.id, assistantMessage);
     } catch (nextError) {
-      const denied=nextError instanceof ApiError && nextError.status===403 && nextError.message==="Operator access required";
+      const denied = protectedAssistant && nextError instanceof ApiError && nextError.status === 403 && nextError.message === "Operator access required";
       const message = denied ? "Return to the signed-in Assistant tab and send your question again. Your previous case is saved."
-        : nextError instanceof Error ? nextError.message : "Assistant chat failed.";
+        : nextError instanceof Error ? nextError.message : "Please try again.";
       const assistantMessage = createMessage(
           "assistant",
           `I couldn't complete that chat request yet. ${message}`,
-          { assessmentVersion:"claims-1",evidenceStatus:"no_evidence",...(denied?{fallbackReason:"operator_access_required"}:{}),
-            scopeLabel: assistantScopeLabel(indexCodes), query: boundAssistantRetrievalQuery(trimmed).query, indexCodes }
+          { assessmentVersion: "claims-1", evidenceStatus: "no_evidence", fallbackReason: denied ? "operator_access_required" : "request_failed",
+            scopeLabel: assistantScopeLabel(thread.indexCodes), query: boundAssistantRetrievalQuery(trimmed).query, indexCodes: thread.indexCodes }
         );
-      browserAssistantStore().complete(pendingMessage.id,assistantMessage);
+      store.complete(pendingMessage.id, assistantMessage);
     }
   }
 
@@ -337,23 +354,11 @@ function CaseAssistantPageInner() {
   }
 
   return (
-    <main
-      className="page-shell case-assistant-layout"
-      style={{
-        marginTop: "-1.32rem",
-        marginBottom: "-2.55rem",
-        height: "calc(100dvh - 3.35rem)",
-        minHeight: "560px",
-        overflow: "hidden",
-        display: "grid",
-        gridTemplateRows: "auto minmax(0, 1fr)"
-      }}
-    >
+    <main className="page-shell case-assistant-layout assistant-workspace" data-assistant-surface={protectedAssistant ? "operator" : "app"}>
       <section className="page-hero" style={{ marginBottom: "0.08rem", alignItems: "start" }}>
         <div>
-          <h2 className="page-title" style={{ fontSize: "clamp(1.55rem, 2.7vw, 2.1rem)" }}>Chat</h2>
+          <h2 className="page-title" style={{ fontSize: "clamp(1.55rem, 2.7vw, 2.1rem)" }}>Assistant</h2>
         </div>
-        <StatusPill label="Grounded chat" />
       </section>
 
       <section
@@ -367,69 +372,42 @@ function CaseAssistantPageInner() {
           gridTemplateRows: "auto minmax(0, 1fr) auto"
         }}
       >
-        <div
-          style={{
-            padding: "0.42rem 0.56rem 0.38rem",
-            borderBottom: "1px solid rgba(24, 38, 56, 0.08)",
-            display: "flex",
-            justifyContent: "flex-start",
-            gap: "0.45rem",
-            flexWrap: "wrap",
-            alignItems: "center"
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "0.45rem",
-              flexWrap: "wrap",
-              minWidth: 0
-            }}
-          >
-            <span role="status">{chatStore.status==="saved"?"Chats saved on this browser":chatStore.status==="saving"?"Saving chats…":chatStore.status==="loading"?"Loading saved chats…":chatStore.status==="unavailable"?"Chats are not saved":"Unsaved chat changes"}</span>
-            <button type="button" onClick={()=>void downloadAssistantChats().catch(()=>setError("Chat export could not be opened. Keep this tab open and retry."))}>Export chats</button>
-            {chatStore.error?<span role="alert">{chatStore.error} <button type="button" onClick={()=>void browserAssistantStore().retry()}>Retry saving</button></span>:null}
-            {chatStore.warning?<span role="status">{chatStore.warning} <button type="button" onClick={()=>void downloadAssistantChats(true).catch(()=>setError("Stored chat data could not be exported. Keep this tab open."))}>Export stored data</button></span>:null}
-            <label>Judges (separate full names with semicolons)
-              <input aria-label="Judge filters" value={judgeFilterText} onChange={event=>{
-                const value=event.target.value;setJudgeFilterText(value);
-                const names=value.split(";").map(name=>name.trim()).filter(Boolean);
-                if(names.length>12 || names.some(name=>name.length>200)){setError("Choose up to 12 judges, with each full name at most 200 characters.");return;}
-                if(activeThread)updateThread(activeThread.id,thread=>({...thread,judgeNames:names,updatedAt:Date.now()}));
-              }} />
-            </label>
-            {activeThread?.selectedDocumentIds?.length?<span>Focused decisions: {activeThread.selectedDocumentIds.length} <button type="button" onClick={()=>updateThread(activeThread.id,thread=>({...thread,selectedDocumentIds:[],updatedAt:Date.now()}))}>Clear focus</button></span>:null}
-            <button type="button" className="drafting-inline-button" onClick={() => setIsIndexCodeModalOpen(true)}>
-              + Add Index Code
-            </button>
-            {indexCodes.length > 0 ? (
-              <button type="button" className="drafting-inline-button" onClick={clearIndexCodes}>
-                Clear
+        <div className="assistant-toolbar">
+          <details className="assistant-filters">
+            <summary>Research filters{activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ""}</summary>
+            <div className="assistant-filter-controls">
+              <label className="assistant-judge-filter">Judges
+                <input aria-label="Judge filters" aria-describedby="assistant-judge-help" value={judgeFilterText} disabled={!activeThread} onChange={event=>{
+                  const value=event.target.value;setJudgeFilterText(value);
+                  const names=value.split(";").map(name=>name.trim()).filter(Boolean);
+                  if(names.length>12 || names.some(name=>name.length>200)){setError("Choose up to 12 judges, with each full name at most 200 characters.");return;}
+                  setError(null);
+                  if(activeThread)updateThread(activeThread.id,thread=>({...thread,judgeNames:names,updatedAt:Date.now()}));
+                }} />
+                <span id="assistant-judge-help">Separate full names with semicolons.</span>
+              </label>
+              {activeThread && focusedCount > 0 ? <span>{focusedCount} focused {focusedCount === 1 ? "decision" : "decisions"} <button type="button" onClick={() => updateThread(activeThread.id, thread => ({...thread, selectedDocumentIds: [], updatedAt: Date.now()}))}>Clear focus</button></span> : null}
+              <button type="button" className="drafting-inline-button" disabled={!activeThread} onClick={() => setIsIndexCodeModalOpen(true)}>
+                + Add Index Code
               </button>
-            ) : null}
-            {indexCodes.length > 0 ? (
-              <div
-                className="drafting-index-field__chips"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "0.38rem",
-                  flexWrap: "wrap",
-                  minWidth: 0
-                }}
-              >
-                {indexCodes.map((code) => (
-                  <span key={code} className="drafting-index-chip">
-                    <span>{code}</span>
-                    <button type="button" onClick={() => removeIndexCode(code)} aria-label={`Remove ${code}`}>
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </div>
+              {indexCodes.length > 0 ? (
+                <>
+                  <button type="button" className="drafting-inline-button" onClick={clearIndexCodes}>Clear index codes</button>
+                  <div className="drafting-index-field__chips assistant-filter-chips">
+                    {indexCodes.map(code => (
+                      <span key={code} className="drafting-index-chip">
+                        <span>{code}</span>
+                        <button type="button" onClick={() => removeIndexCode(code)} aria-label={`Remove ${code}`}>×</button>
+                      </span>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </details>
+          {chatStore.status !== "unavailable" ? <span className="assistant-save-status" role="status">{chatStore.status === "saved" ? "Chats saved on this browser" : chatStore.status === "saving" ? "Saving chats…" : chatStore.status === "loading" ? "Loading saved chats…" : "Unsaved chat changes"}</span> : null}
+          {chatStore.error ? <span className="assistant-storage-feedback" role="alert">{chatStore.error} <button type="button" onClick={() => void browserAssistantStore().retry()}>Retry saving</button></span> : null}
+          {chatStore.warning ? <span className="assistant-storage-feedback" role="status">{chatStore.warning}</span> : null}
         </div>
 
         <div
@@ -442,6 +420,7 @@ function CaseAssistantPageInner() {
             flexDirection: "column",
             alignItems: "stretch",
             gap: "0.42rem",
+            overflowWrap: "anywhere",
             background: "linear-gradient(180deg, rgba(246, 248, 251, 0.72), rgba(255, 255, 255, 0.98))"
           }}
         >
@@ -512,7 +491,7 @@ function CaseAssistantPageInner() {
                     {isStreaming ? <span className="assistant-stream-cursor" /> : null}
                   </div>
 
-                  {isAssistant && !message.pending && !message.streaming && message.fallbackReason?<p role="status">{assistantGenerationStatus(message.fallbackReason)}</p>:null}
+                  {isAssistant && !message.pending && !message.streaming && message.fallbackReason && !failedAssistantRequest(message) ? <p role="status">{assistantGenerationStatus(message.fallbackReason)}</p> : null}
                   {isAssistant && !message.pending && !message.streaming && message.assessmentVersion!=="claims-1" ? (
                     <p>Saved legacy response. Its claims and source links were not checked by the current evidence checks.</p>
                   ):null}
@@ -538,7 +517,7 @@ function CaseAssistantPageInner() {
                         <p>{claim.text}</p>
                         {claim.evidence.map(span=><blockquote key={span.evidenceId+":"+span.start+":"+span.end}>
                           <strong>{span.evidenceId} · {span.sectionLabel}</strong><p>{span.quote}</p>
-                          <a href={buildDecisionHref(span.documentId,message.query||"",message.indexCodes||[],message.effectiveScope)} target="_blank" rel="noopener noreferrer">Review original decision</a>
+                          <a href={buildDecisionHref(span.documentId, message)} target="_blank" rel="noopener noreferrer">Review original decision</a>
                         </blockquote>)}
                       </article>)}
                     </details>
@@ -546,7 +525,7 @@ function CaseAssistantPageInner() {
                   {isAssistant && !message.pending && !message.streaming && message.retrievedSources?.length ? (
                     <details><summary>All retrieved decisions — retrieval does not verify claim support ({message.retrievedSources.length})</summary>
                       {message.retrievedSources.map(source=><p key={source.documentId}>
-                        <a href={buildDecisionHref(source.documentId,message.query||"",message.indexCodes||[],message.effectiveScope)} target="_blank" rel="noopener noreferrer">{source.referenceNumber?`Case ${source.referenceNumber}: `:""}{source.title} · {source.citation}</a>
+                        <a href={buildDecisionHref(source.documentId, message)} target="_blank" rel="noopener noreferrer">{source.referenceNumber?`Case ${source.referenceNumber}: `:""}{source.title} · {source.citation}</a>
                         <label style={{marginLeft:"0.5rem"}}><input type="checkbox" aria-label={`Focus ${source.title}`} checked={Boolean(activeThread?.selectedDocumentIds?.includes(source.documentId))}
                           onChange={event=>setFocusedDecision(source.documentId,event.target.checked)} /> Focus this decision</label>
                       </p>)}
@@ -586,11 +565,11 @@ function CaseAssistantPageInner() {
                               <div style={{ display: "grid", gap: "0.2rem" }}>
                                 <strong>{citation.referenceNumber?`Case ${citation.referenceNumber}: `:""}{citation.title}</strong>
                                 <span style={{ color: "var(--muted)", fontSize: "0.84rem" }}>
-                                  {citation.citation}{citation.corpusTier === "provisional" ? " · Provisional" : ""} · Judge {citation.authorName || "Unknown"}
+                                  {citation.citation} · Judge {citation.authorName || "Unknown"}
                                 </span>
                               </div>
                               <a
-                                href={buildDecisionHref(citation.documentId, message.query || "", message.indexCodes || [],message.effectiveScope)}
+                                href={buildDecisionHref(citation.documentId, message)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 style={{
@@ -639,11 +618,11 @@ function CaseAssistantPageInner() {
           }}
         >
           {error ? (
-            <p style={{ margin: "0 0 0.7rem", color: "#8b2a2a", fontSize: "0.9rem" }}>{error}</p>
+            <p role="alert" style={{ margin: "0 0 0.7rem", color: "#8b2a2a", fontSize: "0.9rem" }}>{error}</p>
           ) : null}
           {historyContext.omittedMessages>0||historyContext.legacyMessageClipped?<p>Older messages remain visible here. Restate any earlier facts needed for this question.</p>:null}
-          <p id="assistant-question-limit">{draft.trim().length.toLocaleString()} / {assistantContextLimits.messageChars.toLocaleString()} characters
-            {draft.trim() && questionError?` · ${questionError}`:""}</p>
+          {showQuestionCount ? <p id="assistant-question-count" className="assistant-question-feedback">{draftLength.toLocaleString()} / {assistantContextLimits.messageChars.toLocaleString()} characters</p> : null}
+          {visibleQuestionError ? <p id="assistant-question-error" className="assistant-question-feedback assistant-question-error" role="status">{visibleQuestionError}</p> : null}
           <form
             onSubmit={onSubmit}
             style={{
@@ -662,27 +641,29 @@ function CaseAssistantPageInner() {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   void sendMessage(draft);
                 }
               }}
               rows={1}
+              disabled={!activeThread}
               placeholder="Ask about prior decisions…"
-              aria-describedby="assistant-question-limit"
-              aria-invalid={Boolean(draft.trim() && questionError)}
+              aria-label="Ask about prior decisions"
+              aria-describedby={questionDescription}
+              aria-invalid={Boolean(visibleQuestionError)}
               style={{
                 resize: "none",
                 minHeight: "1.6rem",
                 maxHeight: "8.75rem",
                 borderRadius: "12px",
                 border: "none",
-                outline: "none",
                 padding: "0.35rem 0",
                 font: "inherit",
                 lineHeight: 1.5,
                 background: "transparent",
                 flex: 1,
+                minWidth: 0,
                 overflowY: composerOverflow
               }}
             />
@@ -789,6 +770,102 @@ function CaseAssistantPageInner() {
       ) : null}
 
       <style jsx>{`
+        .assistant-workspace {
+          margin-top: -1.32rem;
+          margin-bottom: -2.55rem;
+          height: calc(100dvh - 3.35rem);
+          min-height: 35rem;
+          grid-template-rows: auto minmax(0, 1fr);
+          gap: 0.7rem;
+          min-width: 0;
+        }
+
+        .assistant-toolbar {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          align-items: start;
+          gap: 0.35rem 0.65rem;
+          padding: 0.4rem 0.65rem;
+          border-bottom: 1px solid var(--border);
+        }
+
+        .assistant-filters summary {
+          width: fit-content;
+          padding: 0.2rem 0;
+          cursor: pointer;
+          font-size: 0.85rem;
+          font-weight: 600;
+        }
+
+        .assistant-save-status {
+          align-self: start;
+          padding: 0.24rem 0;
+          color: var(--muted);
+          font-size: 0.77rem;
+        }
+
+        .assistant-storage-feedback {
+          grid-column: 1 / -1;
+          font-size: 0.85rem;
+        }
+
+        .assistant-filter-controls {
+          padding: 0.42rem 0.18rem;
+          max-height: 30dvh;
+          overflow-y: auto;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 0.45rem;
+          font-size: 0.85rem;
+        }
+
+        .assistant-judge-filter, .assistant-filter-chips {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 0.35rem;
+          max-width: 100%;
+        }
+
+        .assistant-judge-filter input {
+          max-width: 100%;
+          border: 1px solid var(--border-strong);
+          border-radius: 0.5rem;
+          padding: 0.26rem 0.5rem;
+        }
+
+        .assistant-judge-filter span {
+          color: var(--muted);
+        }
+
+        .assistant-question-feedback {
+          margin: 0.2rem 0.5rem;
+          font-size: 0.8rem;
+        }
+
+        .assistant-question-feedback.assistant-question-error {
+          color: #8b2a2a;
+        }
+
+        .assistant-workspace textarea:focus-visible {
+          outline-offset: 2px;
+        }
+
+        @media (max-width: 860px) {
+          .assistant-workspace {
+            margin-block: 0;
+            height: calc(100dvh - 19rem);
+            min-height: 22rem;
+          }
+        }
+
+        @media (max-width: 580px) {
+          .assistant-toolbar:has(.assistant-filters[open]) {
+            grid-template-columns: minmax(0, 1fr);
+          }
+        }
+
         @keyframes assistant-thinking {
           0%, 80%, 100% {
             transform: scale(0.72);

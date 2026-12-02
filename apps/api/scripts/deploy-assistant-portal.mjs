@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parseCorpusPartitionManifest } from './lib/corpus-partition-contract.mjs';
 import { parseCorpusUploadTargets } from './lib/corpus-upload-targets.mjs';
+import { assertAssistantPreview, publicAssistantSmoke, readPublicAssistantCanary } from './lib/public-assistant-smoke.mjs';
 
 function requireState(ok,message) { if(!ok) throw new Error(message); }
 const env=process.env;
@@ -17,13 +18,14 @@ const origin='https://'+operator+'.clifton23.workers.dev';
 const intake='beedle-corpus-upload-intake';
 const tmp=env.RUNNER_TEMP;
 const bundle=readFileSync(join(tmp,'assistant-portal.mjs'));
+const canary=readPublicAssistantCanary(join(tmp,'release-plan.json'));
+const { vars }=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url))).env[target];
 const requiredCount=production?14031:68;
 const readReport=name=>JSON.parse(readFileSync(join(tmp,name),'utf8'));
 const apiReport=readReport('release-report.json');
 requireState(apiReport.passed && apiReport.codeRevision===sha && apiReport.environment===target && apiReport.corpusReadOnly && apiReport.partitionCount===32,'Matching API smoke required');
 if(production){
-  const preview=readReport('preview-evidence/assistant-portal.json');
-  requireState(preview.passed && preview.environment==='preview' && preview.revision===sha && preview.documents===68,'Matching protected Assistant preview required');
+  assertAssistantPreview(readReport('preview-evidence/assistant-portal.json'),sha);
   requireState(/^sk-or-[a-zA-Z0-9_-]{16,}$/.test(env.ASSISTANT_OPENROUTER_KEY??''),'Configure the protected production Assistant key');
 }
 requireState(/^[a-f0-9]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID) && env.CLOUDFLARE_API_TOKEN,'Missing release account');
@@ -52,7 +54,8 @@ async function accessBoundary(){
   const domain=await cf(script(operator)+'/subdomain');
   requireState(domain.enabled===true && domain.previews_enabled===false,'Unexpected operator subdomain configuration');
   for(const path of ['/case-assistant','/ingest/upload','/ingest/assistant/chat']){
-    const response=await fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(15_000)});
+    const response=await fetch(origin+path,{redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(15_000),
+      headers:{'User-Agent':'Beedle-Release-Smoke/1.0'}});
     const location=new URL(response.headers.get('location')??'',origin);
     await response.body?.cancel();
     requireState([302,303,307].includes(response.status) && location.origin==='https://clifton23.cloudflareaccess.com','Operator Access protection required');
@@ -74,7 +77,13 @@ const apiActive=await active(api);
 const old=await resources(operator,before.version);
 const current=byName(old.bindings.map(canonical));
 const researchBindings=byName((await resources(api,apiActive.version)).bindings);
-requireState(researchBindings.get('RELEASE_REVISION')?.text===sha,'Unexpected API revision');
+requireState(researchBindings.get('RELEASE_REVISION')?.text===sha &&
+  researchBindings.get('RELEASE_CONFIG_SHA256')?.text===apiReport.configSha256 && researchBindings.get('APP_ENV')?.text===target &&
+  researchBindings.get('SOURCE_PROXY_BASE_URL')?.text===vars.SOURCE_PROXY_BASE_URL &&
+  researchBindings.get('CORS_ALLOWED_ORIGINS')?.text===vars.CORS_ALLOWED_ORIGINS,'Unexpected API release configuration');
+const model=researchBindings.get('ASSISTANT_MODEL');
+requireState(model?.type==='service' && model.service===operator && (!model.environment || model.environment==='production') &&
+  (!model.entrypoint || model.entrypoint==='default'),'Unexpected public Assistant model binding');
 const manifest=parseCorpusPartitionManifest(researchBindings.get('CORPUS_PARTITIONS_JSON')?.text);
 requireState(manifest.documents===requiredCount && manifest.publishedDocuments===requiredCount && manifest.partitionCount===32,'Unexpected corpus membership');
 requireState(current.get('UPLOAD_ORIGIN')?.text===origin && current.get('UPLOAD_ACCESS_AUD')?.text && current.get('UPLOAD_OPERATOR_EMAIL')?.text,'Unexpected operator identity');
@@ -125,5 +134,9 @@ const activation=await cf(script(operator)+'/deployments',{method:'POST',headers
   body:JSON.stringify({strategy:'percentage',versions:[{version_id:candidate.id,percentage:100}]})});
 requireState(isDeepStrictEqual(await active(operator),{deployment:activation.id,version:candidate.id}),'Operator activation is unacknowledged');
 await accessBoundary();
-writeFileSync(receipt,JSON.stringify({...record,passed:true})+'\n');
-console.log('Verified protected '+target+' operator deployment and '+manifest.documents+' published documents.');
+const publicAssistant=await publicAssistantSmoke({apiOrigin:vars.SOURCE_PROXY_BASE_URL,pageOrigin:vars.CORS_ALLOWED_ORIGINS,
+  corpusRevision:apiReport.corpusRevision,canary});
+requireState(isDeepStrictEqual(await active(operator),{deployment:activation.id,version:candidate.id}) &&
+  isDeepStrictEqual(await active(api),apiActive),'A release moved during public Assistant verification');
+writeFileSync(receipt,JSON.stringify({...record,publicAssistant,passed:true})+'\n');
+console.log('Verified protected '+target+' operator and public cited chat across the release of '+manifest.documents+' published documents.');

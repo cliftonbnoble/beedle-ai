@@ -1,5 +1,6 @@
 // Test-only entrypoint. Production wrangler.json continues to use src/index.ts.
 import worker from '../../src/index';
+import { handleAssistantChat } from '../../src/routes/assistant-chat';
 import { requeueStaleVectorJobs } from '../../src/services/vector-jobs';
 import { advanceMigrationBackfill } from '../../src/migration-backfill';
 import { readyDocumentSql } from '../../src/services/publication-policy';
@@ -179,7 +180,22 @@ export default {
                 await env.DB.prepare(`INSERT INTO ${table}(${table}) VALUES('delete-all')`).run();
             return json({ lost: true });
         }
-        return worker.fetch(request, fixtureEnvironment(env, path), ctx);
+        const fixture = fixtureEnvironment(env, path);
+        if (path === '/api/assistant/chat' && request.method === 'POST' && env.RELEASE_MAINTENANCE_ONLY !== 'true') {
+            // Browser flow and provider-failure fixtures share a single mutable D1 for seeding.
+            // The deployed Assistant's partition and broker boundaries are tested independently.
+            const response = await handleAssistantChat(request, { ...fixture, APP_ENV:'local' });
+            const headers = new Headers(response.headers);
+            headers.set('Cache-Control', 'private, no-store');
+            const origin = request.headers.get('Origin');
+            if (origin && origin === env.CORS_ALLOWED_ORIGINS) {
+                headers.set('Access-Control-Allow-Origin', origin);
+                headers.set('Access-Control-Allow-Credentials', 'true');
+                headers.set('Vary', 'Origin');
+            }
+            return new Response(response.body, { status:response.status, headers });
+        }
+        return worker.fetch(request, fixture, ctx);
     },
     async queue(batch: MessageBatch, env: FixtureEnv) { return observedQueue(batch, env); },
     async scheduled(controller: ScheduledController, env: FixtureEnv, ctx: ExecutionContext) { return worker.scheduled(controller, fixtureEnvironment(env, 'scheduled'), ctx); }

@@ -63,12 +63,12 @@ function userSafeApiMessage(status: number, body: string): string {
 }
 
 // Response-shape validation failures (schema drift) are developer errors, not user errors: log the
-// zod detail, show a plain sentence.
+// operation label and keep response contents out of logs.
 function parseResponse<T>(schema: { parse: (value: unknown) => T }, json: unknown, label: string): T {
   try {
     return schema.parse(json);
-  } catch (error) {
-    console.error(`Unexpected ${label} response shape:`, error);
+  } catch {
+    console.error(`Unexpected ${label} response shape`);
     throw new Error(`Received an unexpected ${label} response from the service. Please retry.`);
   }
 }
@@ -80,7 +80,7 @@ async function fetchJson(path: string, init?: RequestInit, base=apiBase) {
   });
   if (!response.ok) {
     const body = await response.text();
-    console.error(`API failed (${response.status}) for ${path}: ${body}`);
+    console.error(`API request failed (HTTP ${response.status})`);
     throw new ApiError(response.status, userSafeApiMessage(response.status, body));
   }
   return response.json();
@@ -141,8 +141,10 @@ export async function runAssistantChat(input: AssistantChatRequest): Promise<Ass
   const base=protectedAssistant && privateAssistantPortal ? new URL(privateAssistantPortal).origin : apiBase;
   const send=()=>fetchJson(protectedAssistant ? "/ingest/assistant/chat" : "/api/assistant/chat", {
     method: "POST",
-    ...(protectedAssistant ? {redirect:"manual" as const} : {}),
-    headers: { "content-type": "application/json", ...(protectedAssistant ? { "X-Beedle-Assistant": "1" } : {}) },
+    credentials: protectedAssistant ? "include" : "omit",
+    redirect: "manual",
+    cache: "no-store",
+    headers: { "content-type": "application/json", "X-Beedle-Assistant": "1" },
     body: JSON.stringify(payload)
   },base);
   let json:unknown;

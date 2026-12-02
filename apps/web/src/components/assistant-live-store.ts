@@ -44,7 +44,7 @@ export class AssistantLiveStore {
     private warn(message: string) { this.publish({ warning: message }); }
     private failed(error: unknown) {
         const detail = error instanceof Error ? error.message.slice(0, 220) : 'Browser storage rejected the operation.';
-        this.publish({ status: 'unavailable', error: `Chats are kept in this tab but are not safely saved. ${detail}` });
+        this.publish({ status: 'unavailable', error: `Chat changes may be lost if you close this tab. ${detail}` });
     }
     private schedule() {
         if (!this.state.hydrated || this.state.status === 'unavailable')
@@ -67,10 +67,10 @@ export class AssistantLiveStore {
             const raw = this.legacy();
             if (raw) {
                 if (new TextEncoder().encode(raw).byteLength > assistantPersistenceLimits.legacyBytes)
-                    throw new Error('Legacy chat storage is too large to migrate automatically. Export the original saved data.');
+                    throw new Error('Older chat data is too large to migrate automatically.');
                 const values: unknown = JSON.parse(raw);
                 if (!Array.isArray(values) || values.length > assistantPersistenceLimits.threads)
-                    throw new Error('Legacy chat storage needs recovery. Export the original saved data.');
+                    throw new Error('Older chat data could not be migrated.');
                 const seen = new Set<string>();
                 for (const value of values) {
                     const parsed = readStoredThread(value);
@@ -118,7 +118,7 @@ export class AssistantLiveStore {
             this.failed(error);
         }
         if (issues)
-            this.warn('Some saved chat data could not be loaded or validated completely. The original storage has been retained. Export stored data before making recovery changes.');
+            this.warn('Some saved chat data could not be loaded. The original browser data has been retained.');
     }
     add(thread: ConversationThread) {
         if (this.live.has(thread.id) || this.bases.has(thread.id))
@@ -211,7 +211,7 @@ export class AssistantLiveStore {
                     continue;
                 const { record, issues } = readThreadRecord(raw);
                 if (issues)
-                    this.warn('Some saved data could not be validated. Export stored data before recovery.');
+                    this.warn('Some saved chat data could not be validated. The original browser data has been retained.');
                 if (record)
                     this.acceptRemote(record);
             }
