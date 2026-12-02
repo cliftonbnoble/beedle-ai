@@ -77,14 +77,31 @@ export function withoutAssistantCaseCitations(question: string) {
     return question.replace(assistantCaseCitationPattern, ' ');
 }
 
+function explicitAssistantTopic(question: string) {
+    const compact = question.replace(/\s+/g, ' ').trim();
+    const corpusQuestion = compact.match(/^(?:what\s+)?(?:have we(?: ever)?|did we|do we|has the board(?: ever)?|did the board|has an alj)\s+(?:granted or denied|granted|denied|found|addressed|considered|seen|decided|decide|say|said)?\s*(?:any\s+)?(?:petitions?|cases?|decisions?|claims?|requests?|reductions?)?\s*(?:involving|about|for|on|where|with)\s+(.+?)[?.!]*$/i);
+    const caseQuestion = compact.match(/^(?:are there|were there|have there been|(?:(?:can|could|would) you\s+)?(?:show me|give(?: me)?|find)|which|what)\s+(?:(?:any|some|an?)\s+)?(?:(?:more|other|additional|published)\s+)*(?:cases?|decisions?|examples?|rulings?)\s+(?:involving|about|of|on|concerning|where|in which)\s+(.+?)[?.!]*$/i);
+    const impersonalQuestion = compact.match(/^(?:(?:when|why|how)\s+)?(?:is|was) it\s+(?:legal|possible|permissible|necessary|required|reasonable|appropriate|lawful)\s+to\s+(.+?)[?.!]*$/i);
+    const resultQuestion = compact.match(/^(?:what|which)\s+(?:(?:kinds?|types?) of\s+)?(.+?)\s+(?:have\s+)?(?:led to|resulted in|qualified for)\s+(?:(?:a|an|the)\s+)?(?:rent\s+)?(?:reductions?|awards?|refunds?|relief)[?.!]*$/i);
+    return (corpusQuestion ?? caseQuestion ?? impersonalQuestion)?.[1] ?? resultQuestion?.[1]?.replace(/\s+(?:issues|problems)$/i,'');
+}
+
 export function assistantSubjectQuery(question: string) {
     const compact = question.replace(/\s+/g, ' ').trim();
-    const match = compact.match(/\b(?:have we(?: ever)?|did we|do we|has the board|has an alj)\s+(?:granted|denied|granted or denied|found|addressed|considered)?\s*(?:petitions?|cases?|decisions?)?\s*(?:involving|about|for|on|where|with)\s+(.+?)[?.!]*$/i);
-    const bounded = boundAssistantRetrievalQuery(match?.[1] || compact);
+    const bounded = boundAssistantRetrievalQuery(explicitAssistantTopic(compact) || compact);
     if (assistantQuestionError(bounded.query))
         throw new RequestValidationError('Add a specific issue with at least three letters or numbers for retrieval.');
     return bounded;
 }
+
+export function assistantUnitScheduleFollowup(question:string) {
+    const subject='(?:the|this|that) (?:rent )?increase(?: notices?)?';
+    const unit='(?:for|in) (?:unit|apartment) #?\\d+[a-z]?';
+    const effective='(?:take effect|become effective|effective)';
+    const ask='(?:when|(?:on )?what date) (?:did|does|was|is)';
+    return new RegExp(`^${ask} ${subject} (?:${effective} ${unit}|${unit} ${effective})[?.!]*$`, 'i').test(question.replace(/\s+/g,' ').trim());
+}
+
 export function resolveAssistantRetrieval(question: string, filters: Filters, scopeKey: string, previous?: Previous, previousQuestion?: string): AssistantRetrievalPlan {
     const selected = filters.documentIds || [];
     const scopeChanged = Boolean(previous && previous.scopeKey !== scopeKey);
@@ -108,11 +125,14 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
     const ordinalNumber = (word: string) => word.toLowerCase() === 'last' ? refs.length : /^[1-8]/.test(word) ? Number(word[0]) : ordinalNames.indexOf(word.toLowerCase()) + 1;
     if (ordinal && new Set([...ordinalWords.map(ordinalNumber), ...caseNumbers.map(Number)]).size > 1)
         return clarify('Select the intended decisions explicitly to compare multiple numbered cases.');
-    const singular = /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question)
-        || (/\b(?:it|its)\b/i.test(question) && question.split(/\s+/).length <= 14);
+    const explicitTopic = explicitAssistantTopic(question);
+    const unitFollowup = assistantUnitScheduleFollowup(question);
+    const singular = unitFollowup || /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question)
+        || (!explicitTopic && /\b(?:it|its)\b/i.test(question) && question.split(/\s+/).length <= 14);
     const plural = /\b(?:them|both cases|both decisions|these cases|those cases|these decisions|those decisions)\b/i.test(question);
     const generic = /^(?:why|how so|tell me more|more detail|continue|what happened next)[?.!\s]*$/i.test(question.trim());
-    const more = /\b(?:more|other|additional|another)\s+(?:cases?|decisions?|examples?)\b/i.test(question);
+    const more = (!explicitTopic || asciiLower(explicitTopic) === asciiLower(subject))
+        && /\b(?:more|other|additional|another)\s+(?:cases?|decisions?|examples?)\b/i.test(question);
     let targets: string[] = [];
     let resolution: AssistantRetrievalPlan['resolution'] = 'standalone';
     if (ordinal) {
@@ -153,7 +173,7 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
         else if (previous && !scopeChanged) {
             if (plural)
                 targets = previous.activeDocumentIds.length > 1 ? previous.activeDocumentIds : refs;
-            else if (previous.activeDocumentIds.length === 1)
+            else if (previous.activeDocumentIds.length === 1 && (!unitFollowup || refs.length === 1))
                 targets = previous.activeDocumentIds;
             else
                 return clarify('Choose a decision or name its reference number; the follow-up could refer to more than one case.');

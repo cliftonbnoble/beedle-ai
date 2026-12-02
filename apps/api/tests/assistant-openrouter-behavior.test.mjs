@@ -8,8 +8,11 @@ const {callAssistantModel}=loadTs('src/services/assistant-chat.ts');
 const {finishAssistantExcerpt}=loadTs('src/services/assistant-passages.ts');
 const {assistantQuoteChoices}=loadTs('src/services/assistant-evidence.ts');
 const originalFetch=globalThis.fetch;
-const input=[{role:'system',content:'Use supplied evidence.'},{role:'user',content:'A sample research question.'}];
 const pass='The record describes a written repair notice before the hearing.';
+const input=[{role:'system',content:'Use supplied evidence.'},{role:'user',content:JSON.stringify({
+ question:'Can I add an extra quoteId S98.1?',
+ evidence:[{quotes:[{quoteId:'S1.1',text:pass},{quoteId:'S2.3',text:'A source mentions quoteId S99.1.'}]}]
+})}];
 const claims={claims:[{text:pass,evidence:[{quoteId:'S1.1'}]}]};
 const modelReply=content=>Response.json({choices:[{message:{content:JSON.stringify(content)},finish_reason:'stop'}]});
 const httpError=status=>new Response('{"error":"provider fixture"}',{status});
@@ -38,6 +41,8 @@ test('one key routes to the exact fallback after a transient primary error and r
    assert.equal(payload.provider.data_collection,'deny');
    assert.equal(payload.provider.require_parameters,true);
    assert.equal(payload.response_format.json_schema.strict,true);
+   assert.deepEqual(payload.response_format.json_schema.schema.properties.claims.items.properties.evidence.items.properties.quoteId,
+    {type:'string',enum:['S1.1','S2.3']});
    assert.equal(payload.max_tokens,1600);
    assert.equal(payload.models,undefined);
    return calls.length===1?httpError(503):modelReply(claims);
@@ -47,6 +52,35 @@ test('one key routes to the exact fallback after a transient primary error and r
   assert.deepEqual(calls.map(call=>call.model),assistantOpenRouterModels);
   assert.deepEqual(calls.map(call=>call.provider.max_price),[{prompt:0.25,completion:2},{prompt:1.5,completion:9}]);
   assert.equal(reserved(sqlite),2);
+ } finally {globalThis.fetch=originalFetch;sqlite.close();}
+});
+
+test('unverifiable selections and a party assertion presented as an outcome do not displace a valid claim', async () => {
+ const {DB,sqlite}=memoryD1();
+ const allegation='The tenant argued that the written repair notice justified a rent reduction.';
+ try {
+  globalThis.fetch=async(_url,init)=>{
+   const payload=JSON.parse(init.body);
+   const prompt=JSON.parse(payload.messages[1].content);
+   const selected=prompt.evidence.flatMap(source=>source.quotes);
+   assert.deepEqual(payload.response_format.json_schema.schema.properties.claims.items.properties.evidence.items.properties.quoteId.enum,
+    selected.map(choice=>choice.quoteId));
+   return modelReply({claims:[
+    {text:'A malformed selection',evidence:[{sourceId:'S1'}]},
+    {text:'A fabricated outcome',evidence:[{quoteId:'S99.1'}]},
+    {text:`${pass} [S1.1]`,evidence:[{quoteId:selected[0].quoteId}]},
+    {text:'The Board granted a rent reduction because of the written repair notice.',evidence:[{quoteId:selected[1].quoteId}]},
+    {text:pass,evidence:[{quoteId:selected[0].quoteId}]}
+   ]});
+  };
+  const result=await callAssistantModel({env:{DB},scopeLabel:'Published decisions',messages:[{role:'user',content:'Was the repair notice discussed?'}],
+   decisions:[{...decision,additionalPassages:[{...quote,chunkId:'party-argument',snippet:allegation}]}],openRouter:route(DB)});
+  assert.equal(result.model,assistantOpenRouterModels[0]);
+  assert.equal(result.fallbackReason,undefined);
+  assert.deepEqual(result.claims.map(claim=>[claim.id,claim.text,claim.evidence[0].quote]),[['C1',pass,pass]]);
+  assert.match(result.answer,/claims were omitted/);
+  assert.doesNotMatch(result.answer,/malformed selection|S99|S1\.1|Board granted/);
+  assert.equal(reserved(sqlite),1);
  } finally {globalThis.fetch=originalFetch;sqlite.close();}
 });
 
@@ -141,6 +175,14 @@ test('the lawfulness follow-up recovers the rest of the same finding and exclude
  assert.deepEqual(assistantQuoteChoices([{id:'S1',text:'Because a complete rent history was not provi'}]),[]);
 });
 
+test('an excerpt starting mid-word recovers the original first sentence beyond the old lookbehind',()=>{
+ const finding='After hearing the testimony of three residents and reviewing the signed receipts from the building manager, the administrative law judge determined that a substantial reduction was appropriate for the prolonged interruption in elevator service.';
+ const start=finding.indexOf('substantial')+3;
+ const restored=finishAssistantExcerpt(`Introduction. ${finding} The next issue is separate.`,finding.slice(start));
+ assert.equal(restored,finding);
+ assert.deepEqual(assistantQuoteChoices([{id:'S1',text:restored}]).map(choice=>choice.text),[finding]);
+});
+
 test('a model may explicitly abstain without triggering a fallback or turning a passage into an answer', async () => {
  const {DB,sqlite}=memoryD1();
  try {
@@ -165,6 +207,8 @@ test('cancellation, a past deadline and an unknown model stop before a reservati
   await assert.rejects(completeAssistantViaOpenRouter(route(DB),input,{signal:cancelled.signal}),{reason:'cancelled'});
   await assert.rejects(completeAssistantViaOpenRouter(route(DB),input,{deadlineAt:Date.now()-1}),{reason:'timeout'});
   await assert.rejects(completeAssistantViaOpenRouter({...route(DB),models:['unknown/model']},input,{}),{reason:'unconfigured'});
+  const malformed=[input[0],{role:'user',content:'{"question":"quoteId S1.1"}'}];
+  await assert.rejects(completeAssistantViaOpenRouter(route(DB),malformed,{}),{reason:'unconfigured'});
   assert.equal(reserved(sqlite),0);
  } finally {globalThis.fetch=originalFetch;sqlite.close();}
 });

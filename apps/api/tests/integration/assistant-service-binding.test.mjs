@@ -32,7 +32,9 @@ test('the protected portal can pass a bounded model callback over a real Workers
     {...common,name:'research',script:`import {WorkerEntrypoint} from 'cloudflare:workers';
       export class AssistantResearch extends WorkerEntrypoint {
         async chat(target,input,complete) {
-          const result=await complete([{role:'system',content:'fixture'},{role:'user',content:input.messages[0].content}],Date.now()+10000);
+          const packed=JSON.stringify({question:input.messages[0].content,
+            evidence:[{quotes:[{quoteId:'S1.1',text:'The decision granted the requested repairs.'}]}]});
+          const result=await complete([{role:'system',content:'fixture'},{role:'user',content:packed}],Date.now()+10000);
           return Response.json({target,model:result.model});
         }
       }
@@ -54,32 +56,43 @@ test('the default operator binding brokers bounded public completions without gr
     export default createAssistantOperator({});
   `,resolveDir:process.cwd(),sourcefile:'operator-fixture.ts'},bundle:true,format:'esm',platform:'browser',write:false,external:['cloudflare:workers']});
   const origin='https://beedle-upload-operator.clifton23.workers.dev';
+  const previewOrigin='https://beedle-upload-staging.clifton23.workers.dev';
   const common={modules:true,compatibilityDate:'2025-02-15',compatibilityFlags:['nodejs_compat']};
   const resourceId='00000000-0000-4000-8000-000000000017';
-  const prompt=[{role:'system',content:'Use only provided evidence'},{role:'user',content:'Fixture question'}];
+  const prompt=[{role:'system',content:'Use only provided evidence'},{role:'user',content:JSON.stringify({
+    question:'Fixture question',evidence:[{quotes:[{quoteId:'S1.1',text:'The decision granted the requested repairs.'}]}]
+  })}];
   let outbound=0;
   let transientFailure=false;
+  const operator=(name, uploadOrigin)=>({
+    ...common,name,script:bundled.outputFiles[0].text,
+    serviceBindings:{CORPUS_UPLOAD_INTAKE:'intake',ASSISTANT_RESEARCH:{name:'api',entrypoint:'AssistantResearch'}},
+    bindings:{UPLOAD_ORIGIN:uploadOrigin,UPLOAD_ACCESS_AUD:'fixture',UPLOAD_OPERATOR_EMAIL:'operator@example.test',
+      UPLOADS_ENABLED:'true',ASSISTANT_OPENROUTER_KEY:'fixture-only',ASSISTANT_BUDGET_ID:resourceId},
+    d1Databases:{ASSISTANT_BUDGET_DB:'fixture-budget'},outboundService:async(request)=>{
+      assert.equal(new URL(request.url).origin,'https://openrouter.ai');
+      const payload=await request.json();
+      assert.deepEqual(payload.response_format.json_schema.schema.properties.claims.items.properties.evidence.items.properties.quoteId.enum,['S1.1']);
+      outbound++;
+      if(transientFailure){transientFailure=false;return new Response(null,{status:503});}
+      return Response.json({choices:[{message:{content:'{"claims":[]}'},finish_reason:'stop'}]});
+    }
+  });
   const mf=new Miniflare({workers:[
-    {...common,name:'api',serviceBindings:{OPERATOR:'operator'},script:`import {WorkerEntrypoint} from 'cloudflare:workers';
+    {...common,name:'api',serviceBindings:{OPERATOR:'operator',PREVIEW_OPERATOR:'preview-operator'},script:`import {WorkerEntrypoint} from 'cloudflare:workers';
     export class AssistantResearch extends WorkerEntrypoint {}
     export default {async fetch(request,env) {
-      if(new URL(request.url).pathname!=='/completion')return env.OPERATOR.fetch(request);
+      const path=new URL(request.url).pathname;
+      if(path!=='/completion' && path!=='/preview-completion')return env.OPERATOR.fetch(request);
+      const binding=path==='/preview-completion'?env.PREVIEW_OPERATOR:env.OPERATOR;
       const input=await request.json();
-      return Response.json(await env.OPERATOR.completePublicAssistant(input.target,input.messages,Date.now()+10000));
+      return Response.json(await binding.completePublicAssistant(input.target,input.messages,Date.now()+10000));
     }};`},
-    {...common,name:'operator',script:bundled.outputFiles[0].text,
-      serviceBindings:{CORPUS_UPLOAD_INTAKE:'intake',ASSISTANT_RESEARCH:{name:'api',entrypoint:'AssistantResearch'}},
-      bindings:{UPLOAD_ORIGIN:origin,UPLOAD_ACCESS_AUD:'fixture',UPLOAD_OPERATOR_EMAIL:'operator@example.test',
-        UPLOADS_ENABLED:'true',ASSISTANT_OPENROUTER_KEY:'fixture-only',ASSISTANT_BUDGET_ID:resourceId},
-      d1Databases:['ASSISTANT_BUDGET_DB'], outboundService:async(request)=>{
-        assert.equal(new URL(request.url).origin,'https://openrouter.ai');
-        outbound++;
-        if(transientFailure){transientFailure=false;return new Response(null,{status:503});}
-        return Response.json({choices:[{message:{content:'{"claims":[]}'},finish_reason:'stop'}]});
-      }},
+    operator('operator',origin),
+    operator('preview-operator',previewOrigin),
     {...common,name:'intake',script:`export default {fetch(){throw new Error('Unexpected access to intake');}};`}
   ]});
-  const complete=async(target='production',messages=prompt)=>(await mf.dispatchFetch(origin+'/completion',{
+  const complete=async(target='production',messages=prompt,path='/completion')=>(await mf.dispatchFetch(origin+path,{
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({target,messages})
   })).json();
   try {
@@ -90,6 +103,7 @@ test('the default operator binding brokers bounded public completions without gr
     await budget.prepare('INSERT INTO corpus_upload_target VALUES(1,17,?)').bind(resourceId).run();
     assert.deepEqual(await complete('preview'),{ok:false,reason:'unconfigured'});
     assert.deepEqual(await complete('production',[...prompt,{role:'assistant',content:'Extra role'}]),{ok:false,reason:'unconfigured'});
+    assert.deepEqual(await complete('production',[prompt[0],{role:'user',content:'A question without an evidence catalog'}]),{ok:false,reason:'unconfigured'});
     assert.equal(outbound,0);
 
     const replied=await complete();
@@ -107,22 +121,45 @@ test('the default operator binding brokers bounded public completions without gr
     }
     assert.equal(outbound,1);
 
-    // Five successful public calls can use the same daily budget as the protected portal.
-    for(let i=0;i<4;i++)assert.deepEqual(await complete(),replied);
+    const limited={ok:false,reason:'compute_limited'};
+    const expireMinute=scope=>budget.prepare('UPDATE compute_budget_counters SET minute_bucket=minute_bucket-1 WHERE scope=?').bind(scope).run();
     transientFailure=true;
-    // The failed primary attempt consumes the sixth slot. Its retry must reserve another.
-    assert.deepEqual(await complete(),{ok:false,reason:'compute_limited'});
-    assert.equal(outbound,6);
-    assert.deepEqual((await counters()).results,[{scope:'production',minute_used:6,day_used:6}]);
+    assert.deepEqual(await complete(),{ok:true,result:{...replied.result,model:'google/gemini-3.5-flash'}});
+    assert.equal(outbound,3);
+    assert.deepEqual((await counters()).results,[{scope:'production',minute_used:3,day_used:3}]);
 
-    const expireMinute=()=>budget.prepare('UPDATE compute_budget_counters SET minute_bucket=minute_bucket-1').run();
+    // The primary and fallback each reserve a slot. Simultaneous requests
+    // share the remaining capacity across callers to the public binding.
+    const burst=await Promise.all(Array.from({length:12},()=>complete()));
+    assert.equal(burst.filter(result=>result.ok).length,9);
+    for(const result of burst.filter(result=>!result.ok))assert.deepEqual(result,limited);
+    assert.equal(outbound,12);
+
     for(let minute=0;minute<3;minute++){
-      await expireMinute();
-      for(let attempt=0;attempt<6;attempt++)assert.deepEqual(await complete(),replied);
+      await expireMinute('production');
+      const calls=await Promise.all(Array.from({length:12},()=>complete()));
+      for(const result of calls)assert.deepEqual(result,replied);
     }
-    await expireMinute();
-    assert.deepEqual(await complete(),{ok:false,reason:'compute_limited'});
-    assert.equal(outbound,24);
-    assert.deepEqual((await counters()).results,[{scope:'production',minute_used:6,day_used:24}]);
+    await expireMinute('production');
+    assert.deepEqual(await complete(),limited);
+    assert.equal(outbound,48);
+    assert.deepEqual((await counters()).results,[{scope:'production',minute_used:12,day_used:48}]);
+
+    const preview=()=>complete('preview',prompt,'/preview-completion');
+    // The production window stays exhausted while the independent preview
+    // policy permits six attempts per minute and twenty-four per day.
+    for(let minute=0;minute<4;minute++){
+      if(minute)await expireMinute('preview');
+      const calls=await Promise.all(Array.from({length:6},preview));
+      for(const result of calls)assert.deepEqual(result,replied);
+      assert.deepEqual(await preview(),limited);
+    }
+    await expireMinute('preview');
+    assert.deepEqual(await preview(),limited);
+    assert.equal(outbound,72);
+    assert.deepEqual((await counters()).results,[
+      {scope:'preview',minute_used:6,day_used:24},
+      {scope:'production',minute_used:12,day_used:48}
+    ]);
   } finally { await mf.dispose(); }
 });

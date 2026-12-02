@@ -38,6 +38,60 @@ test('negation, fabricated counts/provisions and contradictory passages cannot p
  assert.throws(()=>parseAssistantClaims(JSON.stringify(claim('The board reviewed 1 petitions about dwelling possession.',one)),assistantEvidence([decision('a',one)]),[decision('a',one)]),/unmatched_number/);
 });
 
+test('one cited decision cannot support a frequency or universal claim about decisions',()=>{
+ const quote='The Board granted a 50 percent rent reduction for concealed pipe leaks in this case.';
+ const rows=[decision('a',quote)];
+ const evidence=assistantEvidence(rows);
+ for(const text of [
+  'The Board granted rent reductions for concealed pipe leaks in most decisions.',
+  'The Board always grants rent reductions for concealed pipe leaks.',
+  'The Board granted rent reductions in 50 percent of cases involving concealed pipe leaks.'
+ ]) {
+  assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(text,quote)),evidence,rows),/claim_not_related_to_quotes/);
+ }
+ assert.equal(parseAssistantClaims(JSON.stringify(claim(quote)),evidence,rows)[0].text,quote);
+});
+
+test('a named example must attribute the finding to the decision supplying its quotation',()=>{
+ const quote='The Board reviewed leaks reported under case L654321 before finding a broken supply line.';
+ const rows=[{...decision('a',quote),citation:'L123456'},{...decision('b',quote),citation:'L654321'}];
+ const evidence=assistantEvidence(rows);
+ const correct='In L123456, the Board found a broken supply line.';
+ const incorrect='In L654321, the Board found a broken supply line.';
+ assert.equal(parseAssistantClaims(JSON.stringify(claim(correct,quote)),evidence,rows)[0].text,correct);
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(incorrect,quote)),evidence,rows),/claim_not_related_to_quotes/);
+});
+
+test('direct citation prefixes must name a decision supplying the quote',()=>{
+ const quote='The Board found a broken supply line on May 3, 2020 and granted $50 in repair costs under Rule 6.13.';
+ const rows=[{...decision('a',quote),citation:'T123456'},{...decision('b',quote),citation:'M123-42'}];
+ const evidence=assistantEvidence(rows);
+ for(const [prefix,sourceId] of [['T123456','S1'],['M123-42','S2']]) {
+  const correct=`${prefix}: ${quote}`;
+  assert.equal(parseAssistantClaims(JSON.stringify(claim(correct,quote,sourceId)),evidence,rows)[0].text,correct);
+ }
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`T654321: ${quote}`,quote)),evidence,rows),/claim_not_related_to_quotes/);
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`M123-42: ${quote}`,quote)),evidence,rows),/claim_not_related_to_quotes/);
+ for(const altered of [quote.replace('$50','$51'),quote.replace('May 3','May 4')]) {
+  assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`T123456: ${altered}`,quote)),evidence,rows),/unmatched_number_or_provision/);
+ }
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`T123456: ${quote.replace('6.13','6.14')}`,quote)),evidence,rows),/provision_not_in_quotes/);
+});
+
+test('a request and a generally available remedy do not establish an adjudicated disposition',()=>{
+ const requested='The tenant argued that the elevator shutdown justified a rent reduction and asked the Board to grant it.';
+ const rule='The ordinance authorizes the Board to grant a rent reduction for an elevator shutdown.';
+ const granted='The Board granted a rent reduction for the elevator shutdown.';
+ const conditional='If the Board finds an elevator shutdown, a rent reduction is granted.';
+ const rows=[decision('a',requested),decision('b',rule),decision('c',granted),decision('d',conditional)];
+ const evidence=assistantEvidence(rows);
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(granted,requested)),evidence,rows),/claim_not_related_to_quotes/);
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(granted,rule,'S2')),evidence,rows),/claim_not_related_to_quotes/);
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(granted,conditional,'S4')),evidence,rows),/claim_not_related_to_quotes/);
+ const supported=parseAssistantClaims(JSON.stringify(claim(granted,granted,'S3')),evidence,rows);
+ assert.equal(supported[0].evidence[0].documentId,'c');
+});
+
 test('only used decisions become answer citations; all retrieved sources remain separately labeled',async()=>{
  const {env,sqlite}=setup();const original=globalThis.fetch;
  try{

@@ -12,6 +12,7 @@ const {buildSearchScope}=loadTs('src/services/search-query-analysis.ts');
 const {addAssistantPassages,eligibleAssistantDocuments}=loadTs('src/services/assistant-passages.ts');
 const {searchBudgetEnvironment,SearchWorkBudget}=loadTs('src/services/search-work-budget.ts');
 const {search}=loadTs('src/services/search.ts');
+const {RequestQuotaError}=loadTs('src/lib/http.ts');
 const question='What happened concerning repair notice?';
 const request=(content,extra={})=>assistantChatRequestSchema.parse({messages:[{role:'user',content}],...extra});
 const filters=()=>prepareAssistantFilters(request(question));
@@ -214,6 +215,19 @@ test('a bare case number selects the full corrected decision over the earlier de
   assert.equal(first.retrievalContext.resolution,'selected_case');
   assert.deepEqual(first.citations.map(({documentId,citation})=>[documentId,citation]),[['corrected','T170945-CORRECTED-DECISION']]);
   assert.match(first.answer,/not lawful/);
+  const ruling=await runAssistantChat(env,{messages:[{role:'user',content:'What was the ruling in T170945?'}]},
+   {...context,openRouter:async()=>{throw new RequestQuotaError('Test quota reached.',60);}});
+  assert.equal(ruling.fallbackReason,'compute_limited');
+  assert.deepEqual(ruling.citations.map(row=>row.documentId),['corrected']);
+  const bare=await runAssistantChat(env,{messages:[{role:'user',content:'T170945'}]},context);
+  assert.equal(bare.model,'deterministic-named-order');
+  assert.deepEqual(bare.citations.map(row=>row.documentId),['corrected']);
+  assert.match(bare.answer,/not lawful/);
+  for (const content of ['What happened in T170945?', 'Summarize case T170945.', 'Could you summarize T170945?']) {
+   const summary=await runAssistantChat(env,{messages:[{role:'user',content}]},context);
+   assert.deepEqual(summary.citations.map(row=>row.documentId),['corrected']);
+   assert.match(summary.claims[0].evidence[0].quote,/refund|not lawful/);
+  }
   const follow=await runAssistantChat(env,{messages:[user,{role:'user',content:'What did the first case order the landlord to refund, and by when?'}],
    previousResearch:first.referenceContext},context);
   assert.equal(follow.retrievalContext.resolution,'ordinal');
@@ -251,6 +265,9 @@ test('a scoped unit date quotes its complete schedule entry from the order and i
   const first=await runAssistantChat(env,{messages:[user]});
   assert.deepEqual(first.citations.map(row=>row.documentId),['decision']);
   assert.match(first.claims[0].evidence[0].quote,/landlord may increase rent for operating and maintenance expenses/);
+  const summary=await runAssistantChat(env,{messages:[{role:'user',content:'Summarize case L150393.'}]});
+  assert.deepEqual(summary.citations.map(row=>row.documentId),['decision']);
+  assert.match(summary.claims[0].evidence[0].quote,/landlord may increase rent for operating and maintenance expenses/);
   const checked=await runAssistantChat(env,{
    messages:[user,{role:'user',content:'In that decision, when did the rent increase notice for unit #107 take effect?'}],
    previousResearch:first.referenceContext
@@ -260,9 +277,103 @@ test('a scoped unit date quotes its complete schedule entry from the order and i
   assert.equal(checked.claims[0].evidence[0].quote,clause);
   assert.equal(checked.claims[0].evidence[0].paragraphAnchor,'p2');
   assert.doesNotMatch(checked.answer,/August 1|May 2/);
+  const implicit={role:'user',content:'When did the rent increase for unit #107 take effect?'};
+  const scoped=await runAssistantChat(env,{messages:[user,implicit],previousResearch:first.referenceContext},
+   {openRouter:async()=>assert.fail('An original schedule entry does not require generation')});
+  assert.equal(scoped.retrievalContext.resolution,'pronoun');
+  assert.deepEqual(scoped.citations.map(row=>row.documentId),['decision']);
+  assert.equal(scoped.claims[0].evidence[0].quote,clause);
+  const ambiguous=await runAssistantChat(env,{messages:[user,implicit],previousResearch:{...first.referenceContext,
+   referenceDocumentIds:['decision','a-post-hearing-order']}});
+  assert.equal(ambiguous.retrievalContext.resolution,'clarification');
+  assert.deepEqual(ambiguous.citations,[]);
+  const newTopic=await runAssistantChat(env,{messages:[user,{role:'user',content:'Can you find decisions about window replacements?'}],previousResearch:first.referenceContext});
+  assert.equal(newTopic.retrievalContext.resolution,'standalone');
+  assert.deepEqual(newTopic.retrievalContext.resolvedDocumentIds,[]);
   const absent=await runAssistantChat(env,{messages:[user,{role:'user',content:'In that decision, when did the rent increase notice for unit #999 take effect?'}],
    previousResearch:first.referenceContext});
   assert.equal(absent.evidenceStatus,'no_evidence');
   assert.deepEqual(absent.citations,[]);
+ } finally {sqlite.close();}
+});
+
+test('the ordinary answer links a quote to its exact starting paragraph without expanding hydration',async()=>{
+ const {DB,sqlite}=memoryD1();try{
+  const prior='The parties appeared in a hearing to discuss the repair notice.';
+  const quote='The board found that the tenant delivered a written repair notice.';
+  await doc({DB},'a',{sections:[{canonicalKey:'findings_of_fact',heading:'Findings of Fact',order:0,paragraphs:[
+    {anchor:'sec1-p0',order:0,text:prior},{anchor:'sec1-p1',order:1,text:quote}
+  ]}]});
+  const input={messages:[{role:'user',content:'What happened to the repair notice?'}],filters:{documentIds:['a']}};
+  const result=await runAssistantChat({DB},input,{openRouter:async messages=>{
+    const evidence=JSON.parse(messages[1].content).evidence;
+    const offered=evidence.flatMap(source=>source.quotes).find(choice=>choice.text===quote);
+    assert.ok(offered);
+    assert.ok(evidence.every(source=>!('quoteSource' in source)));
+    return {model:'fixture-only',content:JSON.stringify({claims:[{text:quote,evidence:[{quoteId:offered.quoteId}]}]})};
+  }});
+  assert.equal(result.model,'fixture-only');
+  const span=result.claims[0].evidence[0];
+  assert.equal(span.quote,quote);
+  assert.equal(span.paragraphAnchor,'sec1-p1');
+  assert.match(span.citationAnchor,/#sec1-p0$/);
+  assert.ok(result.retrievedSources.every(source=>!('quoteSource' in (source.primaryAuthorityPassage??{}))));
+ }finally{sqlite.close();}
+});
+
+
+test('the named amount quotes its own operative order rather than a prior case with the same amount',async()=>{
+ const {DB,sqlite}=memoryD1();
+ try {
+  const own='The rent increase from $742.00 to $1,800.00 effective May 1, 2018 is not lawful and the base rent remains $742.00.';
+  await doc({DB},'current',{citation:'L180231',sections:[
+   {canonicalKey:'decision',heading:'DECISION',order:0,paragraphs:[{
+    anchor:'sec1-p0',order:0,text:'In the Decision in Case No. T170241, the Board ruled the rent increase from $742.00 to $1,800.00 effective March 1, 2018 was unlawfully imposed.'
+   }]},
+   {canonicalKey:'order',heading:'ORDER',order:1,paragraphs:[{anchor:'sec2-p0',order:0,text:own}]}
+  ]});
+  let modelCalls=0;
+  const result=await runAssistantChat({DB},{messages:[{role:'user',content:'What was the rent increase in L180231?'}]},
+   {openRouter:async()=>{modelCalls++;throw Error('unexpected model call');}});
+  assert.equal(modelCalls,0);
+  assert.equal(result.model,'deterministic-named-order');
+  assert.deepEqual(result.citations.map(row=>row.documentId),['current']);
+  const span=result.claims[0].evidence[0];
+  assert.equal(span.quote,own);
+  assert.equal(span.excerpt.slice(span.start,span.end),own);
+  assert.equal(span.paragraphAnchor,'sec2-p0');
+  assert.doesNotMatch(result.answer,/March 1|T170241/);
+ } finally {sqlite.close();}
+});
+
+test('a named sibling cannot borrow an operative ruling from another sibling',async()=>{
+ const {DB,sqlite}=memoryD1();
+ try {
+  await doc({DB},'sibling-a',{citation:'L200001-A',sections:[
+   {canonicalKey:'order',heading:'ORDER',order:0,paragraphs:[{
+    anchor:'sec1-p0',order:0,text:'In Decision L200001-B, the rent increase from $740.00 to $1,800.00 was not lawful.'
+   }]}
+  ]});
+  const result=await runAssistantChat({DB},{messages:[{role:'user',content:'What was the rent increase in L200001-A?'}]});
+  assert.deepEqual(result.retrievalContext.resolvedDocumentIds,['sibling-a']);
+  assert.equal(result.evidenceStatus,'no_evidence');
+  assert.deepEqual(result.citations,[]);
+  assert.doesNotMatch(result.answer,/L200001-B|1,800/);
+ } finally {sqlite.close();}
+});
+
+test('a nearby refund amount cannot answer a named rent increase question',async()=>{
+ const {DB,sqlite}=memoryD1();
+ try {
+  await doc({DB},'mixed-order',{citation:'L200101',sections:[
+   {canonicalKey:'order',heading:'ORDER',order:0,paragraphs:[{
+    anchor:'sec1-p0',order:0,text:'The Board denied the petition for a rent increase. The landlord shall refund $400.00 for water damage.'
+   }]}
+  ]});
+  const result=await runAssistantChat({DB},{messages:[{role:'user',content:'What was the rent increase in L200101?'}]});
+  assert.deepEqual(result.retrievalContext.resolvedDocumentIds,['mixed-order']);
+  assert.equal(result.evidenceStatus,'no_evidence');
+  assert.deepEqual(result.citations,[]);
+  assert.doesNotMatch(result.answer,/400|water damage/);
  } finally {sqlite.close();}
 });

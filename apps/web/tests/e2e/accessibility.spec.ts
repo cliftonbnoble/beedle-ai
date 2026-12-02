@@ -21,7 +21,7 @@ test.beforeEach(async ({ context }) => {
 test('chat deletion contains focus, cancels safely and returns focus after deletion', async ({ page }) => {
   await page.goto('/case-assistant?new=1');
   await expect(page).toHaveURL(/thread=/);
-  const composer = page.getByPlaceholder('Ask about prior decisions…');
+  const composer = page.getByRole('textbox', { name: 'Ask a question about the decisions' });
   await tabTo(page, composer); await page.keyboard.type('repair notice keyboard dialog');
   await tabTo(page, page.getByRole('button', { name: 'Send', exact: true })); await page.keyboard.press('Enter');
   const trigger = page.getByRole('button', { name: /^Delete conversation / }).first();
@@ -80,7 +80,7 @@ test('reviewer selects, edits, saves and rejects with persistent labels and keyb
 
 test('removing the conversation in another tab dismisses its stale dialog safely', async ({ page, context }) => {
   await page.goto('/case-assistant?new=1'); await expect(page).toHaveURL(/thread=/);
-  await page.getByPlaceholder('Ask about prior decisions…').fill('repair notice remote deletion');
+  await page.getByRole('textbox', { name: 'Ask a question about the decisions' }).fill('repair notice remote deletion');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Thinking', exact: true })).toHaveCount(0);
   await expect(page.getByText('Chats saved on this browser', { exact: true })).toBeVisible();

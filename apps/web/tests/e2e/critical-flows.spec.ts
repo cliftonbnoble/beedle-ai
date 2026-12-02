@@ -1,6 +1,6 @@
 import { test, expect, type Page, type BrowserContext } from '@playwright/test';
 const api = 'http://127.0.0.1:8819';
-const composer = (page: Page) => page.getByPlaceholder('Ask about prior decisions…');
+const composer = (page: Page) => page.getByRole('textbox', { name: 'Ask a question about the decisions' });
 function latch() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { promise, release }; }
 async function records(page: Page) { return page.evaluate(() => new Promise<any[]>((resolve, reject) => { const request = indexedDB.open('beedle-assistant-v2', 1); request.onerror = () => reject(request.error); request.onsuccess = () => { const db = request.result, tx = db.transaction('threads', 'readonly'), rows = tx.objectStore('threads').getAll(); tx.oncomplete = () => { db.close(); resolve(rows.result); }; tx.onerror = () => reject(tx.error); }; })); }
 async function freshChat(page: Page) { await page.goto('/case-assistant?new=1'); await expect(page).toHaveURL(/thread=/); await expect(composer(page)).toBeVisible(); await expect(page.getByText('Chats saved on this browser', { exact: true })).toBeVisible(); }
@@ -151,9 +151,9 @@ test('conflicting transcripts in two real tabs fork and each pending response fi
 
 test('provider rate-limit fallback reports its actual category and survives reload',async({page,request})=>{
  await request.post(api+'/__test/control',{data:{mode:'rate_limited'}});
- try{await freshChat(page);await send(page,'repair notice');await expect(page.getByText('The model provider is rate limited; showing retrieved excerpts.',{exact:true})).toBeVisible();
+ try{await freshChat(page);await send(page,'repair notice');await expect(page.getByText('The answer service is temporarily rate limited. You can still read the retrieved passages below.',{exact:true})).toBeVisible();
  await expect.poll(async()=>{const rows=await records(page);return rows.some(row=>row.thread?.messages.some((message:any)=>message.fallbackReason==='provider_rate_limited'));}).toBe(true);
- await page.reload();await expect(page.getByText('The model provider is rate limited; showing retrieved excerpts.',{exact:true})).toBeVisible();}
+ await page.reload();await expect(page.getByText('The answer service is temporarily rate limited. You can still read the retrieved passages below.',{exact:true})).toBeVisible();}
  finally{await request.post(api+'/__test/control',{data:{mode:'valid'}});}
 });
 

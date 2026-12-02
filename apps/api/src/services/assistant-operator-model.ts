@@ -13,9 +13,11 @@ export const assistantOperatorOrigins = {
   preview: 'https://beedle-upload-staging.clifton23.workers.dev'
 } as const;
 
-const budgetPolicy = JSON.stringify({
-  llm:{perMinute:6,perDay:24}, embedding:{perMinute:1,perDay:1}, vector_write:{perMinute:1,perDay:1}
-});
+// Each primary or fallback attempt counts against these shared limits.
+const modelAttempts = {
+  production: {perMinute:12, perDay:48},
+  preview: {perMinute:6, perDay:24}
+} as const;
 
 export async function assistantOperatorModelRoute(
   env: AssistantOperatorModelEnv, target: keyof typeof assistantOperatorOrigins
@@ -28,5 +30,8 @@ export async function assistantOperatorModelRoute(
   } catch {
     throw new ServiceUnavailableError('Assistant budget storage is unavailable');
   }
+  const budgetPolicy = JSON.stringify({
+    llm:modelAttempts[target], embedding:{perMinute:1,perDay:1}, vector_write:{perMinute:1,perDay:1}
+  });
   return {apiKey, budget: {APP_ENV:target, DB, COMPUTE_BUDGETS_JSON:budgetPolicy}};
 }
