@@ -133,6 +133,7 @@ jobs:
           BEEDLE_RELEASE_BINDINGS_FILE: ${{ runner.temp }}/release-bindings.json
           BEEDLE_RELEASE_SMOKE_PLAN: ${{ runner.temp }}/release-plan.json
           BEEDLE_PREVIEW_EVIDENCE: ${{ runner.temp }}/preview-evidence/release-report.json
+          BEEDLE_PREVIOUS_DEPLOYMENT: ${{ runner.temp }}/previous-deployment-private.json
           BEEDLE_RELEASE_REPORT: ${{ runner.temp }}/release-report.json
         run: |
           if [ "$TARGET" = "preview" ]; then
