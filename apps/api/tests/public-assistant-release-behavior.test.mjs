@@ -72,7 +72,7 @@ test('protected Assistant release verifies anonymous chat and its source using t
 test('public Assistant smoke rejects wrong or fallback citations and suppresses response contents', async () => {
     for (const [phase, change] of [
         ['cited_model_answer', result => { result.fallbackReason = 'PRIVATE_EXCERPT'; }],
-        ['cited_model_answer', result => { result.evidenceCorpusRevision = '8'; }],
+        ['corpus_revision_mismatch', result => { result.evidenceCorpusRevision = '8'; }],
         ['citation_link', result => { result.citations[0].sourceLink = 'https://foreign.example/PRIVATE_EXCERPT'; }],
         ['claim_evidence', result => { result.claims[0].evidence[0].documentId = 'PRIVATE_EXCERPT'; }]
     ]) {
@@ -84,12 +84,30 @@ test('public Assistant smoke rejects wrong or fallback citations and suppresses 
     await assert.rejects(() => publicAssistantSmoke({ ...fixture().options, canary: { ...publicAssistantCanary(plan), sha256: '0'.repeat(64) } }), /original_digest/);
 });
 
-test('an exact decision search asks for the disposition without adding topical terms', () => {
+test('the released named-case smoke plan asks about a procedural notice', () => {
     const namedPlan = structuredClone(plan);
     for (const query of ['L12345-CORRECTED-DECISION', '"L12345-CORRECTED-DECISION"']) {
         namedPlan.cases[2].query = query;
-        assert.equal(publicAssistantCanary(namedPlan).question, 'What did L12345-CORRECTED-DECISION decide?');
+        assert.deepEqual(publicAssistantCanary(namedPlan), {
+            documentId, sha256, question: 'What notice did L12345-CORRECTED-DECISION describe?', fact: 'notice'
+        });
     }
+});
+
+test('procedural notice smoke requires an affirmative cited model result and reports abstention safely', async () => {
+    const canary = { ...publicAssistantCanary(plan), fact: 'notice' };
+    assert.deepEqual(await publicAssistantSmoke({ ...fixture().options, canary }), { version: 1, passed: true });
+
+    const abstention = fixture();
+    Object.assign(abstention.result, { answer: 'PRIVATE_BODY', evidenceStatus: 'no_evidence', claims: [], citations: [], fallbackReason: 'no_evidence' });
+    await assert.rejects(() => publicAssistantSmoke({ ...abstention.options, canary }), error =>
+        /model_abstained, model=openai\/gpt-5-mini, fallback=no_evidence.*procedural notice canary/.test(error.message) && !error.message.includes('PRIVATE_BODY'));
+    assert.ok(abstention.calls.every(([route]) => route !== sourcePath));
+
+    const unrelated = fixture();
+    Object.assign(unrelated.result.claims[0].evidence[0], { quote: 'The hearing took place.', excerpt: 'The hearing took place.' });
+    await assert.rejects(() => publicAssistantSmoke({ ...unrelated.options, canary }), /notice_evidence_missing.*procedural notice canary/);
+    assert.ok(unrelated.calls.every(([route]) => route !== sourcePath));
 });
 
 test('release preview proof requires the exact protected commit and successful public smoke', () => {
