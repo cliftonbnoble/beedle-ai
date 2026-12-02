@@ -717,18 +717,20 @@ export function lexicalScore(
   if (terms.length === 0) return 0;
   const lower = precomputed?.normalizedText ?? normalize(text);
   const normalizedQuery = precomputed?.normalizedQuery ?? normalizeWhitespace(normalize(query || ""));
-  const exactPhraseHit = terms.length >= 2 && normalizedQuery ? containsWholeWord(lower, normalizedQuery) : false;
+  const exactPhraseHit = terms.length >= 2 && containsWholeWord(lower, normalizedQuery, { normalizedText: lower });
   let hits = 0;
   let occurrences = 0;
   for (const term of terms) {
     const variants = phraseConceptVariantsForToken(term);
-    const matchedVariants = variants.filter((variant) => containsWholeWord(lower, variant));
-    if (matchedVariants.length > 0) {
+    let termOccurrences = 0;
+    for (const variant of variants) {
+      const normalizedVariant = normalize(variant);
+      if (normalizedVariant)
+        termOccurrences += lower.match(wholeWordCountRegex(normalizedVariant))?.length ?? 0;
+    }
+    if (termOccurrences > 0) {
       hits += 1;
-      occurrences += matchedVariants.reduce((sum, variant) => {
-        const pattern = wholeWordCountRegex(normalize(variant));
-        return sum + (lower.match(pattern)?.length || 0);
-      }, 0);
+      occurrences += termOccurrences;
     }
   }
   const coverage = hits / terms.length;
