@@ -901,6 +901,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         .assistant-toolbar {
           display: grid;
           grid-template-columns: minmax(0, 1fr) auto;
+          align-content: start;
           align-items: start;
           gap: 0.35rem 0.65rem;
           padding: 0.4rem 0.65rem;

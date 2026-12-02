@@ -24,12 +24,19 @@ async function send(page: Page, question: string) {
 test.beforeEach(async ({ context }) => { await localOnly(context); });
 
 test("a fresh phone can edit a starter with the keyboard and send without filters", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 780 });
   await page.goto("/case-assistant");
   await expect(page).toHaveURL(/thread=thread-/);
   const input = composer(page);
-  await expect(input).toBeInViewport({ ratio: 0.9 });
-  await expect(page.getByText("All published decisions", { exact: true })).toBeVisible();
+  const filters = page.locator("summary").filter({ hasText: /^Research filters$/ });
+  const scope = page.getByText("All published decisions", { exact: true });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 780 });
+    await expect(input).toBeInViewport({ ratio: 0.9 });
+    await expect(scope).toBeVisible();
+    const filterBox = (await filters.boundingBox())!;
+    const scopeBox = (await scope.boundingBox())!;
+    expect(scopeBox.y - (filterBox.y + filterBox.height)).toBeLessThan(24);
+  }
   await expect(page.getByRole("textbox", { name: "Judge filters" })).toBeHidden();
 
   const starter = "What kinds of repair problems have led to rent reductions?";
