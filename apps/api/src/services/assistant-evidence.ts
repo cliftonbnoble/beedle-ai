@@ -209,9 +209,9 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
  });
 }
 
-export function extractiveAssistantClaims(evidence:AssistantEvidence[]):AssistantChatResponse['claims'] {
+export function extractiveAssistantClaims(evidence:AssistantEvidence[], onePerDecision=true):AssistantChatResponse['claims'] {
  const seen=new Set<string>();
- return evidence.filter(source=>{if(seen.has(source.documentId))return false;seen.add(source.documentId);return true;}).slice(0,5).map((source,index)=>({
+ return evidence.filter(source=>{if(onePerDecision && seen.has(source.documentId))return false;seen.add(source.documentId);return true;}).slice(0,5).map((source,index)=>({
   id:`C${index+1}`,text:source.text,status:'source_excerpt' as const,flags:['relevance_requires_review'],evidence:[{
    evidenceId:source.id,documentId:source.documentId,chunkId:source.chunkId,sectionLabel:source.sectionLabel,citationAnchor:source.citationAnchor,
    paragraphAnchor:source.paragraphAnchor,quote:source.text,excerpt:source.text,start:0,end:source.text.length,

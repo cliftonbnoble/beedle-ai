@@ -1,7 +1,9 @@
+import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison } from './assistant-comparison';
+import { asksConstructionExtensionRuling } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
-import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
-import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, asksAssistantDispositionComparison, assistantDecisionHasDisposition, assistantRentNoticeUnit } from "./assistant-passages";
-import { assistantEvidence, assistantQuoteChoices, validateAssistantQuoteClaims, extractiveAssistantClaims, parseAssistantClaims, renderAssistantClaims, AssistantEvidenceError, type AssistantDecision, type AssistantQuoteChoice, type AssistantEvidence } from "./assistant-evidence";
+import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
+import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, assistantComparisonPassageMatches, assistantDecisionHasDisposition, assistantBareCaseQuestion, assistantRentNoticeUnit } from "./assistant-passages";
+import { assistantAdjudicatedOutcomes, assistantGeneralProvision, assistantPartyRequest, completeAssistantSentences, isAssistantOrderSection, assistantEvidence, assistantQuoteChoices, validateAssistantQuoteClaims, extractiveAssistantClaims, parseAssistantClaims, renderAssistantClaims, AssistantEvidenceError, type AssistantDecision, type AssistantQuoteChoice, type AssistantEvidence } from "./assistant-evidence";
 import { searchBudgetEnvironment } from "./search-work-budget";
 import { searchCorpusRevision } from "./search-sessions";
 import { RequestConflictError, RequestQuotaError, RequestValidationError, ServiceUnavailableError } from "../lib/http";
@@ -60,11 +62,11 @@ function groupTopDecisions(results: SearchResponse["results"], limit: number): A
 }
 
 async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:string,limit:number,corpusMode:SearchRequest["corpusMode"],runSearch:typeof search) {
-  const request=searchRequestSchema.parse({query:plan.query,limit:Math.max(24,limit*4),snippetMaxLength:360,corpusMode,filters:plan.filters});
   const focused=Boolean(plan.filters.documentIds?.length);
   const requestedDisposition=requestedAssistantDisposition(question,focused);
   const compareDispositions=!focused && asksAssistantDispositionComparison(question);
-  const discoveryDisposition=requestedDisposition==='favorable' && /\brent reductions?\b|\breductions? in (?:the )?rent\b/i.test(question)
+  const request=searchRequestSchema.parse({query:compareDispositions ? assistantComparisonTopic(question) ?? plan.query : plan.query,limit:Math.max(24,limit*4),snippetMaxLength:360,corpusMode,filters:plan.filters});
+  const discoveryDisposition=compareDispositions && assistantComparisonTopic(question) ? 'opposed_rent_reduction' : requestedDisposition==='favorable' && /\brent reductions?\b|\breductions? in (?:the )?rent\b/i.test(question)
     ? 'rent_reduction' : requestedDisposition ?? undefined;
   const assistantPreferOlder=!focused && (/\b(?:older|earlier|historical|historic|oldest)\s+(?:published\s+)?(?:cases|decisions|examples|rulings)\b/i.test(question)
     || /\b(?:cases|decisions|examples|rulings)\s+(?:from|dating (?:back )?to)\s+(?:earlier years|earlier decades|the (?:19|20)\d0s)\b/i.test(question));
@@ -73,7 +75,7 @@ async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:st
   const noticeUnit = plan.filters.documentIds?.length === 1 ? assistantRentNoticeUnit(question) : undefined;
   const screen = async (batch:AssistantDecision[]) => {
     const enriched=await addAssistantPassages(env,request,question,batch,noticeUnit);
-    return noticeUnit ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
+    return noticeUnit || (!focused && asksConstructionExtensionRuling(question)) ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
   };
   const decisions=await screen(shortlist.slice(0,limit));
   if((decisions.length<limit || compareDispositions) && shortlist.length>limit) {
@@ -82,8 +84,7 @@ async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:st
   if(compareDispositions) {
     const favorable=decisions.find(decision => assistantDecisionHasDisposition(decision,'favorable'));
     const unfavorable=decisions.find(decision => assistantDecisionHasDisposition(decision,'unfavorable'));
-    if(!favorable || !unfavorable || (limit<2 && favorable!==unfavorable))return {decisions:[],noticeUnit};
-    const representative=new Set([favorable,unfavorable]);
+    const representative=new Set([favorable,unfavorable].filter((decision):decision is AssistantDecision=>Boolean(decision)).slice(0,limit));
     for(const decision of decisions) {
       if(representative.size>=limit)break;
       representative.add(decision);
@@ -225,6 +226,42 @@ export async function callAssistantModel(params: {
   }
 }
 
+function namedAssistantPassages(decision:AssistantDecision, requestedCase:string):AssistantDecision {
+  const selected=assistantCaseCitations(decision.citation)[0] ?? requestedCase;
+  const stripDocumentType=(citation:string) => citation.replace(/-(?:CORRECTED-DECISION|DECISION)$/,'');
+  const allowAliases=/^(?:[LT]\d{5,9}|M\d{3}-\d{2}[A-Z]?)$/.test(requestedCase)
+    && stripDocumentType(selected)===requestedCase;
+  const ownsPassage=(passage:AssistantDecision['matchedPassage']) => passage &&
+    assistantCaseCitations(passage.snippet).every(citation=>citation===selected
+      || (allowAliases && stripDocumentType(citation)===requestedCase));
+  return {...decision,
+    primaryAuthorityPassage:ownsPassage(decision.primaryAuthorityPassage) ? decision.primaryAuthorityPassage : undefined,
+    supportingFactPassage:ownsPassage(decision.supportingFactPassage) ? decision.supportingFactPassage : undefined,
+    matchedPassage:ownsPassage(decision.matchedPassage) ? decision.matchedPassage : undefined,
+    additionalPassages:decision.additionalPassages?.filter(ownsPassage)};
+}
+
+const namedMoneyLinks:Record<string,RegExp> = {
+  'rent increase':/\brent increase\s+(?:(?:to|by|of|in the amount of)\s+)?\$\d|\brent (?:is|was|shall be) increased (?:to|by) \$\d|\brent (?:increase|(?:is|was|shall be) increased) from \$[\d,.]+ to \$\d/i,
+  'rent reduction':/\brent reduction\s+(?:(?:of|by|in the amount of)\s+)?\$\d|\brent (?:is|was|shall be) reduced (?:to|by) \$\d|\brent (?:reduction|(?:is|was|shall be) reduced) from \$[\d,.]+ to \$\d/i,
+  refund:/\brefund(?:ed)?\s+(?:(?:of|in the amount of|the tenant)\s+)?\$\d/i
+};
+
+function namedAssistantOrderClaims(decisions:AssistantDecision[], amountKind?:string):AssistantChatResponse["claims"] {
+  const orders=assistantEvidence(decisions).filter(source=>isAssistantOrderSection(source.sectionLabel));
+  if(!amountKind)return extractiveAssistantClaims(orders.filter(source=>
+    assistantAdjudicatedOutcomes(source.text,true).size>0).slice(0,2),false);
+  return orders.flatMap(source=>{
+    const sentence=completeAssistantSentences(source.text).find(({text})=>
+      namedMoneyLinks[amountKind]?.test(text) && !/\b(?:if|unless|whenever|in the event)\b/i.test(text)
+      && !assistantGeneralProvision(text) && !assistantPartyRequest(text)
+      && (assistantAdjudicatedOutcomes(text,true).size>0 || /\b(?:is|was) (?:not authorized|null and void)\b/i.test(text)));
+    if(!sentence)return [];
+    return extractiveAssistantClaims([source]).map(claim=>({...claim,text:sentence.text,
+      evidence:claim.evidence.map(span=>({...span,quote:sentence.text,start:sentence.start,end:sentence.end}))}));
+  }).slice(0,2).map((claim,index)=>({...claim,id:`C${index+1}`}));
+}
+
 export async function runAssistantChat(env: Env, input: unknown, context: AssistantContext = {}, runSearch:typeof search=search): Promise<AssistantChatResponse> {
   context = { ...context, deadlineAt: Math.min(context.deadlineAt ?? Infinity, Date.now() + 40_000) };
   const parsed = assistantChatRequestSchema.parse(input);
@@ -268,20 +305,40 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     const eligible=await eligibleAssistantDocuments(snapshotEnv,eligibility,plan.filters.documentIds);
     if(eligible.length!==plan.filters.documentIds.length)return clarify("A focused decision is unavailable within the current published/approved scope and filters. Change the focus or filters.");
   }
-  const { decisions, noticeUnit }=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch);
+  const { decisions:retrieved, noticeUnit }=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch);
+  const namedCase=namedCases.length===1 && retrieved.length===1 ? namedCases[0] : undefined;
+  const amountKind=namedCase ? /^\s*(?:what|how much) (?:was|is) (?:the )?(rent increase|rent reduction|refund) (?:in|for)\s*(?:(?:case|decision)\s*)?[?.!]*$/i
+    .exec(withoutAssistantCaseCitations(question))?.[1]?.toLowerCase() : undefined;
+  const decisions=namedCase && (assistantBareCaseQuestion(question) || amountKind) ? retrieved.map(decision=>namedAssistantPassages(decision,namedCase)) : retrieved;
   const preservedIds=plan.preserveReferences ? parsed.previousResearch?.referenceDocumentIds : undefined;
   const unrepresented=(plan.filters.documentIds||[]).filter(id=>!decisions.some(row=>row.documentId===id));
   const evidenceCapturedAt=new Date().toISOString();
   const scopeLabel = assistantScopeLabel(plan.filters);
-  const llm = noticeUnit ? (() => {
+  const ownOrderClaims=namedCase && (assistantBareCaseQuestion(question) || amountKind)
+    ? namedAssistantOrderClaims(decisions,amountKind) : [];
+  let llm = noticeUnit ? (() => {
     const claims = extractiveAssistantClaims(assistantEvidence(decisions));
     const answer = claims.length
       ? `Effective date in the cited order: ${claims[0]!.text} [${claims[0]!.evidence[0]!.evidenceId}]`
       : 'No unambiguous effective date for this unit was found in the retrieved orders.';
     return { answer, claims, model: 'deterministic-order-schedule', fallbackReason: claims.length ? undefined : 'no_evidence' };
-  })() : await callAssistantModel({env,scopeLabel,messages:contextWindow.messages,decisions,context,
+  })() : ownOrderClaims.length ? {
+    answer:renderAssistantClaims(ownOrderClaims,true,scopeLabel),claims:ownOrderClaims,model:'deterministic-named-order',fallbackReason:undefined
+  } : amountKind ? {
+    answer:"I couldn’t find an operative sentence in the retrieved order that states the requested amount.",
+    claims:[],model:'deterministic-named-order',fallbackReason:'no_evidence'
+  } : await callAssistantModel({env,scopeLabel,messages:contextWindow.messages,decisions,context,
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
+  if(!noticeUnit && asksAssistantDispositionComparison(question)) {
+    const {claims,missing}=completeAssistantComparison(llm.claims,decisions,assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length)));
+    const unavailable=missing.length===2 ? 'The retrieved passages did not establish either side of this comparison.'
+      : missing.length ? `The retrieved passages did not establish the ${missing[0]==='favorable' ? 'granted' : 'denied'} side of this comparison.` : '';
+    const bothExtractive=claims.every(claim=>claim.status==='source_excerpt');
+    llm={...llm,claims,model:bothExtractive && claims.length ? 'grounded-extractive-fallback' : llm.model,
+      answer:claims.length ? [renderAssistantClaims(claims,bothExtractive,scopeLabel),unavailable].filter(Boolean).join('\n\n') : unavailable,
+      fallbackReason:claims.length ? (llm.fallbackReason==='no_evidence' ? undefined : llm.fallbackReason) : llm.fallbackReason ?? 'no_evidence'};
+  }
   if(await searchCorpusRevision(snapshotEnv)!==capturedRevision)throw new RequestConflictError("The evidence corpus changed while answering. Retry against the current decisions.");
   const used=new Set(llm.claims.flatMap(claim=>claim.evidence.map(span=>span.documentId)));
   // Fresh numbers follow the answer, then include the remaining retrieved
@@ -300,7 +357,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     retrievalContext:{query:plan.query,queryTruncated:plan.queryTruncated,resolution:plan.resolution,resolvedDocumentIds:plan.filters.documentIds||[],
       unrepresentedDocumentIds:unrepresented,scopeChanged:plan.scopeChanged,clarification:null,retainedMessages:contextWindow.messages.length,
       retainedChars:contextWindow.retainedChars,requestMessagesOmitted:contextWindow.omittedMessages},
-    evidenceStatus:llm.claims.length?(noticeUnit || llm.model==="grounded-extractive-fallback"?"retrieved_excerpts":"unverified_claims"):"no_evidence",
+    evidenceStatus:llm.claims.length?(noticeUnit || llm.model==="grounded-extractive-fallback" || llm.model==="deterministic-named-order"?"retrieved_excerpts":"unverified_claims"):"no_evidence",
     citations:sourceRows.filter(source=>used.has(source.documentId)),retrievedSources:llm.claims.length?sourceRows:[],scopeLabel,
     model:llm.model,fallbackReason:llm.fallbackReason??null,retrievedCount:decisions.length
   });

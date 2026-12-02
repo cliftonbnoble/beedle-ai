@@ -219,6 +219,10 @@ test('a bare case number selects the full corrected decision over the earlier de
    {...context,openRouter:async()=>{throw new RequestQuotaError('Test quota reached.',60);}});
   assert.equal(ruling.fallbackReason,'compute_limited');
   assert.deepEqual(ruling.citations.map(row=>row.documentId),['corrected']);
+  const bare=await runAssistantChat(env,{messages:[{role:'user',content:'T170945'}]},context);
+  assert.equal(bare.model,'deterministic-named-order');
+  assert.deepEqual(bare.citations.map(row=>row.documentId),['corrected']);
+  assert.match(bare.answer,/not lawful/);
   for (const content of ['What happened in T170945?', 'Summarize case T170945.', 'Could you summarize T170945?']) {
    const summary=await runAssistantChat(env,{messages:[{role:'user',content}]},context);
    assert.deepEqual(summary.citations.map(row=>row.documentId),['corrected']);
@@ -315,4 +319,61 @@ test('the ordinary answer links a quote to its exact starting paragraph without 
   assert.match(span.citationAnchor,/#sec1-p0$/);
   assert.ok(result.retrievedSources.every(source=>!('quoteSource' in (source.primaryAuthorityPassage??{}))));
  }finally{sqlite.close();}
+});
+
+
+test('the named amount quotes its own operative order rather than a prior case with the same amount',async()=>{
+ const {DB,sqlite}=memoryD1();
+ try {
+  const own='The rent increase from $742.00 to $1,800.00 effective May 1, 2018 is not lawful and the base rent remains $742.00.';
+  await doc({DB},'current',{citation:'L180231',sections:[
+   {canonicalKey:'decision',heading:'DECISION',order:0,paragraphs:[{
+    anchor:'sec1-p0',order:0,text:'In the Decision in Case No. T170241, the Board ruled the rent increase from $742.00 to $1,800.00 effective March 1, 2018 was unlawfully imposed.'
+   }]},
+   {canonicalKey:'order',heading:'ORDER',order:1,paragraphs:[{anchor:'sec2-p0',order:0,text:own}]}
+  ]});
+  let modelCalls=0;
+  const result=await runAssistantChat({DB},{messages:[{role:'user',content:'What was the rent increase in L180231?'}]},
+   {openRouter:async()=>{modelCalls++;throw Error('unexpected model call');}});
+  assert.equal(modelCalls,0);
+  assert.equal(result.model,'deterministic-named-order');
+  assert.deepEqual(result.citations.map(row=>row.documentId),['current']);
+  const span=result.claims[0].evidence[0];
+  assert.equal(span.quote,own);
+  assert.equal(span.excerpt.slice(span.start,span.end),own);
+  assert.equal(span.paragraphAnchor,'sec2-p0');
+  assert.doesNotMatch(result.answer,/March 1|T170241/);
+ } finally {sqlite.close();}
+});
+
+test('a named sibling cannot borrow an operative ruling from another sibling',async()=>{
+ const {DB,sqlite}=memoryD1();
+ try {
+  await doc({DB},'sibling-a',{citation:'L200001-A',sections:[
+   {canonicalKey:'order',heading:'ORDER',order:0,paragraphs:[{
+    anchor:'sec1-p0',order:0,text:'In Decision L200001-B, the rent increase from $740.00 to $1,800.00 was not lawful.'
+   }]}
+  ]});
+  const result=await runAssistantChat({DB},{messages:[{role:'user',content:'What was the rent increase in L200001-A?'}]});
+  assert.deepEqual(result.retrievalContext.resolvedDocumentIds,['sibling-a']);
+  assert.equal(result.evidenceStatus,'no_evidence');
+  assert.deepEqual(result.citations,[]);
+  assert.doesNotMatch(result.answer,/L200001-B|1,800/);
+ } finally {sqlite.close();}
+});
+
+test('a nearby refund amount cannot answer a named rent increase question',async()=>{
+ const {DB,sqlite}=memoryD1();
+ try {
+  await doc({DB},'mixed-order',{citation:'L200101',sections:[
+   {canonicalKey:'order',heading:'ORDER',order:0,paragraphs:[{
+    anchor:'sec1-p0',order:0,text:'The Board denied the petition for a rent increase. The landlord shall refund $400.00 for water damage.'
+   }]}
+  ]});
+  const result=await runAssistantChat({DB},{messages:[{role:'user',content:'What was the rent increase in L200101?'}]});
+  assert.deepEqual(result.retrievalContext.resolvedDocumentIds,['mixed-order']);
+  assert.equal(result.evidenceStatus,'no_evidence');
+  assert.deepEqual(result.citations,[]);
+  assert.doesNotMatch(result.answer,/400|water damage/);
+ } finally {sqlite.close();}
 });

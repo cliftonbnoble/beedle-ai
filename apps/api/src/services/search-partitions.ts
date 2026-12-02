@@ -15,7 +15,7 @@ import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contra
 
 type Input=SearchRequest&{queryType?:SearchContext['queryType']};
 type Snapshot=Awaited<ReturnType<typeof runSearchInternal>>;
-export type AssistantDiscoveryDisposition = 'favorable' | 'unfavorable' | 'rent_reduction';
+export type AssistantDiscoveryDisposition = 'favorable' | 'unfavorable' | 'rent_reduction' | 'opposed_rent_reduction';
 const dispositionTerms: Record<AssistantDiscoveryDisposition,string[]> = {
   favorable:['is granted','was granted','board grants','board granted','hereby granted','is awarded','was awarded','rent be reduced','rent is reduced'],
   unfavorable:[
@@ -26,7 +26,8 @@ const dispositionTerms: Record<AssistantDiscoveryDisposition,string[]> = {
   rent_reduction:[
     'rent is reduced','rent be reduced','rent shall be reduced','rent was reduced','rent reduced by','reduced by',
     'rent reduction of','rent reduction in the amount','granted a rent reduction','awarded a rent reduction','reduce the rent'
-  ]
+  ],
+  opposed_rent_reduction:['no rent reduction','no reduction in base rent','no reduction of rent','claim is denied','rent reduction is denied']
 };
 
 export async function mapPartitions<T, R>(parts: readonly T[], run: (part: T) => Promise<R>) {
