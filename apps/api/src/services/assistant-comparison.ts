@@ -3,6 +3,8 @@ import { assistantAdjudicatedOutcomes, assistantEvidence, assistantGeneralProvis
     assistantQuoteChoices, completeAssistantSentences, isAssistantOrderSection, parseAssistantClaims, AssistantEvidenceError, type AssistantDecision } from './assistant-evidence';
 import { assistantCaseCitations } from './assistant-retrieval-plan';
 import { isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel } from './search-query-analysis';
+import { meaningfulPhraseTokens, phraseConceptVariantsForToken } from './search-concepts';
+import { containsWholeWord, normalize } from './search-text';
 
 const favorable = /\b(?:granted|awarded|approved|reduced (?:the |their |his |her )?rent|led to (?:a )?rent reduction|rent (?:was |is )?reduced|won (?:the|that|their) claim)\b/i;
 const unfavorable = /\b(?:denied|dismissed|rejected|lost (?:the|that|their|his|her) (?:claim|case|petition))\b/i;
@@ -17,6 +19,43 @@ export function assistantComparisonTopic(question:string) {
     // A second example referring to "that claim" shares the first example's issue.
     return /^(?:compare|contrast) (?:a|one) (?:case|decision|ruling) (?:where|in which) (.+?)\s+(?:reduced (?:the |their |his |her )?rent|led to (?:a )?rent reduction)\s+(?:with|and|against|versus)\s+(?:(?:one|another|a case)\s+(?:where|in which)\s+)?(?:(?:the )?(?:tenant|petitioner|applicant|landlord|owner)\s+lost\s+(?:the same|that) (?:case|claim|petition)|(?:that|the same) (?:case|claim|petition) was (?:denied|dismissed|rejected))[.!?]?$/i.exec(question.trim())?.[1]
         ?.replace(/^(?:losing|loss of)\s+/i,'');
+}
+
+const rentReductionAction=/\b(?:rent (?:is|was|shall (?:continue to )?be|will (?:continue to )?be|must be) reduced|(?:granted|awarded|approved|ordered) (?:an? |the )?(?:ongoing )?rent reduction|rent reduction (?:is|was) (?:hereby )?(?:ordered|awarded|granted)|reduc(?:ed|es) (?:the |their |his |her )?rent)\b/i;
+const contrastedReason=/;|,\s*not\b|\b(?:rather than|instead of|as opposed to|but|whereas|except(?: for)?|excluding|not (?:for|because of|due to))\b/i;
+
+function rentReductionReasons(text:string) {
+    return completeAssistantSentences(text).flatMap(({text:sentence})=>{
+        const award=rentReductionAction.exec(sentence);
+        if(!award)return [];
+        const tail=sentence.slice(award.index+award[0].length).split(contrastedReason,1)[0]!;
+        const reasons=tail.split(/,?\s+and by (?:another )?\$/i).flatMap(part=>{
+            // A separate amount can have its own repair condition. A time
+            // period does not state a different reason for that amount.
+            const cause=/\b(?:because(?: of)?|due to|as a result of|for(?!\s+(?:(?:the\s+)?(?:months?|weeks?|days?|period)\b|\d)))\s+(.+?)(?=\buntil\b|$)/i.exec(part)?.[1];
+            const condition=/\buntil\s+(.+)$/i.exec(part)?.[1];
+            return cause ? [cause] : condition ? [condition] : [];
+        });
+        if(reasons.length)return reasons;
+        const leadingCause=/^(?:because(?: of)?|due to|as a result of)\s+([^,]+),/i.exec(sentence.slice(0,award.index))?.[1];
+        return leadingCause ? [leadingCause] : [];
+    });
+}
+
+// Explicit requests for examples of granted rent relief are different from
+// open-ended questions about what happened to a particular claim.
+export function positiveRentExampleMatcher(question:string) {
+    if(unfavorable.test(question))return undefined;
+    const topic=/\b(?:cases?|decisions?|examples?|rulings?) (?:that|where|in which) (?:(?:(?:the (?:board|judge|alj)) )?(?:reduced (?:the |their )?rent|(?:granted|awarded) (?:an? |the )?rent reductions?)|(?:the )?rent (?:was|is) reduced) (?:for|because of|due to) (.+?)[?.!]*$/i
+        .exec(question.replace(/\s+/g,' ').trim())?.[1];
+    if(!topic)return undefined;
+    const alternatives=topic.split(/\s+or\s+/i).map(issue=>meaningfulPhraseTokens(issue).map(phraseConceptVariantsForToken));
+    if(alternatives.length>4 || alternatives.some(issue=>!issue.length))return undefined;
+    return (text:string)=>rentReductionReasons(text).some(reason=>{
+        const normalized=normalize(reason);
+        return alternatives.some(issue=>issue.every(variants=>variants.some(term=>
+            containsWholeWord(normalized,term,{normalizedText:normalized}))));
+    });
 }
 
 export type ComparisonSide = 'favorable'|'unfavorable';
@@ -69,7 +108,8 @@ export function comparisonBasisExcerpt(chunk:string,ruling:string,onTopic:(text:
     return combined;
 }
 
-export function completeAssistantComparison(claims:AssistantChatResponse['claims'],decisions:AssistantDecision[],onTopic:(text:string)=>boolean) {
+export function completeAssistantComparison(claims:AssistantChatResponse['claims'],decisions:AssistantDecision[],onTopic:(text:string)=>boolean,
+    requiredSides:readonly ComparisonSide[]=['favorable','unfavorable']) {
     const evidence=assistantEvidence(decisions);
     const sources=new Map(evidence.map(source=>[source.id,source]));
     const rulings=assistantQuoteChoices(evidence).flatMap(choice=>{
@@ -87,7 +127,7 @@ export function completeAssistantComparison(claims:AssistantChatResponse['claims
     const verified=claims.filter(claim=>claim.status==='unverified');
     const chosen:AssistantChatResponse['claims']=[];
     const representedSides=new Set<ComparisonSide>();
-    for(const side of ['favorable','unfavorable'] as const) {
+    for(const side of requiredSides) {
         const represented=new Set(chosen.flatMap(claim=>claim.evidence.map(span=>span.documentId)));
         const candidates=rulings.filter(item=>item.side===side && !represented.has(item.source.documentId));
         const existing=verified.find(claim=>assistantComparisonSide(claim.text)===side && !chosen.includes(claim)
@@ -112,6 +152,6 @@ export function completeAssistantComparison(claims:AssistantChatResponse['claims
             }
         }
     }
-    const missing=(['favorable','unfavorable'] as const).filter(side=>!representedSides.has(side));
+    const missing=requiredSides.filter(side=>!representedSides.has(side));
     return {claims:chosen.map((claim,index)=>({...claim,id:`C${index+1}`})),missing};
 }

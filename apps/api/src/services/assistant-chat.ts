@@ -1,4 +1,4 @@
-import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison } from './assistant-comparison';
+import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
 import { asksConstructionExtensionRuling } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
 import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
@@ -330,9 +330,12 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   } : await callAssistantModel({env,scopeLabel,messages:contextWindow.messages,decisions,context,
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
-  if(!noticeUnit && asksAssistantDispositionComparison(question)) {
-    const {claims,missing}=completeAssistantComparison(llm.claims,decisions,assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length)));
-    const unavailable=missing.length===2 ? 'The retrieved passages did not establish either side of this comparison.'
+  const positiveExample=!plan.filters.documentIds?.length && positiveRentExampleMatcher(question);
+  if(!noticeUnit && (asksAssistantDispositionComparison(question) || positiveExample)) {
+    const onTopic=positiveExample || assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length));
+    const {claims,missing}=completeAssistantComparison(llm.claims,decisions,onTopic,positiveExample ? ['favorable'] : undefined);
+    const unavailable=positiveExample && missing.length ? 'The retrieved passages did not establish a rent reduction for the requested issue.'
+      : missing.length===2 ? 'The retrieved passages did not establish either side of this comparison.'
       : missing.length ? `The retrieved passages did not establish the ${missing[0]==='favorable' ? 'granted' : 'denied'} side of this comparison.` : '';
     const bothExtractive=claims.every(claim=>claim.status==='source_excerpt');
     llm={...llm,claims,model:bothExtractive && claims.length ? 'grounded-extractive-fallback' : llm.model,

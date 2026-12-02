@@ -1,3 +1,4 @@
+import { assistantOwnExcerpt } from './assistant-provenance';
 import { assistantComparisonSide, comparisonBasisExcerpt, assistantOwnComparisonSide, assistantComparisonTopic, asksAssistantDispositionComparison } from './assistant-comparison';
 import type { Env } from '../lib/types';
 import type { SearchRequest } from '@beedle/shared';
@@ -287,17 +288,19 @@ function dispositionRank(text:string,label:string) {
 
 function completePassage(chunk:string,snippet:string,terms:string[],disposition:boolean,label:string,filing:string|null,requested:RequestedDisposition|'comparison',wholeOrder:boolean,citation:string) {
     if(/\|[^|\n]+\|/.test(chunk) || (/^\s*table\b/i.test(label) && /(?:\$[\d.,]+\s*){3}/.test(chunk)))return undefined;
+    const isOwnExcerpt=assistantOwnExcerpt(chunk,citation,isOrderSection(label));
     if(filing!==null) {
         const text=chunk.replace(/\s+/g,' ').trim();
-        return completeAssistantSentences(text).find(sentence => sentence.text.length<=1200 && matchesFilingDate(sentence.text,filing))?.text;
+        return completeAssistantSentences(text).find(sentence => sentence.text.length<=1200 && isOwnExcerpt(sentence.text) && matchesFilingDate(sentence.text,filing))?.text;
     }
     const aligned=alignAssistantExcerpt(chunk,snippet);
-    if(aligned && !disposition)return aligned;
+    const ownAligned=aligned && isOwnExcerpt(aligned) ? aligned : undefined;
+    if(ownAligned && !disposition)return ownAligned;
     const text=chunk.replace(/\s+/g,' ').trim();
     const caseIds=new Set(assistantCaseCitations(citation));
     const sentences=completeAssistantSentences(text);
     const matches=sentences.flatMap((sentence,index) => {
-            if(sentence.text.length<20 || sentence.text.length>1200 || !matchesRequestedDisposition(sentence.text,requested))return [];
+            if(sentence.text.length<20 || sentence.text.length>1200 || !matchesRequestedDisposition(sentence.text,requested) || !isOwnExcerpt(sentence.text))return [];
             if(requested) {
                 const earlier=sentences[index-1]?.text ?? '';
                 const continuation=/^(?:additionally|also|further(?:more)?|in addition|that decision)\b/i.test(sentence.text);
@@ -315,8 +318,8 @@ function completePassage(chunk:string,snippet:string,terms:string[],disposition:
     const best=matches.find(candidate => wholeOrder || candidate.coverage>=Math.min(2,availableCoverage));
     if(requested)return best?.sentence.text;
     if(wholeOrder && best && best.rank>=4)return best.sentence.text;
-    if(aligned && best && (best.rank<3 || dispositionRank(aligned,label)>best.rank))return aligned;
-    return best?.sentence.text ?? aligned;
+    if(ownAligned && best && (best.rank<3 || dispositionRank(ownAligned,label)>best.rank))return ownAligned;
+    return best?.sentence.text ?? ownAligned;
 }
 
 export function assistantRentNoticeUnit(question: string) {
@@ -405,7 +408,10 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
             const dates = new Map<string, NonNullable<AssistantDecision['matchedPassage']>>();
             for (const row of matchingRows.filter(row => isOrderSection(row.sectionLabel))) {
                 const text = row.chunkText.replace(/\s+/g, ' ').trim();
-                for (const [date, clause] of unitDateClause(text, noticeUnit)) dates.set(date, toPassage(row, clause));
+                const isOwnExcerpt=assistantOwnExcerpt(row.chunkText,decision.citation,true);
+                for (const [date, clause] of unitDateClause(text, noticeUnit)) {
+                    if(isOwnExcerpt(clause))dates.set(date, toPassage(row, clause));
+                }
             }
             // Historical findings and other notices cannot stand in for an
             // operative schedule. A conflict needs a narrower question.
@@ -417,9 +423,12 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
         const excerpt=(chunk:string,snippet:string,label:string) => {
             const selected=completePassage(chunk,snippet,wholeOrder || !targets.length ? terms : targets,disposition,label,filing,requested,wholeOrder,decision.citation);
             if(!selected)return selected;
-            if(comparisonTopic && (isOrderSection(label) || isConclusionsLikeSectionLabel(label)))
-                return comparisonBasisExcerpt(chunk,selected,comparisonTopic,decision.citation) ?? selected;
-            return causalTopic ? extendCausalExcerpt(chunk,selected,label,causalTopic,decision.citation) : selected;
+            if(comparisonTopic && (isOrderSection(label) || isConclusionsLikeSectionLabel(label))) {
+                const expanded=comparisonBasisExcerpt(chunk,selected,comparisonTopic,decision.citation);
+                return expanded && assistantOwnExcerpt(chunk,decision.citation,isOrderSection(label))(expanded) ? expanded : selected;
+            }
+            const expanded=causalTopic ? extendCausalExcerpt(chunk,selected,label,causalTopic,decision.citation) : selected;
+            return assistantOwnExcerpt(chunk,decision.citation,isOrderSection(label))(expanded) ? expanded : selected;
         };
         const finish=(passage:AssistantDecision['matchedPassage'])=>{
             const chunk=passage && chunks.get(passage.chunkId);

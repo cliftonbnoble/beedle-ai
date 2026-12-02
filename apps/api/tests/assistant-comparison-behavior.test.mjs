@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadTs } from './helpers/load-ts.mjs';
 
-const { asksAssistantDispositionComparison, assistantComparisonTopic, comparisonBasisExcerpt, completeAssistantComparison } = loadTs('src/services/assistant-comparison.ts');
+const { asksAssistantDispositionComparison, assistantComparisonTopic, comparisonBasisExcerpt, completeAssistantComparison, positiveRentExampleMatcher } = loadTs('src/services/assistant-comparison.ts');
 const { assistantEvidence, parseAssistantClaims } = loadTs('src/services/assistant-evidence.ts');
 const { anchorAssistantQuotes } = loadTs('src/services/assistant-quote-anchors.ts');
 
@@ -79,4 +79,48 @@ test('two excerpts in one case cannot stand in for two compared decisions',()=>{
   const compared=completeAssistantComparison(claims,[row],text=>text.includes('elevator service'));
   assert.deepEqual(compared.missing,['unfavorable']);
   assert.equal(compared.claims.length,1);
+});
+
+
+test('an explicit positive example replaces a denial with a matching operative award',()=>{
+  const onTopic=positiveRentExampleMatcher('Are there older decisions that reduced rent for mice or damaged laundry machines?');
+  assert.equal(typeof onTopic,'function');
+  const refused='No rent reduction is warranted for mice.';
+  const granted='The Board awarded a rent reduction for the damaged laundry machines.';
+  const decisions=[
+    decision('T950106',refused),
+    decision('T950107','The Board awarded a rent reduction for loss of parking.'),
+    decision('T950108','If laundry machines are damaged, a rent reduction may be awarded.'),
+    decision('T950110','The Board approved a rent increase for the damaged laundry machines.'),
+    decision('T950109',granted)
+  ];
+  const denialClaims=parseAssistantClaims(JSON.stringify({claims:[{text:refused,evidence:[{sourceId:'S1',quote:refused}]}]}),assistantEvidence(decisions),decisions);
+  const selected=completeAssistantComparison(denialClaims,decisions,onTopic,['favorable']);
+  assert.deepEqual(selected.missing,[]);
+  const [span]=anchorAssistantQuotes(selected.claims,decisions)[0].evidence;
+  assert.equal(span.documentId,'T950109');
+  assert.equal(span.quote,granted);
+  assert.equal(span.excerpt.slice(span.start,span.end),granted);
+  assert.equal(span.paragraphAnchor,'conclusions-p2');
+  const absent=completeAssistantComparison(denialClaims,decisions.slice(0,-1),onTopic,['favorable']);
+  assert.deepEqual(absent,{claims:[],missing:['favorable']});
+  assert.equal(positiveRentExampleMatcher('Compare decisions where rent was reduced for mice with cases where that claim was denied.'),undefined);
+});
+
+
+test('positive examples match the affirmative reason and ignore contrasted conditions',()=>{
+  const mice=positiveRentExampleMatcher('Are there cases where rent was reduced for mice?');
+  const heat=positiveRentExampleMatcher('Are there decisions that reduced rent for heating loss?');
+  const contrast='The Board awarded a rent reduction for heating loss rather than for mice.';
+  assert.equal(mice(contrast),false);
+  assert.equal(heat(contrast),true);
+  assert.equal(mice('The Board awarded a rent reduction because of heating loss, but not for mice.'),false);
+  assert.equal(mice('The Board awarded a rent reduction for heating loss, not mice.'),false);
+  assert.equal(mice('The record describes mice. The Board awarded a rent reduction due to heating loss.'),false);
+  assert.equal(mice('The Board awarded a rent reduction for heating loss until mice were removed.'),false);
+  assert.equal(mice('Because of mice, the Board awarded a rent reduction.'),true);
+  assert.equal(heat('The Board awarded a rent reduction for heating loss and mold.'),true);
+  const candidate=decision('T950120',contrast);
+  const selected=completeAssistantComparison([], [candidate],mice,['favorable']);
+  assert.deepEqual(selected,{claims:[],missing:['favorable']});
 });

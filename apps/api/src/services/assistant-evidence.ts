@@ -1,3 +1,4 @@
+import { assistantOwnExcerpt } from './assistant-provenance';
 import { z } from "zod";
 import { extractCitations } from "./legal-citations";
 import { assistantCaseCitations } from "./assistant-retrieval-plan";
@@ -138,6 +139,7 @@ export function assistantEvidence(decisions:AssistantDecision[]):AssistantEviden
  for(const decision of decisions) {
   for(const [kind,passage] of [['authority_candidate',decision.primaryAuthorityPassage],['fact_candidate',decision.supportingFactPassage],['retrieved_match',decision.matchedPassage],...(decision.additionalPassages||[]).map(passage=>['additional_match',passage] as const)] as const) {
    if(!passage?.snippet)continue;
+   if(!assistantOwnExcerpt(passage.quoteSource?.chunkText ?? passage.snippet,decision.citation,isAssistantOrderSection(passage.sectionLabel))(passage.snippet))continue;
    const key=JSON.stringify([decision.documentId,passage.chunkId]);if(seen.has(key))continue;seen.add(key);
    evidence.push({id:`S${evidence.length+1}`,documentId:decision.documentId,chunkId:passage.chunkId,
     sectionLabel:passage.sectionLabel,citationAnchor:passage.citationAnchor,paragraphAnchor:passage.paragraphAnchor,
