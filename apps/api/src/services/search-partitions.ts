@@ -18,7 +18,11 @@ type Snapshot=Awaited<ReturnType<typeof runSearchInternal>>;
 export type AssistantDiscoveryDisposition = 'favorable' | 'unfavorable' | 'rent_reduction';
 const dispositionTerms: Record<AssistantDiscoveryDisposition,string[]> = {
   favorable:['is granted','was granted','board grants','board granted','hereby granted','is awarded','was awarded','rent be reduced','rent is reduced'],
-  unfavorable:['is denied','was denied','board denies','board denied','hereby denied','is dismissed','was dismissed','not warranted'],
+  unfavorable:[
+    'is denied','was denied','board denies','board denied','hereby denied','is dismissed','was dismissed',
+    'is rejected','was rejected','not warranted','is invalid','was invalid','found invalid','is void','was void',
+    'is unlawful','was unlawful','not lawful','not valid','cannot rescind','could not rescind','may not rescind'
+  ],
   rent_reduction:[
     'rent is reduced','rent be reduced','rent shall be reduced','rent was reduced','rent reduced by','reduced by',
     'rent reduction of','rent reduction in the amount','granted a rent reduction','awarded a rent reduction','reduce the rent'
@@ -74,7 +78,8 @@ function assistantTopicTerms(query:string) {
 
 const dispositionFramingTerms = new Set([
   'approved','award','awarded','awards','denied','deny','dismissed','granted','grant','reduce',
-  'reduced','reduction','reductions','refund','refunds','rejected','relief','rent'
+  'reduced','reduction','reductions','refund','refunds','rejected','relief','rent',
+  'invalid','valid','void','lawful','unlawful','cannot'
 ]);
 
 function assistantTopicMatch(query:string, topicTerms:string[]) {
