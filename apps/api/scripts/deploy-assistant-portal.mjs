@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseCorpusPartitionManifest } from './lib/corpus-partition-contract.mjs';
 import { parseCorpusUploadTargets } from './lib/corpus-upload-targets.mjs';
 import { assertAssistantPreview, publicAssistantSmoke, readPublicAssistantCanary } from './lib/public-assistant-smoke.mjs';
@@ -132,11 +133,19 @@ record.version=candidate.id;
 writeFileSync(receipt,JSON.stringify(record));
 const activation=await cf(script(operator)+'/deployments',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({strategy:'percentage',versions:[{version_id:candidate.id,percentage:100}]})});
-requireState(isDeepStrictEqual(await active(operator),{deployment:activation.id,version:candidate.id}),'Operator activation is unacknowledged');
+async function requireActiveRelease(message) {
+  const [operatorDeployment, apiDeployment] = await Promise.all([active(operator), active(api)]);
+  requireState(isDeepStrictEqual(operatorDeployment,{deployment:activation.id,version:candidate.id}) &&
+    isDeepStrictEqual(apiDeployment,apiActive),message);
+}
+await requireActiveRelease('The expected API and operator activation could not be confirmed');
 await accessBoundary();
 const publicAssistant=await publicAssistantSmoke({apiOrigin:vars.SOURCE_PROXY_BASE_URL,pageOrigin:vars.CORS_ALLOWED_ORIGINS,
-  corpusRevision:apiReport.corpusRevision,canary});
-requireState(isDeepStrictEqual(await active(operator),{deployment:activation.id,version:candidate.id}) &&
-  isDeepStrictEqual(await active(api),apiActive),'A release moved during public Assistant verification');
+  corpusRevision:apiReport.corpusRevision,canary,recheckDeployment:async()=>{
+    await delay(10_000);
+    await requireActiveRelease('A release moved while the Assistant model was unavailable');
+    console.log('Rechecking the cited Assistant response after an unavailable model call.');
+  }});
+await requireActiveRelease('A release moved during public Assistant verification');
 writeFileSync(receipt,JSON.stringify({...record,publicAssistant,passed:true})+'\n');
 console.log('Verified protected '+target+' operator and public cited chat across the release of '+manifest.documents+' published documents.');

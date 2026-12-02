@@ -97,7 +97,7 @@ async function readBounded(response, signal, maxBytes, phase, consume) {
     }
 }
 
-export async function publicAssistantSmoke({ apiOrigin, pageOrigin, corpusRevision, canary, fetchImpl = fetch }) {
+export async function publicAssistantSmoke({ apiOrigin, pageOrigin, corpusRevision, canary, fetchImpl = fetch, recheckDeployment }) {
     async function request(path, phase, init, timeout = 15_000) {
         const signal = AbortSignal.timeout(timeout);
         const headers = new Headers(init.headers);
@@ -135,18 +135,25 @@ export async function publicAssistantSmoke({ apiOrigin, pageOrigin, corpusRevisi
     await reject('/ingest/upload', 'operator_upload_route', { ...invalidPost, headers: marked }, 404);
     await reject('/ingest/decision-upload', 'public_api_upload', { ...invalidPost, headers: marked }, 503);
 
-    const { response, signal } = await request(chatPath, 'chat_request', { method: 'POST', headers: marked, body: JSON.stringify({
+    const chatRequest = { method: 'POST', headers: marked, body: JSON.stringify({
         messages: [{ role: 'user', content: canary.question }], filters: { documentIds: [canary.documentId] }, limit: 1
-    }) }, 45_000);
-    requireResponse(response, response.status === 200 && response.headers.get('access-control-allow-origin') === pageOrigin &&
-        response.headers.get('cache-control')?.split(/,\s*/).includes('no-store'), 'chat_response');
-    const parts = [];
-    await readBounded(response, signal, 128 * 1024, 'chat_body', data => parts.push(data));
+    }) };
     let result;
-    try {
-        result = JSON.parse(Buffer.concat(parts).toString('utf8'));
-    } catch {
-        throw new Error('Public Assistant smoke failed (chat_json)');
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        const { response, signal } = await request(chatPath, 'chat_request', chatRequest, 45_000);
+        requireResponse(response, response.status === 200 && response.headers.get('access-control-allow-origin') === pageOrigin &&
+            response.headers.get('cache-control')?.split(/,\s*/).includes('no-store'), 'chat_response');
+        const parts = [];
+        await readBounded(response, signal, 128 * 1024, 'chat_body', data => parts.push(data));
+        try {
+            result = JSON.parse(Buffer.concat(parts).toString('utf8'));
+        } catch {
+            throw new Error('Public Assistant smoke failed (chat_json)');
+        }
+        const unavailable = result?.model === 'grounded-extractive-fallback' && result.fallbackReason === 'model_unavailable' &&
+            ['retrieved_excerpts', 'no_evidence'].includes(result.evidenceStatus) && result.evidenceCorpusRevision === String(corpusRevision);
+        if (!unavailable || !recheckDeployment || attempt === 3) break;
+        await recheckDeployment();
     }
     requireCitedModel(result, corpusRevision, canary.fact);
 

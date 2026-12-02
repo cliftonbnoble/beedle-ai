@@ -110,6 +110,44 @@ test('procedural notice smoke requires an affirmative cited model result and rep
     assert.ok(unrelated.calls.every(([route]) => route !== sourcePath));
 });
 
+test('protected release can recheck a temporarily unavailable model without accepting its fallback', async () => {
+    const { result, options, calls } = fixture();
+    const modelAnswer = structuredClone(result);
+    Object.assign(result, { model: 'grounded-extractive-fallback', evidenceStatus: 'retrieved_excerpts', fallbackReason: 'model_unavailable' });
+    let rechecks = 0;
+    const recheckDeployment = async () => {
+        rechecks++;
+        assert.ok(calls.every(([route]) => route !== sourcePath));
+        if (rechecks === 2) Object.assign(result, modelAnswer);
+    };
+    assert.deepEqual(await publicAssistantSmoke({ ...options, recheckDeployment }), { version: 1, passed: true });
+    assert.equal(rechecks, 2);
+    assert.equal(calls.filter(call => call[3]?.messages).length, 3);
+    assert.equal(calls.filter(([route]) => route === sourcePath).length, 1);
+});
+
+test('rechecks stop on persistent unavailability, a displaced deployment or different evidence', async () => {
+    for (const { changes, recheckError, attempts, reason } of [
+        { changes: {}, attempts: 3, reason: /model_unavailable/ },
+        { changes: {}, recheckError: true, attempts: 1, reason: /Deployment changed/ },
+        { changes: { evidenceCorpusRevision: '8' }, attempts: 1, reason: /model_unavailable/ },
+        { changes: { fallbackReason: 'provider_rejected' }, attempts: 1, reason: /provider_rejected/ },
+    ]) {
+        const { result, options, calls } = fixture();
+        Object.assign(result, { model: 'grounded-extractive-fallback', evidenceStatus: 'retrieved_excerpts',
+            fallbackReason: 'model_unavailable', ...changes });
+        let rechecks = 0;
+        const recheckDeployment = async () => {
+            rechecks++;
+            if (recheckError) throw new Error('Deployment changed');
+        };
+        await assert.rejects(() => publicAssistantSmoke({ ...options, recheckDeployment }), reason);
+        assert.equal(rechecks, recheckError ? 1 : attempts - 1);
+        assert.equal(calls.filter(call => call[3]?.messages).length, attempts);
+        assert.ok(calls.every(([route]) => route !== sourcePath));
+    }
+});
+
 test('release preview proof requires the exact protected commit and successful public smoke', () => {
     const revision = 'b'.repeat(40);
     const proof = { passed: true, environment: 'preview', revision, documents: 68, publicAssistant: { version: 1, passed: true } };
