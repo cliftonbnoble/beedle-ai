@@ -10,13 +10,18 @@ import { runSearchInternal } from './search-pipeline';
 import { searchPublicationSql } from './publication-policy';
 import { wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from './search-text';
 import { corpusPartitions } from './corpus-partitions';
-import { runPartitionedSearch } from './search-partitions';
+import { runPartitionedSearch, type AssistantDiscoveryDisposition } from './search-partitions';
 
 
 
-export async function search(env: Env, input: unknown, options:{session?:boolean}={}) {
+export async function search(env: Env, input: unknown, options:{session?:boolean; assistantTopic?:boolean; assistantPreferOlder?:boolean; assistantDisposition?:AssistantDiscoveryDisposition}={}) {
   const parsed=searchRequestSchema.parse(input);
-  const result=await searchPage(env,parsed,"search",options.session!==false||Boolean(parsed.cursor));env.TELEMETRY?.search(result.results.length,"keyword",result.corpusRevision);return result;
+  // Assistant topic discovery has no stored Search session or ranking identity.
+  const result=options.assistantTopic && options.session===false && !parsed.cursor
+    ? await searchPage(env,parsed,"search",false,true,options.assistantPreferOlder,options.assistantDisposition)
+    : await searchPage(env,parsed,"search",options.session!==false||Boolean(parsed.cursor));
+  env.TELEMETRY?.search(result.results.length,"keyword",result.corpusRevision);
+  return result;
 }
 
 export async function searchDebug(env: Env, input: unknown, options:{session?:boolean}={}) {
@@ -24,7 +29,7 @@ export async function searchDebug(env: Env, input: unknown, options:{session?:bo
   const result=await searchPage(env,parsed,"debug",options.session!==false||Boolean(parsed.cursor));env.TELEMETRY?.search(result.results.length,parsed.queryType,result.corpusRevision);return result;
 }
 
-async function searchPage(original:Env,parsed:SearchRequest&{queryType?:SearchContext["queryType"]},kind:"search"|"debug",session:boolean) {
+async function searchPage(original:Env,parsed:SearchRequest&{queryType?:SearchContext["queryType"]},kind:"search"|"debug",session:boolean,assistantTopic=false,assistantPreferOlder=false,assistantDisposition?:AssistantDiscoveryDisposition) {
   if(parsed.offset!==0)throw new RequestValidationError("Offset pagination has been replaced. Start a search and use nextCursor.");
   const budgeted=searchBudgetEnvironment(original);
   const partitioned=Boolean(corpusPartitions(budgeted));
@@ -38,7 +43,7 @@ async function searchPage(original:Env,parsed:SearchRequest&{queryType?:SearchCo
   // Do not include soft/fallback filters here: those are planned by the pipeline.
   let snapshot;
   if(partitioned){
-    const combined=await runPartitionedSearch(env,normalized,kind);
+    const combined=await runPartitionedSearch(env,normalized,kind,assistantTopic,assistantPreferOlder,assistantDisposition);
     snapshot={...emptySnapshot(env,normalized,kind),results:combined.results,total:combined.results.length,
       combinedFilterZeroHitRecoveryUsed:combined.snapshots.some(value=>'combinedFilterZeroHitRecoveryUsed' in value&&value.combinedFilterZeroHitRecoveryUsed)};
   }else{
