@@ -9,8 +9,8 @@ const historicalContinuation = /^(?:accordingly|therefore|consequently|thus|that
 const ownProceeding = /\b(?:in (?:this|the present|the instant|the current) (?:case|petition|proceeding|appeal)|(?:i|we|the undersigned(?: [a-z]+){0,4}) (?:hereby )?(?:find|conclude|determine|order|grant|deny|award))\b/i;
 
 /** Match a selected excerpt against the cached source, with the surrounding paragraph still visible. */
-export function assistantOwnExcerpt(chunk: string, citation: string, operativeSection: boolean) {
-    const own = new Set(assistantCaseCitations(citation));
+export function assistantOwnExcerpt(chunk: string, citation: string | undefined, operativeSection: boolean) {
+    const own = new Set(assistantCaseCitations(citation ?? ''));
     const paragraphs = chunk.split(/\n{2,}/u).map(compact).filter(Boolean);
     const source = paragraphs.join(' ');
     let offset = 0;
