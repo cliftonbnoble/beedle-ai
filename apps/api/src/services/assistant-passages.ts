@@ -121,6 +121,7 @@ function matchesFilingDate(text:string,object:string) {
 
 export function requestedAssistantDisposition(question:string,focused:boolean) {
     if(focused || asksAssistantDispositionComparison(question))return null;
+    if(/\b(?:valid\s+(?:and|or|versus)\s+invalid|invalid\s+(?:and|or|versus)\s+valid|lawful\s+(?:and|or|versus)\s+unlawful|unlawful\s+(?:and|or|versus)\s+lawful)\b/i.test(question))return null;
     if(/\b(?:led to|resulted in|qualified for)\s+(?:(?:a|an|the)\s+)?(?:rent\s+)?(?:reductions?|awards?|refunds?|relief)\b/i.test(question)
         || /\b(?:has|have)\s+(?:the board|an alj|we)(?:\s+ever)?\s+(?:granted|awarded|approved)\b/i.test(question)
         || /\b(?:cases|decisions|examples|petitions)\s+(?:where|in which)\b[^.!?]{0,80}\b(?:granted|awarded|approved)\b/i.test(question))return 'favorable';

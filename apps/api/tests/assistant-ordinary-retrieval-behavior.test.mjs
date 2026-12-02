@@ -8,6 +8,7 @@ const { buildDocumentTextArtifactStatements } = loadTs('src/services/ingest.ts')
 const { corpusPartitionIndex } = loadTs('src/services/corpus-partitions.ts');
 const { runAssistantChat } = loadTs('src/services/assistant-chat.ts');
 const { search } = loadTs('src/services/search.ts');
+const { requestedAssistantDisposition } = loadTs('src/services/assistant-passages.ts');
 const { partitionedSearchWorkPolicy } = loadTs('src/services/search-work-budget.ts');
 
 const site = 'https://beedle.example';
@@ -234,4 +235,10 @@ test('a named-case authorization leads with its operative schedule rather than a
   const example = await guest.ask('Give an example where missing relocation paperwork made the notice invalid.');
   assert.deepEqual(example.retrievedSources.map(source => source.documentId),['fixture-relocation-determination']);
   assert.equal(example.claims[0].evidence[0].quote,invalid);
+});
+
+test('validity alternatives do not activate adverse-only retrieval', () => {
+  assert.equal(requestedAssistantDisposition('Show me cases where the notice was valid or invalid.',false),null);
+  assert.equal(requestedAssistantDisposition('Show me examples where the rent increase was unlawful versus lawful.',false),null);
+  assert.equal(requestedAssistantDisposition('Show me cases where the notice was not valid.',false),'unfavorable');
 });
