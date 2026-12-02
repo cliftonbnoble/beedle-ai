@@ -17,14 +17,14 @@ const findings = 'The inspector traced the concealed pipe leaks to a broken supp
 const issue = 'concealed pipe leaks';
 const chatInput = question => ({messages:[{role:'user',content:question}],limit:6});
 
-async function addDecision(fixture, id, {title, text, date = '2025-01-15', isPublished = true}) {
+async function addDecision(fixture, id, {title, text, date = '2025-01-15', isPublished = true, section}) {
   const index = await corpusPartitionIndex(id);
   const { DB, sqlite } = fixture.stores[index];
   sqlite.prepare(`INSERT INTO documents(id,file_type,jurisdiction,title,citation,source_r2_key,source_link,decision_date,
     created_at,updated_at,ingestion_state,ingestion_completed_at,expected_chunk_count,document_revision,published_revision,searchable_at)
     VALUES(?,'decision_docx','Test',?,?,'source','https://example.invalid',?,'now','now','preparing','now',1,1,?,?)`)
     .run(id,title,id,date,isPublished ? 1 : null,isPublished ? 'now' : null);
-  const artifacts = buildDocumentTextArtifactStatements({DB},{documentId:id,citation:id,sections:[{
+  const artifacts = buildDocumentTextArtifactStatements({DB},{documentId:id,citation:id,sections:[section ?? {
     canonicalKey:'findings_of_fact',heading:'Findings of Fact',order:0,paragraphs:[{anchor:'p1',order:0,text}]
   }]});
   await DB.batch(artifacts.statements);
@@ -43,7 +43,7 @@ function refreshFixtureManifest(fixture) {
   fixture.env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
 }
 
-function publicChat(fixture, {measure = false} = {}) {
+function publicChat(fixture, {measure = false, selectQuote = evidence => evidence[0].quotes[0]} = {}) {
   const prompts = [];
   const env = {...fixture.env,APP_ENV:'production',DEPLOYMENT_READY:'true',CORS_ALLOWED_ORIGINS:site,
     VECTOR_NAMESPACE:'beedle-docs',TELEMETRY_SUCCESS_SAMPLE_RATE:measure ? '1' : '0',
@@ -53,7 +53,7 @@ function publicChat(fixture, {measure = false} = {}) {
       assert.equal(target,'production');
       const evidence = JSON.parse(messages[1].content).evidence;
       prompts.push(evidence);
-      const {text,quoteId} = evidence[0].quotes[0];
+      const {text,quoteId} = selectQuote(evidence);
       return {ok:true,result:{model:'openai/gpt-5-mini',content:JSON.stringify({claims:[{text,evidence:[{quoteId}]}]})}};
     }}
   };
@@ -241,4 +241,36 @@ test('validity alternatives do not activate adverse-only retrieval', () => {
   assert.equal(requestedAssistantDisposition('Show me cases where the notice was valid or invalid.',false),null);
   assert.equal(requestedAssistantDisposition('Show me examples where the rent increase was unlawful versus lawful.',false),null);
   assert.equal(requestedAssistantDisposition('Show me cases where the notice was not valid.',false),'unfavorable');
+});
+
+test('a temporal question appends the adjacent causal ruling and preserves prior quotes and the exact link', async t => {
+  const fixture=await createPartitionFixture();
+  t.after(() => fixture.close());
+  const ruling='The tenant’s request for a filing extension after the deadline is granted because the filing office was closed that day.';
+  const context=[
+    'The tenant sought to receive a filing extension after the deadline and submitted a public office closure notice.',
+    'If a tenant requests a filing extension after the deadline, the filing extension may be denied because the deadline has expired.',
+    'The tenant alleged that a filing extension after the deadline was granted because the filing office was inaccessible.'
+  ];
+  const unrelated='The tenant’s request for a parking permit is denied because the parking lot closed early.';
+  for(const [id,last] of [['fixture-causal-filing-ruling',ruling],['fixture-causal-unrelated-ruling',unrelated]]) {
+    await addDecision(fixture,id,{title:'Filing extension after the deadline',section:{
+      canonicalKey:'order',heading:'Order',order:0,paragraphs:[
+        {anchor:'order-p1',order:0,text:context.join(' ')},
+        {anchor:'order-p2',order:1,text:last}
+      ]
+    }});
+  }
+  refreshFixtureManifest(fixture);
+
+  const guest=publicChat(fixture,{selectQuote:evidence => evidence.flatMap(source=>source.quotes).find(choice=>choice.text===ruling)});
+  const response=await guest.ask('May the tenant receive a filing extension after the deadline?');
+  const quotesFor=id=>guest.prompts[0].find(source=>source.documentId===id).quotes.map(choice=>choice.text);
+  assert.deepEqual(quotesFor('fixture-causal-filing-ruling'),[...context,ruling]);
+  assert.deepEqual(quotesFor('fixture-causal-unrelated-ruling'),context);
+  assert.equal(response.evidenceStatus,'unverified_claims');
+  const span=response.claims[0].evidence[0];
+  assert.equal(span.quote,ruling);
+  assert.equal(span.paragraphAnchor,'order-p2');
+  assert.equal(span.excerpt.slice(span.start,span.end),ruling);
 });
