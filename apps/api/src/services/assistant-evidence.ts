@@ -20,6 +20,7 @@ const modelSchema=z.object({claims:z.array(z.object({text:claimText,
  evidence:z.array(z.object({sourceId:z.string().min(1).max(40),quote:z.string().trim().min(20).max(1200)}).strict()).min(1).max(3)}).strict()).max(8)}).strict();
 const selectionSchema=z.object({claims:z.array(z.object({text:claimText,
  evidence:z.array(z.object({quoteId:z.string().min(1).max(40)}).strict()).min(1).max(3)}).strict()).max(8)}).strict();
+const selectionEnvelope=z.object({claims:z.array(z.unknown()).max(8)}).strict();
 export class AssistantEvidenceError extends Error {constructor(readonly reason:string){super(reason);}}
 
 export type AssistantQuoteChoice = {quoteId:string; sourceId:string; text:string};
@@ -112,6 +113,26 @@ export function resolveAssistantQuoteSelections(content:string,choices:Assistant
  })}))});
 }
 
+export function validateAssistantQuoteClaims(content:string,choices:AssistantQuoteChoice[],evidence:AssistantEvidence[],decisions:AssistantDecision[]) {
+ let selection:z.infer<typeof selectionEnvelope>;
+ try {selection=selectionEnvelope.parse(JSON.parse(content));}catch{throw new AssistantEvidenceError('invalid_claim_structure');}
+
+ const claims:AssistantChatResponse['claims']=[];
+ let rejection:AssistantEvidenceError|undefined;
+ for(const candidate of selection.claims) {
+  try {
+   const resolved=resolveAssistantQuoteSelections(JSON.stringify({claims:[candidate]}),choices);
+   const [claim]=parseAssistantClaims(resolved,evidence,decisions);
+   if(claim)claims.push({...claim,id:`C${claims.length+1}`});
+  } catch(error) {
+   if(!(error instanceof AssistantEvidenceError))throw error;
+   rejection ??= error;
+  }
+ }
+ if(rejection && !claims.length)throw rejection;
+ return {claims,partial:Boolean(rejection)};
+}
+
 export function assistantEvidence(decisions:AssistantDecision[]):AssistantEvidence[] {
  const evidence:AssistantEvidence[]=[];const seen=new Set<string>();
  for(const decision of decisions) {
@@ -149,7 +170,9 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   }).filter((span,index,all)=>all.findIndex(other=>other.evidenceId===span.evidenceId && other.start===span.start && other.end===span.end)===index);
   if(decisionGeneralizations.some(pattern=>pattern.test(claim.text)))throw new AssistantEvidenceError('claim_not_related_to_quotes');
   const attributed = /^(?:in|case|decision|ruling)\s+(?:case |decision |ruling )?(?:no\.?\s+)?([^\s,;:]+)/i.exec(claim.text);
-  const namedDecision = assistantCaseCitations(attributed?.[1] ?? '')[0];
+  const direct = /^([^\s,;:]+)\s*:/.exec(claim.text)?.[1]?.toUpperCase();
+  const namedDecision = assistantCaseCitations(attributed?.[1] ?? '')[0]
+   ?? (direct && assistantCaseCitations(direct).includes(direct) ? direct : undefined);
   if(namedDecision && !decisions.some(decision => spans.some(span => span.documentId === decision.documentId)
       && assistantCaseCitations(decision.citation).includes(namedDecision)))throw new AssistantEvidenceError('claim_not_related_to_quotes');
   const quotes=spans.map(span=>span.quote).join(' ');

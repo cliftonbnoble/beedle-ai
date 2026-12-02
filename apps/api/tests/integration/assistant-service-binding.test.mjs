@@ -32,7 +32,9 @@ test('the protected portal can pass a bounded model callback over a real Workers
     {...common,name:'research',script:`import {WorkerEntrypoint} from 'cloudflare:workers';
       export class AssistantResearch extends WorkerEntrypoint {
         async chat(target,input,complete) {
-          const result=await complete([{role:'system',content:'fixture'},{role:'user',content:input.messages[0].content}],Date.now()+10000);
+          const packed=JSON.stringify({question:input.messages[0].content,
+            evidence:[{quotes:[{quoteId:'S1.1',text:'The decision granted the requested repairs.'}]}]});
+          const result=await complete([{role:'system',content:'fixture'},{role:'user',content:packed}],Date.now()+10000);
           return Response.json({target,model:result.model});
         }
       }
@@ -57,7 +59,9 @@ test('the default operator binding brokers bounded public completions without gr
   const previewOrigin='https://beedle-upload-staging.clifton23.workers.dev';
   const common={modules:true,compatibilityDate:'2025-02-15',compatibilityFlags:['nodejs_compat']};
   const resourceId='00000000-0000-4000-8000-000000000017';
-  const prompt=[{role:'system',content:'Use only provided evidence'},{role:'user',content:'Fixture question'}];
+  const prompt=[{role:'system',content:'Use only provided evidence'},{role:'user',content:JSON.stringify({
+    question:'Fixture question',evidence:[{quotes:[{quoteId:'S1.1',text:'The decision granted the requested repairs.'}]}]
+  })}];
   let outbound=0;
   let transientFailure=false;
   const operator=(name, uploadOrigin)=>({
@@ -67,6 +71,8 @@ test('the default operator binding brokers bounded public completions without gr
       UPLOADS_ENABLED:'true',ASSISTANT_OPENROUTER_KEY:'fixture-only',ASSISTANT_BUDGET_ID:resourceId},
     d1Databases:{ASSISTANT_BUDGET_DB:'fixture-budget'},outboundService:async(request)=>{
       assert.equal(new URL(request.url).origin,'https://openrouter.ai');
+      const payload=await request.json();
+      assert.deepEqual(payload.response_format.json_schema.schema.properties.claims.items.properties.evidence.items.properties.quoteId.enum,['S1.1']);
       outbound++;
       if(transientFailure){transientFailure=false;return new Response(null,{status:503});}
       return Response.json({choices:[{message:{content:'{"claims":[]}'},finish_reason:'stop'}]});
@@ -97,6 +103,7 @@ test('the default operator binding brokers bounded public completions without gr
     await budget.prepare('INSERT INTO corpus_upload_target VALUES(1,17,?)').bind(resourceId).run();
     assert.deepEqual(await complete('preview'),{ok:false,reason:'unconfigured'});
     assert.deepEqual(await complete('production',[...prompt,{role:'assistant',content:'Extra role'}]),{ok:false,reason:'unconfigured'});
+    assert.deepEqual(await complete('production',[prompt[0],{role:'user',content:'A question without an evidence catalog'}]),{ok:false,reason:'unconfigured'});
     assert.equal(outbound,0);
 
     const replied=await complete();

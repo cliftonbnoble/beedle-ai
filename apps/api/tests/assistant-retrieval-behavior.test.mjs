@@ -219,6 +219,11 @@ test('a bare case number selects the full corrected decision over the earlier de
    {...context,openRouter:async()=>{throw new RequestQuotaError('Test quota reached.',60);}});
   assert.equal(ruling.fallbackReason,'compute_limited');
   assert.deepEqual(ruling.citations.map(row=>row.documentId),['corrected']);
+  for (const content of ['What happened in T170945?', 'Summarize case T170945.', 'Could you summarize T170945?']) {
+   const summary=await runAssistantChat(env,{messages:[{role:'user',content}]},context);
+   assert.deepEqual(summary.citations.map(row=>row.documentId),['corrected']);
+   assert.match(summary.claims[0].evidence[0].quote,/refund|not lawful/);
+  }
   const follow=await runAssistantChat(env,{messages:[user,{role:'user',content:'What did the first case order the landlord to refund, and by when?'}],
    previousResearch:first.referenceContext},context);
   assert.equal(follow.retrievalContext.resolution,'ordinal');
@@ -256,6 +261,9 @@ test('a scoped unit date quotes its complete schedule entry from the order and i
   const first=await runAssistantChat(env,{messages:[user]});
   assert.deepEqual(first.citations.map(row=>row.documentId),['decision']);
   assert.match(first.claims[0].evidence[0].quote,/landlord may increase rent for operating and maintenance expenses/);
+  const summary=await runAssistantChat(env,{messages:[{role:'user',content:'Summarize case L150393.'}]});
+  assert.deepEqual(summary.citations.map(row=>row.documentId),['decision']);
+  assert.match(summary.claims[0].evidence[0].quote,/landlord may increase rent for operating and maintenance expenses/);
   const checked=await runAssistantChat(env,{
    messages:[user,{role:'user',content:'In that decision, when did the rent increase notice for unit #107 take effect?'}],
    previousResearch:first.referenceContext

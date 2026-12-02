@@ -159,7 +159,9 @@ function assistantEvidenceTopics(text:string,disposition:boolean,filing:string|n
 }
 
 function asksForWholeOrder(question:string,focused:boolean) {
-    return focused && /\b(?:orders?|ordered|disposition|outcomes?|rulings?)\b/i.test(question) && !assistantEvidenceTopics(question,true,null).length;
+    const request=question.trim().replace(/^(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
+    return focused && !assistantEvidenceTopics(request,true,null).length
+        && /\b(?:orders?|ordered|disposition|outcomes?|rulings?|summary|summarize)\b|^(?:tell me about\b|what (?:happened\b|did\b.*\bsay\b))/i.test(request);
 }
 
 function assistantPassageMatches(question:string,subject:string,focused:boolean,disposition:boolean,filing:string|null) {
@@ -183,13 +185,13 @@ function assistantPassageMatches(question:string,subject:string,focused:boolean,
 export function relevantAssistantPassages(question: string, subject: string, focused: boolean, decisions: AssistantDecision[]) {
     const filing = filingQuestionObject(question);
     const requested = requestedAssistantDisposition(question,focused) ?? (!focused && asksAssistantDispositionComparison(question) ? 'comparison' : null);
-    const disposition = Boolean(requested) || asksForDisposition(question);
     const scopedEntireOrder=asksForWholeOrder(question,focused);
+    const disposition = scopedEntireOrder || Boolean(requested) || asksForDisposition(question);
     const onTopic=assistantPassageMatches(question,subject,focused,disposition,filing);
-    const qualifies = (passage: AssistantDecision['matchedPassage']) => {
+    const qualifies = (passage: AssistantDecision['matchedPassage'], minimumOrderRank: number) => {
         if (!passage?.snippet) return false;
         if (filing!==null && !matchesFilingDate(passage.snippet,filing)) return false;
-        if(scopedEntireOrder)return dispositionRank(passage.snippet,passage.sectionLabel)>=2;
+        if(scopedEntireOrder)return dispositionRank(passage.snippet,passage.sectionLabel)>=minimumOrderRank;
         if (disposition && dispositionRank(passage.snippet,passage.sectionLabel)<0) return false;
         if (!requested)return onTopic(passage.snippet);
         // A favorable order for one issue cannot validate a denial of a different issue in the same decision.
@@ -197,10 +199,14 @@ export function relevantAssistantPassages(question: string, subject: string, foc
             matchesRequestedDisposition(sentence.text,requested) && onTopic(sentence.text));
     };
     return decisions.map(decision => {
-        const additionalPassages = decision.additionalPassages?.filter(qualifies);
-        const authority = qualifies(decision.primaryAuthorityPassage) ? decision.primaryAuthorityPassage : undefined;
-        const fact = qualifies(decision.supportingFactPassage) ? decision.supportingFactPassage : undefined;
-        const matched = qualifies(decision.matchedPassage) ? decision.matchedPassage : undefined;
+        const passages=[decision.primaryAuthorityPassage,decision.supportingFactPassage,decision.matchedPassage,...(decision.additionalPassages ?? [])];
+        const hasOperativeOrder=scopedEntireOrder && passages.some(passage =>
+            passage && dispositionRank(passage.snippet,passage.sectionLabel)>=6);
+        const meetsEvidenceRequirements=(passage:AssistantDecision['matchedPassage']) => qualifies(passage,hasOperativeOrder ? 6 : 2);
+        const additionalPassages = decision.additionalPassages?.filter(meetsEvidenceRequirements);
+        const authority = meetsEvidenceRequirements(decision.primaryAuthorityPassage) ? decision.primaryAuthorityPassage : undefined;
+        const fact = meetsEvidenceRequirements(decision.supportingFactPassage) ? decision.supportingFactPassage : undefined;
+        const matched = meetsEvidenceRequirements(decision.matchedPassage) ? decision.matchedPassage : undefined;
         const preferred = disposition ? [authority,fact,matched,...(additionalPassages ?? [])]
             .filter((passage): passage is NonNullable<typeof passage> => Boolean(passage))
             .sort((a,b) => dispositionRank(b.snippet,b.sectionLabel)-dispositionRank(a.snippet,a.sectionLabel))[0] : undefined;
@@ -346,10 +352,12 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
     const focus = meaningfulLexicalTokens(withoutAssistantCaseCitations(question)).filter(term => Array.from(term).length >= 3);
     const focused = Boolean(request.filters.documentIds?.length);
     const requested = requestedAssistantDisposition(question,focused) ?? (!focused && asksAssistantDispositionComparison(question) ? 'comparison' : null);
-    const disposition = Boolean(requested) || asksForDisposition(question);
     const wholeOrder = asksForWholeOrder(question,focused);
+    const disposition = wholeOrder || Boolean(requested) || asksForDisposition(question);
     const filing = filingQuestionObject(question);
-    const terms = wholeOrder ? ['order','shall','granted','denied','is liable','rent is reduced',...focus]
+    const terms = wholeOrder ? ['order','shall','granted','denied','is liable','rent is reduced',
+        'may increase','may collect','may charge','may impose','may apply','may offset',
+        'not lawful','unlawful','is invalid','was invalid','is void','was void','rent increase',...focus]
         : focus.length ? focus : keywordCandidateTerms(request.query).filter(term => Array.from(term).length >= 3);
     const groups = await assistantShards(env, decisions.map(row => row.documentId));
     const partitioned = Boolean(corpusPartitions(env));
@@ -389,7 +397,7 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
         }
         const chunks=new Map(matchingRows.map(row=>[row.chunkId,row]));
         const excerpt=(chunk:string,snippet:string,label:string) => {
-            const selected=completePassage(chunk,snippet,targets.length ? targets : terms,disposition,label,filing,requested,wholeOrder,decision.citation);
+            const selected=completePassage(chunk,snippet,wholeOrder || !targets.length ? terms : targets,disposition,label,filing,requested,wholeOrder,decision.citation);
             return selected && causalTopic ? extendCausalExcerpt(chunk,selected,label,causalTopic,decision.citation) : selected;
         };
         const finish=(passage:AssistantDecision['matchedPassage'])=>{
@@ -421,7 +429,7 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
                 sections.add(row.sectionLabel);
             }
         };
-        select(true);
+        if (!wholeOrder) select(true);
         select(false);
         return { ...decision, primaryAuthorityPassage:finish(decision.primaryAuthorityPassage),
             supportingFactPassage:finish(decision.supportingFactPassage),matchedPassage:finish(decision.matchedPassage),

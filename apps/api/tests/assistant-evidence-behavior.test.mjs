@@ -62,6 +62,22 @@ test('a named example must attribute the finding to the decision supplying its q
  assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(incorrect,quote)),evidence,rows),/claim_not_related_to_quotes/);
 });
 
+test('direct citation prefixes must name a decision supplying the quote',()=>{
+ const quote='The Board found a broken supply line on May 3, 2020 and granted $50 in repair costs under Rule 6.13.';
+ const rows=[{...decision('a',quote),citation:'T123456'},{...decision('b',quote),citation:'M123-42'}];
+ const evidence=assistantEvidence(rows);
+ for(const [prefix,sourceId] of [['T123456','S1'],['M123-42','S2']]) {
+  const correct=`${prefix}: ${quote}`;
+  assert.equal(parseAssistantClaims(JSON.stringify(claim(correct,quote,sourceId)),evidence,rows)[0].text,correct);
+ }
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`T654321: ${quote}`,quote)),evidence,rows),/claim_not_related_to_quotes/);
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`M123-42: ${quote}`,quote)),evidence,rows),/claim_not_related_to_quotes/);
+ for(const altered of [quote.replace('$50','$51'),quote.replace('May 3','May 4')]) {
+  assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`T123456: ${altered}`,quote)),evidence,rows),/unmatched_number_or_provision/);
+ }
+ assert.throws(()=>parseAssistantClaims(JSON.stringify(claim(`T123456: ${quote.replace('6.13','6.14')}`,quote)),evidence,rows),/provision_not_in_quotes/);
+});
+
 test('a request and a generally available remedy do not establish an adjudicated disposition',()=>{
  const requested='The tenant argued that the elevator shutdown justified a rent reduction and asked the Board to grant it.';
  const rule='The ordinance authorizes the Board to grant a rent reduction for an elevator shutdown.';
