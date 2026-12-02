@@ -1,3 +1,5 @@
+import { assistantTimingExcerpts, assistantTimingIssue } from './assistant-timing';
+import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
 import { assistantOwnExcerpt } from './assistant-provenance';
 import { assistantComparisonSide, comparisonBasisExcerpt, assistantOwnComparisonSide, assistantComparisonTopic, asksAssistantDispositionComparison } from './assistant-comparison';
 import type { Env } from '../lib/types';
@@ -187,8 +189,10 @@ export function relevantAssistantPassages(question: string, subject: string, foc
     const scopedEntireOrder=asksForWholeOrder(question,focused);
     const disposition = scopedEntireOrder || Boolean(requested) || asksForDisposition(question);
     const onTopic=assistantPassageMatches(question,assistantComparisonTopic(question) ?? subject,focused,disposition,filing);
+    const timingIssue=!focused ? assistantTimingIssue(question) : undefined;
     const qualifies = (passage: AssistantDecision['matchedPassage'], minimumOrderRank: number) => {
         if (!passage?.snippet) return false;
+        if(timingIssue && assistantTimingExcerpts(timingIssue,passage.snippet,passage.sectionLabel,()=>true).length)return true;
         if (filing!==null && !matchesFilingDate(passage.snippet,filing)) return false;
         if(scopedEntireOrder)return dispositionRank(passage.snippet,passage.sectionLabel)>=minimumOrderRank;
         if (disposition && dispositionRank(passage.snippet,passage.sectionLabel)<0) return false;
@@ -354,17 +358,20 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
     if (!decisions.length)
         return decisions;
     const { where, params } = buildSearchScope(request, request.corpusMode);
-    const extensionRuling = !request.filters.documentIds?.length && asksConstructionExtensionRuling(question);
+    const mixedExpenses=asksMixedExpenseCertification(question,Boolean(request.filters.documentIds?.length));
+    const extensionRuling = !mixedExpenses && !request.filters.documentIds?.length && asksConstructionExtensionRuling(question);
     const focus = meaningfulLexicalTokens(assistantComparisonTopic(question) ?? withoutAssistantCaseCitations(question)).filter(term => Array.from(term).length >= 3);
     const focused = Boolean(request.filters.documentIds?.length);
     const requested = requestedAssistantDisposition(question,focused) ?? (!focused && asksAssistantDispositionComparison(question) ? 'comparison' : null);
     const wholeOrder = asksForWholeOrder(question,focused);
     const disposition = wholeOrder || Boolean(requested) || asksForDisposition(question);
     const filing = filingQuestionObject(question);
-    const terms = extensionRuling ? ['extension of time','time estimate','construction','rehabilitation','work','delay'] : wholeOrder ? ['order','shall','granted','denied','is liable','rent is reduced',
+    const timingIssue=!mixedExpenses && !noticeUnit && !focused && !extensionRuling ? assistantTimingIssue(question) : undefined;
+    const terms = mixedExpenses ? ['not certified','not allowed','certified capital improvement','maintenance','repair','seismic',...focus] : extensionRuling ? ['extension of time','time estimate','construction','rehabilitation','work','delay'] : wholeOrder ? ['order','shall','granted','denied','is liable','rent is reduced',
         'may increase','may collect','may charge','may impose','may apply','may offset',
         'not lawful','unlawful','is invalid','was invalid','is void','was void','rent increase',...focus]
         : focus.length ? focus : keywordCandidateTerms(request.query).filter(term => Array.from(term).length >= 3);
+    if(timingIssue==='notice_after_departure')terms.push('rescission','rescinded','constraints');
     const groups = await assistantShards(env, decisions.map(row => row.documentId));
     const partitioned = Boolean(corpusPartitions(env));
     const topicQuery=withoutAssistantCaseCitations(request.query).trim() || withoutAssistantCaseCitations(question);
@@ -419,8 +426,28 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
             return [{ ...decision, primaryAuthorityPassage: dates.values().next().value,
                 supportingFactPassage: undefined, matchedPassage: undefined, additionalPassages: [] }];
         }
+        if(mixedExpenses) {
+            const findings=matchingRows.flatMap(row=>{
+                env.SEARCH_WORK_BUDGET?.consume('scoringOperations');
+                const finding=mixedExpenseFinding(row.chunkText,row.sectionLabel,decision.citation);
+                return finding ? [{row,...finding}] : [];
+            }).sort((a,b)=>b.rank-a.rank||a.row.chunkId.localeCompare(b.row.chunkId));
+            const finding=findings[0];
+            if(!finding)return [];
+            return [{...decision,primaryAuthorityPassage:toPassage(finding.row,finding.quote),
+                supportingFactPassage:undefined,matchedPassage:undefined,additionalPassages:[]}];
+        }
         const chunks=new Map(matchingRows.map(row=>[row.chunkId,row]));
+        const timing=(chunk:string,label:string) => timingIssue
+            ? assistantTimingExcerpts(timingIssue,chunk,label,assistantOwnExcerpt(chunk,decision.citation,isOrderSection(label))) : [];
         const excerpt=(chunk:string,snippet:string,label:string) => {
+            const timingSpans=timing(chunk,label);
+            if(timingSpans.length) {
+                const normalized=chunk.replace(/\s+/gu,' ').trim();
+                const excerpt=normalized.slice(timingSpans[0]!.start,timingSpans.at(-1)!.end);
+                if(excerpt.length<=1200 && assistantOwnExcerpt(chunk,decision.citation,isOrderSection(label))(excerpt))return excerpt;
+                return timingSpans[0]!.text;
+            }
             const selected=completePassage(chunk,snippet,wholeOrder || !targets.length ? terms : targets,disposition,label,filing,requested,wholeOrder,decision.citation);
             if(!selected)return selected;
             if(comparisonTopic && (isOrderSection(label) || isConclusionsLikeSectionLabel(label))) {
@@ -441,8 +468,10 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
         const ranked = matchingRows.filter(row => !known.has(row.chunkId)).map(row => {
             env.SEARCH_WORK_BUDGET?.consume('scoringOperations');
             const lower = row.chunkText.toLowerCase();
+            const timingSpans=timing(row.chunkText,row.sectionLabel);
             return {row,rank:(row.lexicalRank || 0) + focus.filter(term => lower.includes(term.toLowerCase())).length * 4,
-                operative:disposition ? dispositionRank(row.chunkText,row.sectionLabel) : 0};
+                operative:timingSpans.some(span=>span.part==='order') ? 9 : timingSpans.some(span=>span.part==='application') ? 8
+                    : timingSpans.length ? 7 : disposition ? dispositionRank(row.chunkText,row.sectionLabel) : 0};
         }).sort((a, b) => b.operative-a.operative || b.rank-a.rank || a.row.chunkId.localeCompare(b.row.chunkId));
         const selected: NonNullable<AssistantDecision['additionalPassages']> = [];
         const attempted = new Set<string>();
@@ -459,7 +488,7 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
                 sections.add(row.sectionLabel);
             }
         };
-        if (!wholeOrder) select(true);
+        if (!wholeOrder && !timingIssue) select(true);
         select(false);
         return { ...decision, primaryAuthorityPassage:finish(decision.primaryAuthorityPassage),
             supportingFactPassage:finish(decision.supportingFactPassage),matchedPassage:finish(decision.matchedPassage),

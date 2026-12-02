@@ -1,3 +1,5 @@
+import { assistantTimingClaims, assistantTimingIssue } from './assistant-timing';
+import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
 import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
 import { asksConstructionExtensionRuling } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
@@ -10,7 +12,7 @@ import { RequestConflictError, RequestQuotaError, RequestValidationError, Servic
 import { boundedCompletion, ProviderOperationError, type OperationContext } from "../lib/provider-operation";
 import { reserveComputeBudget } from "./compute-budget";
 import {
-  assistantContextWindow, searchRequestSchema,
+  assistantContextWindow, boundAssistantRetrievalQuery, searchRequestSchema,
   assistantChatRequestSchema,
   assistantChatResponseSchema,
   type AssistantChatResponse,
@@ -75,7 +77,7 @@ async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:st
   const noticeUnit = plan.filters.documentIds?.length === 1 ? assistantRentNoticeUnit(question) : undefined;
   const screen = async (batch:AssistantDecision[]) => {
     const enriched=await addAssistantPassages(env,request,question,batch,noticeUnit);
-    return noticeUnit || (!focused && asksConstructionExtensionRuling(question)) ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
+    return noticeUnit || asksMixedExpenseCertification(question,focused) || (!focused && asksConstructionExtensionRuling(question)) ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
   };
   const decisions=await screen(shortlist.slice(0,limit));
   if((decisions.length<limit || compareDispositions) && shortlist.length>limit) {
@@ -305,6 +307,11 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     const eligible=await eligibleAssistantDocuments(snapshotEnv,eligibility,plan.filters.documentIds);
     if(eligible.length!==plan.filters.documentIds.length)return clarify("A focused decision is unavailable within the current published/approved scope and filters. Change the focus or filters.");
   }
+  const mixedExpenses=asksMixedExpenseCertification(question,Boolean(plan.filters.documentIds?.length));
+  if(mixedExpenses) {
+    const expanded=boundAssistantRetrievalQuery(`capital improvement repair maintenance costs not certified ${plan.query}`);
+    plan={...plan,query:expanded.query,queryTruncated:plan.queryTruncated || expanded.truncated};
+  }
   const { decisions:retrieved, noticeUnit }=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch);
   const namedCase=namedCases.length===1 && retrieved.length===1 ? namedCases[0] : undefined;
   const amountKind=namedCase ? /^\s*(?:what|how much) (?:was|is) (?:the )?(rent increase|rent reduction|refund) (?:in|for)\s*(?:(?:case|decision)\s*)?[?.!]*$/i
@@ -316,7 +323,14 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   const scopeLabel = assistantScopeLabel(plan.filters);
   const ownOrderClaims=namedCase && (assistantBareCaseQuestion(question) || amountKind)
     ? namedAssistantOrderClaims(decisions,amountKind) : [];
-  let llm = noticeUnit ? (() => {
+  const timingIssue=!mixedExpenses && !noticeUnit && !plan.filters.documentIds?.length ? assistantTimingIssue(question) : undefined;
+  const timingClaims=timingIssue ? assistantTimingClaims(timingIssue,decisions) : [];
+  let llm = timingIssue ? {
+    claims:timingClaims,model:'grounded-extractive-fallback',fallbackReason:timingClaims.length ? undefined : 'no_evidence',
+    answer:timingClaims.length ? (timingIssue==='notice_after_departure'
+      ? 'The cited decision addresses rescission of the recorded rental constraints after service of an owner move-in notice.\n\n' : '')
+      + renderAssistantClaims(timingClaims,true,scopeLabel) : 'The retrieved decisions did not establish what happened under the circumstances in your question.'
+  } : noticeUnit ? (() => {
     const claims = extractiveAssistantClaims(assistantEvidence(decisions));
     const answer = claims.length
       ? `Effective date in the cited order: ${claims[0]!.text} [${claims[0]!.evidence[0]!.evidenceId}]`
@@ -327,11 +341,23 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   } : amountKind ? {
     answer:"I couldn’t find an operative sentence in the retrieved order that states the requested amount.",
     claims:[],model:'deterministic-named-order',fallbackReason:'no_evidence'
-  } : await callAssistantModel({env,scopeLabel,messages:contextWindow.messages,decisions,context,
+  } : mixedExpenses ? (() => {
+    const ranked=decisions.map(decision=>{
+      const passage=decision.primaryAuthorityPassage;
+      const finding=passage && mixedExpenseFinding(passage.quoteSource?.chunkText ?? passage.snippet,passage.sectionLabel,decision.citation);
+      return {decision,finding};
+    }).sort((a,b)=>(b.finding?.rank ?? 0)-(a.finding?.rank ?? 0));
+    const selected=ranked[0];
+    const claims=selected?.finding ? extractiveAssistantClaims(assistantEvidence([selected.decision])) : [];
+    const incomplete=selected?.finding?.complete ? '' : '\n\nThe retrieved finding explains the exclusion. It does not establish which other charges from that invoice were eligible.';
+    return {answer:claims.length ? renderAssistantClaims(claims,true,scopeLabel)+incomplete :
+      "The retrieved passages did not establish how the decision separated or allocated the mixed expenses.",
+      claims,model:'grounded-extractive-fallback',fallbackReason:claims.length ? undefined : 'no_evidence'};
+  })() : await callAssistantModel({env,scopeLabel,messages:contextWindow.messages,decisions,context,
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
   const positiveExample=!plan.filters.documentIds?.length && positiveRentExampleMatcher(question);
-  if(!noticeUnit && (asksAssistantDispositionComparison(question) || positiveExample)) {
+  if(!noticeUnit && !timingIssue && !mixedExpenses && (asksAssistantDispositionComparison(question) || positiveExample)) {
     const onTopic=positiveExample || assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length));
     const {claims,missing}=completeAssistantComparison(llm.claims,decisions,onTopic,positiveExample ? ['favorable'] : undefined);
     const unavailable=positiveExample && missing.length ? 'The retrieved passages did not establish a rent reduction for the requested issue.'
