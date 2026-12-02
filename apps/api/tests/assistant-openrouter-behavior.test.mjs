@@ -141,6 +141,14 @@ test('the lawfulness follow-up recovers the rest of the same finding and exclude
  assert.deepEqual(assistantQuoteChoices([{id:'S1',text:'Because a complete rent history was not provi'}]),[]);
 });
 
+test('an excerpt starting mid-word recovers the original first sentence beyond the old lookbehind',()=>{
+ const finding='After hearing the testimony of three residents and reviewing the signed receipts from the building manager, the administrative law judge determined that a substantial reduction was appropriate for the prolonged interruption in elevator service.';
+ const start=finding.indexOf('substantial')+3;
+ const restored=finishAssistantExcerpt(`Introduction. ${finding} The next issue is separate.`,finding.slice(start));
+ assert.equal(restored,finding);
+ assert.deepEqual(assistantQuoteChoices([{id:'S1',text:restored}]).map(choice=>choice.text),[finding]);
+});
+
 test('a model may explicitly abstain without triggering a fallback or turning a passage into an answer', async () => {
  const {DB,sqlite}=memoryD1();
  try {

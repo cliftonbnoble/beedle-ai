@@ -12,6 +12,7 @@ const {buildSearchScope}=loadTs('src/services/search-query-analysis.ts');
 const {addAssistantPassages,eligibleAssistantDocuments}=loadTs('src/services/assistant-passages.ts');
 const {searchBudgetEnvironment,SearchWorkBudget}=loadTs('src/services/search-work-budget.ts');
 const {search}=loadTs('src/services/search.ts');
+const {RequestQuotaError}=loadTs('src/lib/http.ts');
 const question='What happened concerning repair notice?';
 const request=(content,extra={})=>assistantChatRequestSchema.parse({messages:[{role:'user',content}],...extra});
 const filters=()=>prepareAssistantFilters(request(question));
@@ -214,6 +215,10 @@ test('a bare case number selects the full corrected decision over the earlier de
   assert.equal(first.retrievalContext.resolution,'selected_case');
   assert.deepEqual(first.citations.map(({documentId,citation})=>[documentId,citation]),[['corrected','T170945-CORRECTED-DECISION']]);
   assert.match(first.answer,/not lawful/);
+  const ruling=await runAssistantChat(env,{messages:[{role:'user',content:'What was the ruling in T170945?'}]},
+   {...context,openRouter:async()=>{throw new RequestQuotaError('Test quota reached.',60);}});
+  assert.equal(ruling.fallbackReason,'compute_limited');
+  assert.deepEqual(ruling.citations.map(row=>row.documentId),['corrected']);
   const follow=await runAssistantChat(env,{messages:[user,{role:'user',content:'What did the first case order the landlord to refund, and by when?'}],
    previousResearch:first.referenceContext},context);
   assert.equal(follow.retrievalContext.resolution,'ordinal');
@@ -260,6 +265,19 @@ test('a scoped unit date quotes its complete schedule entry from the order and i
   assert.equal(checked.claims[0].evidence[0].quote,clause);
   assert.equal(checked.claims[0].evidence[0].paragraphAnchor,'p2');
   assert.doesNotMatch(checked.answer,/August 1|May 2/);
+  const implicit={role:'user',content:'When did the rent increase for unit #107 take effect?'};
+  const scoped=await runAssistantChat(env,{messages:[user,implicit],previousResearch:first.referenceContext},
+   {openRouter:async()=>assert.fail('An original schedule entry does not require generation')});
+  assert.equal(scoped.retrievalContext.resolution,'pronoun');
+  assert.deepEqual(scoped.citations.map(row=>row.documentId),['decision']);
+  assert.equal(scoped.claims[0].evidence[0].quote,clause);
+  const ambiguous=await runAssistantChat(env,{messages:[user,implicit],previousResearch:{...first.referenceContext,
+   referenceDocumentIds:['decision','a-post-hearing-order']}});
+  assert.equal(ambiguous.retrievalContext.resolution,'clarification');
+  assert.deepEqual(ambiguous.citations,[]);
+  const newTopic=await runAssistantChat(env,{messages:[user,{role:'user',content:'Can you find decisions about window replacements?'}],previousResearch:first.referenceContext});
+  assert.equal(newTopic.retrievalContext.resolution,'standalone');
+  assert.deepEqual(newTopic.retrievalContext.resolvedDocumentIds,[]);
   const absent=await runAssistantChat(env,{messages:[user,{role:'user',content:'In that decision, when did the rent increase notice for unit #999 take effect?'}],
    previousResearch:first.referenceContext});
   assert.equal(absent.evidenceStatus,'no_evidence');

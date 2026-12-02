@@ -1,5 +1,5 @@
 import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
-import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, assistantRentNoticeUnit } from "./assistant-passages";
+import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, asksAssistantDispositionComparison, assistantDecisionHasDisposition, assistantRentNoticeUnit } from "./assistant-passages";
 import { assistantEvidence, assistantQuoteChoices, resolveAssistantQuoteSelections, extractiveAssistantClaims, parseAssistantClaims, renderAssistantClaims, AssistantEvidenceError, type AssistantDecision, type AssistantQuoteChoice, type AssistantEvidence } from "./assistant-evidence";
 import { searchBudgetEnvironment } from "./search-work-budget";
 import { searchCorpusRevision } from "./search-sessions";
@@ -60,12 +60,36 @@ function groupTopDecisions(results: SearchResponse["results"], limit: number): A
 
 async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:string,limit:number,corpusMode:SearchRequest["corpusMode"],runSearch:typeof search) {
   const request=searchRequestSchema.parse({query:plan.query,limit:Math.max(24,limit*4),snippetMaxLength:360,corpusMode,filters:plan.filters});
-  const response=await runSearch(env,request,{session:false});
-  const decisions=groupTopDecisions(response.results,limit);
+  const focused=Boolean(plan.filters.documentIds?.length);
+  const requestedDisposition=requestedAssistantDisposition(question,focused);
+  const compareDispositions=!focused && asksAssistantDispositionComparison(question);
+  const discoveryDisposition=requestedDisposition==='favorable' && /\brent reductions?\b|\breductions? in (?:the )?rent\b/i.test(question)
+    ? 'rent_reduction' : requestedDisposition ?? undefined;
+  const assistantPreferOlder=!focused && (/\b(?:older|earlier|historical|historic|oldest)\s+(?:published\s+)?(?:cases|decisions|examples|rulings)\b/i.test(question)
+    || /\b(?:cases|decisions|examples|rulings)\s+(?:from|dating (?:back )?to)\s+(?:earlier years|earlier decades|the (?:19|20)\d0s)\b/i.test(question));
+  const response=await runSearch(env,request,{session:false,assistantTopic:!focused,assistantPreferOlder,assistantDisposition:discoveryDisposition});
+  const shortlist=groupTopDecisions(response.results,focused ? limit : requestedDisposition || compareDispositions ? request.limit : limit*2);
   const noticeUnit = plan.filters.documentIds?.length === 1 ? assistantRentNoticeUnit(question) : undefined;
-  const enriched=await addAssistantPassages(env,request,question,decisions,noticeUnit);
-  return { decisions: noticeUnit ? enriched : relevantAssistantPassages(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length),enriched),
-    noticeUnit };
+  const screen = async (batch:AssistantDecision[]) => {
+    const enriched=await addAssistantPassages(env,request,question,batch,noticeUnit);
+    return noticeUnit ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
+  };
+  const decisions=await screen(shortlist.slice(0,limit));
+  if((decisions.length<limit || compareDispositions) && shortlist.length>limit) {
+    decisions.push(...await screen(shortlist.slice(limit)));
+  }
+  if(compareDispositions) {
+    const favorable=decisions.find(decision => assistantDecisionHasDisposition(decision,'favorable'));
+    const unfavorable=decisions.find(decision => assistantDecisionHasDisposition(decision,'unfavorable'));
+    if(!favorable || !unfavorable || (limit<2 && favorable!==unfavorable))return {decisions:[],noticeUnit};
+    const representative=new Set([favorable,unfavorable]);
+    for(const decision of decisions) {
+      if(representative.size>=limit)break;
+      representative.add(decision);
+    }
+    return {decisions:decisions.filter(decision => representative.has(decision)),noticeUnit};
+  }
+  return {decisions:decisions.slice(0,limit),noticeUnit};
 }
 
 function buildAssistantPrompts(params: {
@@ -92,7 +116,10 @@ function buildAssistantPrompts(params: {
       "Every claim needs at least one exact quote of 20 or more characters from its identified evidence item."
     ]),
     'Return {"claims":[]} when the excerpts do not support an answer to the current question.',
-    "Only use supplied source IDs. Do not invent facts, holdings, provisions, counts or percentages. Do not generalize to focused cases without retrieved passages.",
+    "Only use supplied source IDs. Name each decision in your claims by its supplied citation. Beedle adds display numbers after the answer. For examples, state what happened in that decision and quote the supporting passage.",
+    "When asked for examples, give distinct supported examples from different decisions if the passages allow it. Tie each issue and outcome to the same decision.",
+    "Quote the actual finding, conclusion or operative order for an outcome. A party’s argument, request, or a general provision does not establish what the decision granted or denied. When asked for a date, quote the date of the specific event asked about.",
+    "A bounded search can show examples. Do not infer frequencies, percentages, typical outcomes, universal rules or absence across the corpus from these decisions. Do not invent facts, holdings, provisions, counts or percentages.",
     "Keep negation, qualifications, source attribution and conflicting decisions explicit. A retrieved fact is not governing law.",
     "Keep provisional decisions clearly provisional when citing them. Do not infer approval or legal authority.",
     "Produce at most eight claims. These are unverified research notes, never a verified legal conclusion."
@@ -101,8 +128,9 @@ function buildAssistantPrompts(params: {
     evidence:params.evidence.map(({text,...source})=>{const decision=decisions.find(row=>row.documentId===source.documentId)!;
       const passages=params.quoteChoices?{quotes:params.quoteChoices.filter(choice=>choice.sourceId===source.id)
         .map(({quoteId,text})=>({quoteId,text}))}:{text};
+      const existingPosition=params.resolvedRequest?.referenceDocumentIds.indexOf(source.documentId) ?? -1;
       return {...source,...passages,title:decision.title,citation:decision.citation,authorName:decision.authorName,corpusTier:decision.corpusTier,
-        referenceNumber:params.resolvedRequest?params.resolvedRequest.referenceDocumentIds.indexOf(source.documentId)+1:undefined};})});
+        referenceNumber:existingPosition>=0 ? existingPosition+1 : undefined};})});
 
   return {
     systemPrompt,
@@ -235,7 +263,6 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   }
   const { decisions, noticeUnit }=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch);
   const preservedIds=plan.preserveReferences ? parsed.previousResearch?.referenceDocumentIds : undefined;
-  const referenceIds=preservedIds ?? decisions.map(row=>row.documentId);
   const unrepresented=(plan.filters.documentIds||[]).filter(id=>!decisions.some(row=>row.documentId===id));
   const evidenceCapturedAt=new Date().toISOString();
   const scopeLabel = assistantScopeLabel(plan.filters);
@@ -246,13 +273,17 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
       : 'No unambiguous effective date for this unit was found in the retrieved orders.';
     return { answer, claims, model: 'deterministic-order-schedule', fallbackReason: claims.length ? undefined : 'no_evidence' };
   })() : await callAssistantModel({env,scopeLabel,messages:contextWindow.messages,decisions,context,
-    resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:referenceIds,unrepresentedDocumentIds:unrepresented},
+    resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
   if(await searchCorpusRevision(snapshotEnv)!==capturedRevision)throw new RequestConflictError("The evidence corpus changed while answering. Retry against the current decisions.");
   const used=new Set(llm.claims.flatMap(claim=>claim.evidence.map(span=>span.documentId)));
+  // Fresh numbers follow the answer, then include the remaining retrieved
+  // decisions so readers can also refer to those by number.
+  const referenceIds=preservedIds ?? [...new Set([...used,...decisions.map(row=>row.documentId)])];
   const sourceRows=decisions.map(decision=>({documentId:decision.documentId,title:decision.title,citation:decision.citation,authorName:decision.authorName,
     sourceLink:decision.sourceLink,corpusTier:decision.corpusTier,primaryAuthorityPassage:decision.primaryAuthorityPassage,supportingFactPassage:decision.supportingFactPassage,
-    additionalPassages:decision.additionalPassages||[],referenceNumber:referenceIds.indexOf(decision.documentId)+1}));
+    additionalPassages:decision.additionalPassages||[],referenceNumber:referenceIds.indexOf(decision.documentId)+1}))
+    .sort((a,b)=>a.referenceNumber-b.referenceNumber);
   return assistantChatResponseSchema.parse({
     answer:llm.answer+(unrepresented.length?`\n\n${unrepresented.length} focused decision(s) are not represented in this bounded result set. Review the applied scope.`:"")
       +(plan.resolution==="more_cases"?"\n\nThe earlier issue was searched again. This bounded result set can repeat earlier decisions; adjust the question or filters to explore further.":""),
