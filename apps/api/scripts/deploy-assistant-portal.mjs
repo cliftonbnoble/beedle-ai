@@ -54,7 +54,8 @@ async function accessBoundary(){
   const domain=await cf(script(operator)+'/subdomain');
   requireState(domain.enabled===true && domain.previews_enabled===false,'Unexpected operator subdomain configuration');
   for(const path of ['/case-assistant','/ingest/upload','/ingest/assistant/chat']){
-    const response=await fetch(origin+path,{redirect:'manual',signal:AbortSignal.timeout(15_000)});
+    const response=await fetch(origin+path,{redirect:'manual',credentials:'omit',signal:AbortSignal.timeout(15_000),
+      headers:{'User-Agent':'Beedle-Release-Smoke/1.0'}});
     const location=new URL(response.headers.get('location')??'',origin);
     await response.body?.cancel();
     requireState([302,303,307].includes(response.status) && location.origin==='https://clifton23.cloudflareaccess.com','Operator Access protection required');

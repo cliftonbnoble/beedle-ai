@@ -3,12 +3,13 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { checkPagesDeployment, checkWorkspacePreview, inspectWorkspaceBuild } from '../../../.github/scripts/release-workspace.mjs';
+import { checkPagesDeployment, checkWorkspacePreview, findPagesPreviewAlias, inspectWorkspaceBuild } from '../../../.github/scripts/release-workspace.mjs';
 
 const revision = 'a'.repeat(40);
 const projectId = '00000000-1111-2222-3333-000000000004';
 const deploymentId = '00000000-1111-2222-3333-000000000005';
 const deploymentUrl = 'https://a0b1c2d3.beedle-ai.pages.dev';
+const previewBranch = 'codex/audit-remediation';
 const previewOrigin = 'https://codex-audit-remediation.beedle-ai.pages.dev';
 const upload = 'https://beedle-upload-staging.clifton23.workers.dev/ingest/upload';
 const routes = ['dashboard', 'search', 'case-assistant', 'uploads', 'add-decision'];
@@ -58,17 +59,69 @@ test('rejects protected Assistant builds and public upload forms', async t => {
     await assert.rejects(() => inspectWorkspaceBuild(dir, 'preview'), /private queue/);
 });
 
-test('requires the exact manually uploaded Pages deployment for the environment and protected alias', () => {
-    const deployed = { id: deploymentId, project_id: projectId, project_name: 'beedle-ai', url: deploymentUrl,
+function previewDeployment() {
+    return { id: deploymentId, project_id: projectId, project_name: 'beedle-ai', url: deploymentUrl,
         environment: 'preview', aliases: [previewOrigin], latest_stage: { name: 'deploy', status: 'success' },
-        deployment_trigger: { type: 'ad_hoc', metadata: { branch: 'codex-audit-remediation', commit_hash: revision, commit_dirty: false } } };
+        deployment_trigger: { type: 'ad_hoc', metadata: { branch: previewBranch, commit_hash: revision, commit_dirty: false } } };
+}
+
+test('requires the exact manually uploaded Pages deployment for the canonical branch and protected alias', () => {
+    const deployed = previewDeployment();
     assert.doesNotThrow(() => checkPagesDeployment(deployed, projectId, 'preview', revision, deploymentUrl));
     for (const patch of [
         { aliases: [] }, { environment: 'production' }, { project_name: 'beedle-copy' },
+        { deployment_trigger: { ...deployed.deployment_trigger, metadata: { ...deployed.deployment_trigger.metadata, branch: 'codex-audit-remediation' } } },
         { latest_stage: { name: 'build', status: 'success' } }, { deployment_trigger: { ...deployed.deployment_trigger,
             metadata: { ...deployed.deployment_trigger.metadata, commit_hash: 'b'.repeat(40) } } }
     ]) {
         assert.throws(() => checkPagesDeployment({ ...deployed, ...patch }, projectId, 'preview', revision, deploymentUrl), /exact prepared release/);
+    }
+});
+
+test('finds the protected alias on the second page using the exact Pages project and slash branch', async () => {
+    const active = previewDeployment();
+    const result = [
+        { ...active, id: 'older-branch', aliases: [] },
+        { ...active, id: 'old-slug', deployment_trigger: { metadata: { branch: 'codex-audit-remediation' } } },
+        { ...active, id: 'other-project', project_id: 'wrong' },
+        { ...active, id: 'other-name', project_name: 'beedle-copy' },
+        { ...active, id: 'stale-failed', latest_stage: { name: 'deploy', status: 'failure' } },
+        { ...active, id: 'production', environment: 'production' },
+        { ...active, id: 'invalid-unique-url', url: previewOrigin },
+        { ...active, id: 'invalid-alias-list', aliases: `${previewOrigin}.invalid` }
+    ];
+    const firstPage = [...result, ...Array.from({ length: 25 - result.length }, (_, id) => ({ id: `unrelated-${id}` }))];
+    const requested = [];
+    const read = async (path, signal) => {
+        assert.ok(signal instanceof AbortSignal);
+        requested.push(path);
+        const page = requested.length;
+        return Response.json({ success: true, result: page === 1 ? firstPage : [active], result_info: { page, total_pages: 3, per_page: 25 } });
+    };
+    assert.equal(await findPagesPreviewAlias(projectId, read), deploymentId);
+    assert.deepEqual(requested, [1, 2].map(page => `/pages/projects/beedle-ai/deployments?env=preview&per_page=25&page=${page}`));
+});
+
+test('pagination rejects missing and ambiguous aliases, inconsistent pages and excess history', async () => {
+    const active = previewDeployment();
+    const response = (result, result_info) => Response.json({ success: true, result, result_info });
+    await assert.rejects(() => findPagesPreviewAlias(projectId, async () => response([{ ...active, aliases: [] }], { page: 1, total_pages: 1 })), /existing protected Pages preview alias/);
+    await assert.rejects(() => findPagesPreviewAlias(projectId, async () => response([active, { ...active, id: 'duplicate' }])), /multiple deployments/);
+    await assert.rejects(() => findPagesPreviewAlias(projectId, async () => response([active], { page: 2, total_pages: 3 })), /pagination was invalid/);
+    let pages = 0;
+    await assert.rejects(() => findPagesPreviewAlias(projectId, async () => response([], { page: ++pages, total_pages: 100 })), /pagination limit/);
+    assert.equal(pages, 12);
+});
+
+test('Pages preview HTTP, transport, API and JSON failures omit provider response details', async () => {
+    const sensitive = 'PRIVATE_PROVIDER_DETAILS';
+    for (const [reply, message] of [
+        [() => new Response(sensitive, { status: 400 }), 'Inspect Pages preview deployments failed (HTTP 400).'],
+        [() => { throw new Error(sensitive); }, 'Inspect Pages preview deployments request failed.'],
+        [() => Response.json({ success: false, errors: [sensitive] }), 'Inspect Pages preview deployments was not acknowledged.'],
+        [() => new Response(sensitive), 'Inspect Pages preview deployments returned an invalid response.']
+    ]) {
+        await assert.rejects(() => findPagesPreviewAlias(projectId, reply), error => error.message === message && !error.stack.includes(sensitive));
     }
 });
 

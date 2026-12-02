@@ -34,6 +34,7 @@ function fixture() {
         const headers = new Headers(request.headers);
         assert.equal(request.redirect, 'manual');
         assert.equal(request.credentials, 'omit');
+        assert.equal(headers.get('User-Agent'), 'Beedle-Release-Smoke/1.0');
         assert.equal(headers.has('authorization'), false);
         assert.equal(headers.has('cookie'), false);
         const method = request.method ?? 'GET';

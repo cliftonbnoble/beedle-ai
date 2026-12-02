@@ -51,6 +51,7 @@ test('Pages promotion is opt-in and requires an exact workspace build followed b
     const deploy = await read('deploy-api.yml');
     assert.match(deploy, /release_workspace:\s*\n\s*description: .*\n\s*type: boolean\s*\n\s*default: false/);
     assert.match(deploy, /Workspace promotion requires a normal release with release_assistant/);
+    assert.match(deploy, /CF_PAGES_BRANCH:[^\n]*'codex\/audit-remediation'/);
     const steps = ['release-workspace.mjs preflight', 'pnpm --filter @beedle/web pages:build', 'release-workspace.mjs prepare',
         'pnpm deploy:production', 'deploy:assistant-portal', 'release-workspace.mjs deploy', 'workspace-pages.json'];
     for (let index = 1; index < steps.length; index++) {

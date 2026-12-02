@@ -134,7 +134,7 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
           CF_PAGES: '1'
-          CF_PAGES_BRANCH: ${{ inputs.target == 'production' && 'main' || 'codex-audit-remediation' }}
+          CF_PAGES_BRANCH: ${{ inputs.target == 'production' && 'main' || 'codex/audit-remediation' }}
           BEEDLE_PRODUCTION_BRANCH: main
           NEXT_TELEMETRY_DISABLED: '1'
           VERCEL_TELEMETRY_DISABLED: '1'

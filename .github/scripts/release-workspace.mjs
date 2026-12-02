@@ -8,10 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const projectName = 'beedle-ai';
 const subdomain = `${projectName}.pages.dev`;
 const productionBranch = 'main';
-const previewBranch = 'codex-audit-remediation';
+const previewBranch = 'codex/audit-remediation';
 const productionOrigin = `https://${subdomain}`;
-const previewOrigin = `https://${previewBranch}.${subdomain}`;
+const previewOrigin = `https://codex-audit-remediation.${subdomain}`;
 const projectPath = `/pages/projects/${projectName}`;
+const previewPageSize = 25;
+const maxPreviewPages = 12;
 const web = fileURLToPath(new URL('../../apps/web/', import.meta.url));
 const output = '.vercel/output/static';
 const navigation = ['/dashboard', '/search', '/case-assistant', '/uploads'];
@@ -90,7 +92,51 @@ export function checkPagesDeployment(deployment, projectId, name, revision, url)
         deployment.environment === name && deployment.url === url && previewVersionUrl.test(url) &&
         deployment.deployment_trigger?.type === 'ad_hoc' && metadata?.branch === branch && metadata.commit_hash === revision &&
         metadata.commit_dirty !== true && deployment.latest_stage?.name === 'deploy' && deployment.latest_stage.status === 'success' &&
-        (name === 'production' || deployment.aliases?.includes(origin)), 'Pages deployment does not match the exact prepared release.');
+        (name === 'production' || (Array.isArray(deployment.aliases) && deployment.aliases.includes(origin))),
+    'Pages deployment does not match the exact prepared release.');
+}
+
+async function readCloudflareEnvelope(fetchCloudflare, path, operation, signal) {
+    let response;
+    try {
+        response = await fetchCloudflare(path, signal);
+    } catch {
+        throw new Error(`${operation} request failed.`);
+    }
+    if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`${operation} failed (HTTP ${response.status}).`);
+    }
+    let envelope;
+    try {
+        envelope = await response.json();
+    } catch {
+        throw new Error(`${operation} returned an invalid response.`);
+    }
+    requireState(envelope?.success === true && envelope.result != null, `${operation} was not acknowledged.`);
+    return envelope;
+}
+
+export async function findPagesPreviewAlias(projectId, fetchCloudflare) {
+    const signal = AbortSignal.timeout(30_000);
+    for (let page = 1; page <= maxPreviewPages; page++) {
+        const { result, result_info: info } = await readCloudflareEnvelope(fetchCloudflare,
+            `${projectPath}/deployments?env=preview&per_page=${previewPageSize}&page=${page}`, 'Inspect Pages preview deployments', signal);
+        const totalPages = info?.total_pages;
+        requireState(Array.isArray(result) && result.length <= previewPageSize && (info?.page === undefined || info.page === page) &&
+            (totalPages === undefined || (Number.isSafeInteger(totalPages) && totalPages >= 0)),
+        'Pages preview deployment pagination was invalid.');
+        const aliases = result.filter(row => row?.project_id === projectId && row.project_name === projectName && row.environment === 'preview' &&
+            pagesId.test(row.id ?? '') && previewVersionUrl.test(row.url ?? '') &&
+            Array.isArray(row.aliases) && row.aliases.includes(previewOrigin) && row.deployment_trigger?.metadata?.branch === previewBranch &&
+            row.latest_stage?.name === 'deploy' && row.latest_stage.status === 'success');
+        requireState(aliases.length <= 1, 'Pages reported multiple deployments for the protected preview alias.');
+        if (aliases.length === 1) return aliases[0].id;
+        if (totalPages === undefined ? result.length < previewPageSize : page >= totalPages) {
+            throw new Error('Expected an existing protected Pages preview alias.');
+        }
+    }
+    throw new Error('Protected Pages preview alias was not found within the deployment pagination limit.');
 }
 
 export function checkWorkspacePreview(proof, revision, projectId) {
@@ -108,8 +154,12 @@ function checkWorkerReceipts(api, assistant, name, revision) {
 }
 
 async function request(url, init = {}) {
+    const headers = new Headers(init.headers);
+    headers.set('User-Agent', 'Beedle-Release-Smoke/1.0');
+    const deadline = AbortSignal.timeout(15_000);
+    const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
     try {
-        return await fetch(url, { redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(15_000), ...init });
+        return await fetch(url, { ...init, redirect: 'manual', credentials: 'omit', signal, headers });
     } catch {
         throw new Error('A Pages release verification request failed.');
     }
@@ -160,13 +210,9 @@ async function main(mode, env) {
 
     requireState(/^[a-f0-9]{32}$/.test(env.CLOUDFLARE_ACCOUNT_ID ?? '') && env.CLOUDFLARE_API_TOKEN, 'Missing protected Cloudflare release credentials.');
     const account = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
-    const cf = async (path, permission = 'Cloudflare Pages or Worker inspection') => {
-        const response = await request(account + path, { headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
-        requireState(response.ok, `${permission} failed (HTTP ${response.status}).`);
-        const body = await response.json();
-        requireState(body.success === true && body.result, `${permission} was not acknowledged.`);
-        return body.result;
-    };
+    const fetchCloudflare = (path, signal) => request(account + path, { signal, headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
+    const cf = async (path, operation = 'Cloudflare Pages or Worker inspection') =>
+        (await readCloudflareEnvelope(fetchCloudflare, path, operation)).result;
     const project = async () => {
         const result = await cf(projectPath, 'Read the existing Pages project with the protected release token');
         requireState(pagesId.test(result.id ?? '') && result.name === projectName && result.subdomain === subdomain &&
@@ -174,14 +220,7 @@ async function main(mode, env) {
             result.canonical_deployment?.environment === 'production' && pagesId.test(result.canonical_deployment.id ?? ''), 'Unexpected existing Pages project or production baseline.');
         return result;
     };
-    const previewAlias = async projectId => {
-        const list = await cf(`${projectPath}/deployments?env=preview&per_page=100`);
-        const current = Array.isArray(list) && list.find(row => row.project_id === projectId && row.environment === 'preview' &&
-            row.aliases?.includes(previewOrigin) && row.deployment_trigger?.metadata?.branch === previewBranch &&
-            row.latest_stage?.name === 'deploy' && row.latest_stage.status === 'success');
-        requireState(pagesId.test(current?.id ?? ''), 'Expected an existing protected Pages preview alias.');
-        return current.id;
-    };
+    const previewAlias = projectId => findPagesPreviewAlias(projectId, fetchCloudflare);
     const info = await project();
     const productionId = info.canonical_deployment.id;
     const previewId = await previewAlias(info.id);

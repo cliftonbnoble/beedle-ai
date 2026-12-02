@@ -79,8 +79,10 @@ async function readBounded(response, signal, maxBytes, phase, consume) {
 export async function publicAssistantSmoke({ apiOrigin, pageOrigin, corpusRevision, canary, fetchImpl = fetch }) {
     async function request(path, phase, init, timeout = 15_000) {
         const signal = AbortSignal.timeout(timeout);
+        const headers = new Headers(init.headers);
+        headers.set('User-Agent', 'Beedle-Release-Smoke/1.0');
         try {
-            const response = await fetchImpl(new URL(path, apiOrigin), { ...init, credentials: 'omit', redirect: 'manual', signal });
+            const response = await fetchImpl(new URL(path, apiOrigin), { ...init, credentials: 'omit', redirect: 'manual', signal, headers });
             return { response, signal };
         } catch {
             throw new Error(`Public Assistant smoke failed (${phase})`);
