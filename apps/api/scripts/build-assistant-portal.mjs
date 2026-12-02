@@ -13,7 +13,7 @@ if(!destination) throw new Error('Supply a bundle output path');
 const scratch=mkdtempSync(join(tmpdir(),'beedle-assistant-assets-'));
 execFileSync('python3',[join(root,'scripts/package-assistant-assets.py'),scratch],{stdio:'inherit'});
 const entry=join(scratch,'portal.ts');
-writeFileSync(entry,'import {assets} from "./assets";\nimport {createAssistantPortal} from '+
-  JSON.stringify(join(root,'src/assistant-portal.ts'))+';\nexport default createAssistantPortal(assets);\n');
+writeFileSync(entry,'import {assets} from "./assets";\nimport {createAssistantOperator} from '+
+  JSON.stringify(join(root,'src/assistant-operator-worker.ts'))+';\nexport default createAssistantOperator(assets);\n');
 await build({entryPoints:[entry],bundle:true,format:'esm',platform:'browser',target:'es2022',
   conditions:['workerd','worker','browser'],external:['cloudflare:workers','node:*'],outfile:resolve(destination),minify:true});

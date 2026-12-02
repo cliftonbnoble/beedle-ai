@@ -10,7 +10,11 @@ on:
         default: preview
         options: [preview, production]
       release_assistant:
-        description: Release the matching Access-protected Assistant portal after the API passes
+        description: Release the matching Access-protected operator and verify anonymous cited chat after the API passes
+        type: boolean
+        default: false
+      release_workspace:
+        description: Promote the matching Beedle Pages workspace after API and operator verification (requires release_assistant)
         type: boolean
         default: false
       prepare_preview:
@@ -58,6 +62,8 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
           PREPARE: ${{ inputs.prepare_preview }}
+          RELEASE_ASSISTANT: ${{ inputs.release_assistant }}
+          RELEASE_WORKSPACE: ${{ inputs.release_workspace }}
           RELEASE_PARTITION_BINDINGS_JSON: ${{ secrets.RELEASE_PARTITION_BINDINGS_JSON }}
           RELEASE_SMOKE_PLAN_JSON: ${{ secrets.RELEASE_SMOKE_PLAN_JSON }}
         run: |
@@ -65,6 +71,8 @@ jobs:
           import {writeFileSync} from 'node:fs';
           const prepare=process.env.PREPARE==='true';
           if(prepare&&process.env.TARGET!=='preview')throw new Error('Preparation is preview-only');
+          if(process.env.RELEASE_WORKSPACE==='true'&&(prepare||process.env.RELEASE_ASSISTANT!=='true'))
+            throw new Error('Workspace promotion requires a normal release with release_assistant');
           const bindings=process.env.RELEASE_PARTITION_BINDINGS_JSON;
           if(!bindings || Buffer.byteLength(bindings)>40*1024)throw new Error('Configure the protected partition bindings');
           writeFileSync(process.env.RUNNER_TEMP+'/release-bindings.json',bindings,{mode:0o600,flag:'wx'});
@@ -87,6 +95,11 @@ jobs:
           path: ${{ runner.temp }}/preview-evidence
           run-id: ${{ inputs.preview_run_id }}
           github-token: ${{ github.token }}
+      - name: Verify Pages upload access and capture the prior deployment
+        if: inputs.release_workspace
+        env:
+          TARGET: ${{ inputs.target }}
+        run: node .github/scripts/release-workspace.mjs preflight
       - name: Build the exact protected Assistant page and verify release prerequisites
         if: inputs.release_assistant
         env:
@@ -100,17 +113,39 @@ jobs:
           NEXT_PUBLIC_PROTECTED_ASSISTANT: enabled
         run: |
           test "$PREPARE" = false
+          node --input-type=module <<'JS'
+          import {readPublicAssistantCanary} from './apps/api/scripts/lib/public-assistant-smoke.mjs';
+          readPublicAssistantCanary(process.env.RUNNER_TEMP+'/release-plan.json');
+          JS
           if [ "$TARGET" = production ]; then
             test "$HAS_PRODUCTION_KEY" = true
             node --input-type=module <<'JS'
           import {readFileSync} from 'node:fs';
+          import {assertAssistantPreview} from './apps/api/scripts/lib/public-assistant-smoke.mjs';
           const proof=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/preview-evidence/assistant-portal.json'));
-          if(!proof.passed || proof.environment!=='preview' || proof.revision!==process.env.GITHUB_SHA || proof.documents!==68)
-            throw new Error('Matching protected Assistant preview required');
+          assertAssistantPreview(proof,process.env.GITHUB_SHA);
           JS
           fi
           pnpm --filter @beedle/web build
           pnpm --filter @beedle/api build:assistant-portal "$RUNNER_TEMP/assistant-portal.mjs"
+      - name: Build and verify the matching public Pages workspace
+        if: inputs.release_workspace
+        timeout-minutes: 6
+        env:
+          TARGET: ${{ inputs.target }}
+          CF_PAGES: '1'
+          CF_PAGES_BRANCH: ${{ inputs.target == 'production' && 'main' || 'codex-audit-remediation' }}
+          BEEDLE_PRODUCTION_BRANCH: main
+          NEXT_TELEMETRY_DISABLED: '1'
+          VERCEL_TELEMETRY_DISABLED: '1'
+          NEXT_PUBLIC_APP_ENV: ${{ inputs.target }}
+          NEXT_PUBLIC_API_BASE_URL: ${{ inputs.target == 'production' && 'https://beedle-api.clifton23.workers.dev' || 'https://beedle-api-preview.clifton23.workers.dev' }}
+          NEXT_PUBLIC_CORPUS_POLICY: unreviewed-provisional-v1
+          NEXT_PUBLIC_PROTECTED_ASSISTANT: ''
+          NEXT_PUBLIC_PROTECTED_ASSISTANT_PREVIEW: ''
+        run: |
+          pnpm --filter @beedle/web pages:build
+          node .github/scripts/release-workspace.mjs prepare
       - name: Retain the prior deployment for reviewed rollback
         if: ${{ !inputs.prepare_preview }}
         working-directory: apps/api
@@ -141,12 +176,18 @@ jobs:
           else
             pnpm deploy:production
           fi
-      - name: Activate and verify the Access-protected Assistant operator
+      - name: Activate the Access-protected operator and verify anonymous cited chat
         if: inputs.release_assistant
         env:
           TARGET: ${{ inputs.target }}
           ASSISTANT_OPENROUTER_KEY: ${{ secrets.ASSISTANT_OPENROUTER_KEY }}
         run: pnpm --filter @beedle/api deploy:assistant-portal
+      - name: Promote and verify the exact Beedle Pages workspace
+        if: inputs.release_workspace
+        timeout-minutes: 7
+        env:
+          TARGET: ${{ inputs.target }}
+        run: node .github/scripts/release-workspace.mjs deploy
       - name: Retain release and rollback evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -156,6 +197,8 @@ jobs:
             ${{ runner.temp }}/release-report.json
             ${{ runner.temp }}/previous-deployment.json
             ${{ runner.temp }}/assistant-portal.json
+            ${{ runner.temp }}/workspace-pages.json
+            ${{ runner.temp }}/workspace-pages-baseline.json
           retention-days: 2
           if-no-files-found: warn
       - name: Remove private release inputs

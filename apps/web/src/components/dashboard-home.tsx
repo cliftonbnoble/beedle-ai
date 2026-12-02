@@ -9,6 +9,7 @@ import { getDashboardSummary, type DashboardSummary } from "../lib/api";
 import { StatusPill } from "./status-pill";
 import { collectionCoverageText } from "../lib/collection-coverage";
 import { corpusPolicy } from "../lib/corpus-policy";
+import { privateUploadPortal } from "../lib/deployment";
 
 type CapabilityCard = {
   title: string;
@@ -22,25 +23,51 @@ const capabilityCards = [
   {
     title: "Search",
     href: "/search",
-    summary: "Search decisions with natural language, index codes, judges, and legal structure filters in one place.",
+    summary: "Find a decision by case number, keywords, judge, or index code.",
     accent: "blue",
     icon: SearchCheck
   },
   {
     title: "Assistant",
     href: "/case-assistant",
-    summary: "Ground findings and law together to surface guidance, vulnerabilities, and supporting authorities.",
+    summary: "Ask about a decision, follow its citations, or return to a saved conversation.",
     accent: "indigo",
     icon: UserRoundPlus
   },
   {
+    title: "Uploads",
+    href: "/uploads",
+    summary: "Open the private queue to upload decisions and review drafts.",
+    accent: "neutral",
+    icon: FilePlus2
+  },
+  {
     title: "Drafting",
     href: "/drafting",
-    summary: "Turn findings and citations into structured drafting support while keeping the same workflow logic.",
+    summary: "Prepare a draft using findings and citations.",
     accent: "neutral",
     icon: FilePenLine
   }
 ] satisfies CapabilityCard[];
+
+function WorkspaceCards() {
+  const cards = capabilityCards.filter(card =>
+    (card.href !== "/uploads" || privateUploadPortal) &&
+    (card.href !== "/drafting" || !corpusPolicy.readOnly)
+  );
+  return (
+    <section className="capability-grid" aria-label="Workspace tools">
+      {cards.map(card => (
+        <article key={card.href} className={"action-card action-card--" + card.accent}>
+          <div className="feature-icon" aria-hidden="true"><card.icon /></div>
+          <h3>{card.title}</h3>
+          <p>{card.summary}</p>
+          <Link href={card.href} className="inline-link">Open {card.title} <ArrowRight aria-hidden="true" /></Link>
+        </article>
+      ))}
+    </section>
+  );
+}
 
 const operationalLinks = [
   { title: "Retrieval diagnostics", href: "/admin/retrieval", summary: "Inspect ranking signals, query paths, and source passages.", icon: Search },
@@ -86,7 +113,7 @@ export default function DashboardHome() {
               : "A single place to move between decision search, case analysis, drafting, and manual decision intake."}
           </p>
         </div>
-        <StatusPill label="Workspace" />
+        {!corpusPolicy.readOnly && <StatusPill label="Workspace" />}
       </section>
 
       <section className="hero-card dashboard-metrics">
@@ -109,6 +136,9 @@ export default function DashboardHome() {
         </div>
       </section>
 
+      {corpusPolicy.readOnly ? (
+        <WorkspaceCards />
+      ) : (
       <section className="dashboard-grid">
         <div className="dashboard-main-column">
           <article className="feature-spotlight">
@@ -135,21 +165,7 @@ export default function DashboardHome() {
             </div>
           </article>
 
-          {!corpusPolicy.readOnly && <div className="capability-grid">
-            {capabilityCards.map((card) => (
-              <article key={card.title} className={"action-card action-card--" + card.accent}>
-                <div className="feature-icon">
-                  <card.icon />
-                </div>
-                <h3>{card.title}</h3>
-                <p>{card.summary}</p>
-                <Link href={card.href} className="inline-link">
-                  Open {card.title}
-                  <ArrowRight />
-                </Link>
-              </article>
-            ))}
-          </div>}
+          <WorkspaceCards />
         </div>
 
         <aside className="dashboard-side-column">
@@ -163,7 +179,7 @@ export default function DashboardHome() {
               <p>Jump into the real admin and review tools that are currently wired in this workspace.</p>
             </div>
             <div className="workflow-list">
-              {operationalLinks.filter((item) => !corpusPolicy.readOnly || item.href !== "/add-decision").map((item) => (
+              {operationalLinks.map((item) => (
                 <Link key={item.href} href={item.href} className="workflow-row">
                   <div className="workflow-row__meta">
                     <span className="workflow-row__icon" aria-hidden="true">
@@ -184,6 +200,7 @@ export default function DashboardHome() {
           </section>
         </aside>
       </section>
+      )}
     </main>
   );
 }

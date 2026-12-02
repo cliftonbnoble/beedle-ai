@@ -113,6 +113,12 @@
   "env": {
     "preview": {
       "name": "beedle-api-preview",
+      "services": [
+        {
+          "binding": "ASSISTANT_MODEL",
+          "service": "beedle-upload-staging"
+        }
+      ],
       "vars": {
         "AI_EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5",
         "VECTOR_NAMESPACE": "beedle-docs-preview",
@@ -376,6 +382,12 @@
     },
     "production": {
       "name": "beedle-api",
+      "services": [
+        {
+          "binding": "ASSISTANT_MODEL",
+          "service": "beedle-upload-operator"
+        }
+      ],
       "vars": {
         "AI_EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5",
         "VECTOR_NAMESPACE": "beedle-docs",

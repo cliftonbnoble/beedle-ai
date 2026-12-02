@@ -887,7 +887,7 @@ function SearchPageInner() {
 
           <label style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
             <input type="checkbox" checked={includeProvisional} onChange={event => setIncludeProvisional(event.target.checked)} />
-            Include published provisional decisions (not approved)
+            Include published provisional decisions
           </label>
           <button
             type="submit"
@@ -1234,30 +1234,7 @@ function SearchPageInner() {
                     {" "}·{" "}
                     <strong style={{ color: "var(--foreground)" }}>{group.rows.length}</strong> matched passage{group.rows.length === 1 ? "" : "s"}
                   </p>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", marginTop: "0.45rem" }}>
-                    <span
-                      style={{
-                        ...badgeStyle("neutral"),
-                        borderRadius: "999px",
-                        padding: "0.2rem 0.45rem",
-                        fontSize: "0.72rem",
-                        fontWeight: 600
-                      }}
-                    >
-                      {group.top.corpusTier === "trusted" ? "Trusted source" : "Provisional source"}
-                    </span>
-                    <span
-                      style={{
-                        ...badgeStyle("neutral"),
-                        borderRadius: "999px",
-                        padding: "0.2rem 0.45rem",
-                        fontSize: "0.72rem",
-                        fontWeight: 600
-                      }}
-                    >
-                      ID {group.documentId}
-                    </span>
-                  </div>
+                  <small className="search-document-id">ID {group.documentId}</small>
                 </div>
                 <div
                   style={

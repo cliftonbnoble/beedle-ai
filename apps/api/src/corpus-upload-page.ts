@@ -179,7 +179,7 @@ export function corpusUploadPage(enabled: boolean, approvalsEnabled = false): Re
     return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Private document intake · Beedle</title><style nonce="${nonce}">${pageStyles}</style></head>
-<body><header><nav aria-label="Private intake"><a href="/ingest/upload">Beedle · Private intake</a><a href="/ingest/upload">Upload queue</a></nav></header>
+<body><header><nav aria-label="Private intake"><a href="/dashboard">Back to Beedle AI</a><a href="/ingest/upload">Upload queue</a></nav></header>
 <main><noscript><p>Turn on JavaScript to use private document intake.</p></noscript>
 <section id="upload" class="card upload" hidden aria-labelledby="upload-title">
     <h1 id="upload-title">Upload decisions</h1><p class="subtle">Add the details for each file, then send the queue. Drafts stay private until a separate publication is approved.</p>

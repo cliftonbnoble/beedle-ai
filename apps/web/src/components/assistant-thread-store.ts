@@ -39,14 +39,17 @@ export type ConversationThread = {
 
 export const assistantStorageKey = "beedle-assistant-threads-v1";
 
-export function acceptedChatTurns(messages:ChatMessage[]):ChatMessage[] {
-  // The local transcript keeps denied submissions. They never reached the
-  // model and must not replace the last decision reference on a later turn.
-  const denied=(m:ChatMessage|undefined)=>m?.role==='assistant' && (
-    m.fallbackReason==='operator_access_required' ||
-    (!m.model && m.content==="I couldn't complete that chat request yet. Operator access required")
+export function failedAssistantRequest(message: ChatMessage | undefined) {
+  return message?.role === "assistant" && (
+    message.fallbackReason === "request_failed" || message.fallbackReason === "operator_access_required" ||
+    (!message.model && message.content.startsWith("I couldn't complete that chat request yet."))
   );
-  return messages.filter((m,i)=>!denied(m) && !(m.role==='user' && denied(messages[i+1])));
+}
+
+export function acceptedChatTurns(messages: ChatMessage[]): ChatMessage[] {
+  // Keep failed requests visible locally without using them as research context.
+  return messages.filter((message, index) => !failedAssistantRequest(message)
+    && !(message.role === "user" && failedAssistantRequest(messages[index + 1])));
 }
 
 export function createId(prefix: string) {

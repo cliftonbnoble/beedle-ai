@@ -1,6 +1,6 @@
 // Wrangler provides configured bindings. Optional provider capabilities also
 // appear in legacy and local adapters, while the phased release omits them.
-export interface Env extends Omit<WorkerBindings, "APP_ENV" | "AI" | "VECTOR_INDEX" | "VECTOR_JOBS_QUEUE"> {
+export interface Env extends Omit<WorkerBindings, "APP_ENV" | "AI" | "VECTOR_INDEX" | "VECTOR_JOBS_QUEUE" | "ASSISTANT_MODEL"> {
   APP_ENV: "local" | "preview" | "production";
   AI?: Ai;
   VECTOR_INDEX?: VectorizeIndex;
@@ -22,6 +22,7 @@ export interface Env extends Omit<WorkerBindings, "APP_ENV" | "AI" | "VECTOR_IND
   CORPUS_LOCAL_PARTITION?: number;
   CORPUS_EXACT_INDEX_COVERAGE?: boolean;
   LLM_API_KEY?: string;
+  ASSISTANT_MODEL?: import('../assistant-operator-worker').AssistantModelBinding;
 }
 
 export interface AuthoredSection {

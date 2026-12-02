@@ -30,3 +30,30 @@ test('release reuses the full secretless gate and requires matching preview proo
     assert.match(deploy, /github.ref == 'refs\/heads\/main'/);
     assert.doesNotMatch(deploy, /curl .*health|> \/dev\/null/);
 });
+test('the isolated API Workers bind the existing default operator and smoke after protected activation', async () => {
+    const deploy = await read('deploy-api.yml');
+    const apiRoot = path.join(repoRoot, 'apps/api');
+    const config = JSON.parse(await fs.readFile(path.join(apiRoot, 'wrangler.json'), 'utf8'));
+    assert.deepEqual(config.env.preview.services, [{ binding: 'ASSISTANT_MODEL', service: 'beedle-upload-staging' }]);
+    assert.deepEqual(config.env.production.services, [{ binding: 'ASSISTANT_MODEL', service: 'beedle-upload-operator' }]);
+    assert.equal(config.services, undefined);
+    const apiDeploy = deploy.indexOf('pnpm deploy:production');
+    assert.ok(deploy.indexOf('assertAssistantPreview(proof,process.env.GITHUB_SHA)') < apiDeploy);
+    assert.ok(apiDeploy < deploy.indexOf('deploy:assistant-portal'));
+    const operator = await fs.readFile(path.join(apiRoot, 'scripts/deploy-assistant-portal.mjs'), 'utf8');
+    const activation = operator.indexOf('const activation=');
+    const smoke = operator.indexOf('const publicAssistant=await publicAssistantSmoke');
+    assert.ok(activation < operator.indexOf('await accessBoundary()', activation));
+    assert.ok(operator.indexOf('await accessBoundary()', activation) < smoke);
+    assert.ok(smoke < operator.indexOf('...record,publicAssistant,passed:true'));
+});
+test('Pages promotion is opt-in and requires an exact workspace build followed by the Worker releases', async () => {
+    const deploy = await read('deploy-api.yml');
+    assert.match(deploy, /release_workspace:\s*\n\s*description: .*\n\s*type: boolean\s*\n\s*default: false/);
+    assert.match(deploy, /Workspace promotion requires a normal release with release_assistant/);
+    const steps = ['release-workspace.mjs preflight', 'pnpm --filter @beedle/web pages:build', 'release-workspace.mjs prepare',
+        'pnpm deploy:production', 'deploy:assistant-portal', 'release-workspace.mjs deploy', 'workspace-pages.json'];
+    for (let index = 1; index < steps.length; index++) {
+        assert.ok(deploy.indexOf(steps[index - 1]) >= 0 && deploy.indexOf(steps[index]) > deploy.indexOf(steps[index - 1]), steps[index]);
+    }
+});

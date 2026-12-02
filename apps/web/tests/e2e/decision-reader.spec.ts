@@ -44,8 +44,11 @@ test.beforeEach(async ({ context, request }) => {
 
 test('direct reader links retain the server review status even when URL filters claim trusted-only', async ({ page }) => {
   await page.goto(path(readerIds.provisional) + '?corpusMode=trusted_only&approvedOnly=1');
-  await expect(page.getByRole('note', { name: 'Review status' })).toContainText('Provisional — not human approved');
+  await expect(page.getByRole('note', { name: 'Review status' })).toHaveCount(0);
+  await page.getByText('Review status', { exact: true }).click();
+  await expect(page.getByRole('note', { name: 'Review status' })).toContainText('Published provisional decision.');
   await page.goto(path(readerIds.alpha));
+  await page.getByText('Review status', { exact: true }).click();
   await expect(page.getByRole('note', { name: 'Review status' })).toContainText('Human-approved current revision.');
 });
 

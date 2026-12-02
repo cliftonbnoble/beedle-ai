@@ -33,7 +33,7 @@ export function readOnlyResearchEnvironment(env:Env):Env {
   const membership=corpusPartitions(env);
   if(!membership) throw new ServiceUnavailableError('Assistant research requires the partitioned corpus');
   const result={...env, CORPUS_COORDINATOR_DB:undefined, CORPUS_PUBLICATION_CANDIDATE_DB:undefined,
-    AI:undefined, VECTOR_INDEX:undefined, VECTOR_JOBS_QUEUE:undefined, LLM_API_KEY:undefined,
+    AI:undefined, VECTOR_INDEX:undefined, VECTOR_JOBS_QUEUE:undefined, LLM_API_KEY:undefined, ASSISTANT_MODEL:undefined,
     VECTOR_LIFECYCLE_READY:'false',VECTOR_FILTERS_READY:'false',
     SOURCE_BUCKET:new Proxy(env.SOURCE_BUCKET,{get(target,property) {
       return property==='get' ? target.get.bind(target) : denyWrite;

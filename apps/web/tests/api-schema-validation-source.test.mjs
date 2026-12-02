@@ -23,14 +23,15 @@ test("detail and debug API helpers parse backend responses with schemas", async 
 });
 
 // WEB-05: pages render err.message verbatim, so fetchJson must throw user-safe messages — the raw
-// status line/response body/zod dump goes to console.error, never the UI.
+// API errors retain a status for diagnosis without logging response contents.
 test("API failures surface user-safe messages, with technical detail logged not thrown", async () => {
   const src = await fs.readFile(apiPath, "utf8");
 
   assert.match(src, /export class ApiError extends Error/);
   assert.match(src, /function userSafeApiMessage\(status: number, body: string\): string/);
   assert.match(src, /if \(status >= 500\) return "The service hit a temporary problem\. Please try again\."/);
-  assert.match(src, /console\.error\(`API failed \(\$\{response\.status\}\) for \$\{path\}: \$\{body\}`\)/);
+  assert.match(src, /console\.error\(`API request failed \(HTTP \$\{response\.status\}\)`\)/);
+  assert.doesNotMatch(src, /console\.error\([^\n]*\$\{body\}/);
   assert.match(src, /throw new ApiError\(response\.status, userSafeApiMessage\(response\.status, body\)\)/);
   assert.doesNotMatch(src, /throw new Error\(`API failed/);
   // Schema-drift failures are wrapped the same way.
