@@ -13,11 +13,12 @@ const multipleExamples=/\b(?:more|several|multiple|two|three|other|additional|bo
 const excludedBasis=/\b(?:other than|except for|not (?:about|because|for|from|involving))\b/i;
 const refundQuestionWords=new Set([
     'about','actual','amount','awarded','back','became','because','board','case','cases','collect','collection','could','court',
-    'decide','decided','decision','decisions','did','due','example','examples','explain','find','give','had','has','have','how','illegal',
-    'improper','improperly','increase','increased','increases','increasing','invalid','judge','landlord','landlords','led','made',
-    'me','money','must','one','order','ordered','outcome','overpaid','overpayment','overpayments','owed','owner','owners','paid','pay',
+    'decide','decided','decision','decisions','did','due','eighth','example','examples','explain','fifth','find','first','fourth','give',
+    'had','has','have','how','illegal','improper','improperly','increase','increased','increases','increasing','invalid','invalidate','invalidated',
+    'judge','landlord','landlords','last','led','made','me','money','must','one','order','ordered','outcome','overpaid','overpayment','overpayments','owed','owner','owners','paid','pay',
     'payment','please','published','raised','raising','reason','refund','refunded','refunding','refunds','rent','repay','repayment',
-    'respondent','respondents','resulted','ruling','rulings','show','similar','tenant','tenants','them','unlawful','void','were','what','where','why','would','wrongly','you'
+    'respondent','respondents','resulted','ruling','rulings','said','say','second','seventh','show','similar','sixth','tenant','tenants','them','third',
+    'unlawful','void','were','what','where','why','would','wrongly','you'
 ]);
 
 function asksForOtherOutcome(question:string) {
@@ -56,7 +57,10 @@ const withoutLeadingCitations=(text:string)=>text.replace(/^\s*(?:\[[^\]]+\]\s*)
 function refundSentences(text:string) {
     // Separate a complete order sentence from bracketed authorities without
     // shifting offsets or altering the original substring used as evidence.
-    const masked=text.replace(/(?<=[.!?])(?:\s+\[[^\]]+\])+/gu, citations=>' '.repeat(citations.length)).trimEnd();
+    const masked=text.replace(unit,(label:string,identifier:string)=>{
+        const neutral=label.replace(/\bapt\./i,'Apt ');
+        return /^[a-z]$/i.test(identifier) ? `${neutral.slice(0,-1)}0` : neutral;
+    }).replace(/(?<=[.!?])(?:\s+\[[^\]]+\])+/gu, citations=>' '.repeat(citations.length)).trimEnd();
     return completeAssistantSentences(masked).map(({start,end})=>({start,end,text:text.slice(start,end)}));
 }
 const onlyOwnCitations=(text:string,citation:string)=>{
@@ -224,10 +228,15 @@ const unlawfulIncreaseLink=/\b(?:unlawful|illegal|invalid|void) rent increase\b|
 const refundBase=/\bpaid in excess of (?:the )?(?:(?:lawful (?:base )?|base )rent of )?(\$[\d,]+(?:\.\d{2})?)\b/i;
 const rentIncreasedFrom=/\brent increase from (\$[\d,]+(?:\.\d{2})?) to \$\d/i;
 const increaseAmount=/\brent increase (?:of|by) (\$[\d,]+(?:\.\d{2})?)\b/i;
-const unit=/\b(?:unit|apartment)\s+#?(\d+[a-z]?)\b/gi;
+const unit=/\b(?:unit|apartment|apt\.?)(?:\s*#\s*|\s+)([a-z]*\d+[a-z0-9]*(?:-[a-z0-9]+)?|[a-z]{1,4}(?:-\d+[a-z0-9]*)?)(?=$|[\s,.;:)])/gi;
 
 function unitsNamed(text:string) {
-    return new Set([...text.matchAll(unit)].map(match=>match[1]!.toLowerCase()));
+    return new Set([...text.matchAll(unit)].flatMap(([label,identifier])=>{
+        if(!identifier)return [];
+        // Exclude ordinary phrases such as "an apartment in the building".
+        return /\d|#/u.test(label) || /^[A-Z]{1,4}$/u.test(identifier) || /^[b-hj-z]$/u.test(identifier)
+            ? [identifier.toLowerCase()] : [];
+    }));
 }
 
 function tiesReasonToRefund(reason:string,operative:string,singleRuling:boolean) {

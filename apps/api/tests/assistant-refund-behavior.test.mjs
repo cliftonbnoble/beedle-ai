@@ -123,6 +123,11 @@ test('an explicit link cannot override a conflicting increase date, prior rent, 
   assert.deepEqual(unlawfulIncreaseRefundPassages([reason,order(directive)],citation).map(item=>item.snippet),[reason.chunkText,directive]);
   for(const conflicting of [directive.replace('May 1','June 1'),directive.replace('$450.00','$475.00'),directive.replace('unit 2','unit 3')])
     assert.deepEqual(unlawfulIncreaseRefundPassages([reason,order(conflicting)],citation),[]);
+  for(const [rulingUnit,sameUnit,otherUnit] of [['unit A','apt. #A','unit B'],['Apt. #A2','apartment A2','Apt. #B2'],['unit A-2','apt. #A-2','unit B-2']]) {
+    const identifiedReason={...reason,chunkText:reason.chunkText.replace('unit 2',rulingUnit)};
+    assert.equal(unlawfulIncreaseRefundPassages([identifiedReason,order(directive.replace('unit 2',sameUnit))],citation).length,2,`${rulingUnit} and ${sameUnit}`);
+    assert.deepEqual(unlawfulIncreaseRefundPassages([identifiedReason,order(directive.replace('unit 2',otherUnit))],citation),[],`${rulingUnit} and ${otherUnit}`);
+  }
   const mailing='2. The landlord shall refund rent overpayments for unit 2 within 10 days after the mailing of this decision on May 1, 2019.';
   assert.deepEqual(unlawfulIncreaseRefundPassages([reason,order(mailing)],citation),[]);
 });
@@ -203,10 +208,13 @@ test('the public Assistant quotes an unlawful charge and the same award in ordin
   for(const question of [
     'Can you show me a case where a tenant was owed a refund because a rent increase was unlawful?',
     'Show me an actual decision where a landlord raised the rent improperly and had to pay it back. What made the increase invalid?',
-    `What did ${caseId} decide about the rent increase and refund?`
+    `What did ${caseId} decide about the rent increase and refund?`,
+    `In ${caseId}, which rent increase did this decision invalidate, and which overpayments did it order refunded?`
   ])verify(await ask([user(question)]),true);
   const messages=[user('Can you show me a case where a tenant was owed a refund because a rent increase was unlawful?')];
   const first=await ask(messages);
+  verify(await ask([...messages,{role:'assistant',content:first.answer},
+    user('Why did the first decision say the increase was unlawful, and what did it order the landlord to repay?')],first.referenceContext),true);
   messages.push({role:'assistant',content:first.answer},user('Why was that increase unlawful, and what did the judge order the landlord to refund?'));
   const follow=await ask(messages,first.referenceContext);
   verify(follow,true);
