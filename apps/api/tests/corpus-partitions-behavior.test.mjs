@@ -39,3 +39,32 @@ test('malformed, missing, aliased, reordered or count-inconsistent layouts fail 
 test('every partition epoch is checked, including changes invisible to the coordinator epoch',async()=>{
   const {env,revisions}=setup();assert.equal(await assertCorpusPartitionRevisions(env),100);revisions[17]++;await assert.rejects(assertCorpusPartitionRevisions(env),/corpus changed/);revisions[17]--;revisions[31]=null;await assert.rejects(assertCorpusPartitionRevisions(env),/corpus changed/);
 });
+
+test('one slow shard does not block the remaining revision checks or exceed the fanout limit', async () => {
+  const { env, databases, revisions } = setup();
+  const { corpusPartitionPolicy } = await import('../scripts/lib/corpus-partition-contract.mjs');
+  const started = new Set();
+  const gate = Promise.withResolvers();
+  let active = 0;
+  let peak = 0;
+  for (const [index, db] of databases.entries()) {
+    db.prepare = () => ({ async first() {
+      started.add(index);
+      peak = Math.max(peak, ++active);
+      if (index === 0) await gate.promise;
+      else await Promise.resolve();
+      active--;
+      return revisions[index];
+    } });
+  }
+  const checking = assertCorpusPartitionRevisions(env);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(started.size, databases.length);
+    assert.equal(active, 1);
+    assert.equal(peak, corpusPartitionPolicy.fanout);
+  } finally {
+    gate.resolve();
+  }
+  assert.equal(await checking, revisions[0]);
+});

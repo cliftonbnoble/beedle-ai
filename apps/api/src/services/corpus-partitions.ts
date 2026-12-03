@@ -54,22 +54,37 @@ export async function documentPartitionEnvironment(env: Env, documentId: string)
     CORPUS_COORDINATOR_DB: layout.partitions[0]!.database, CORPUS_LOCAL_PARTITION: index };
 }
 
+export async function mapPartitions<T, R>(parts: readonly T[], run: (part: T) => Promise<R>) {
+  const results: R[] = [];
+  let next = 0;
+  let stopped = false;
+  const worker = async () => {
+    while (!stopped && next < parts.length) {
+      const index = next++;
+      try {
+        results[index] = await run(parts[index]!);
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(parts.length,corpusPartitionPolicy.fanout)},worker));
+  return results;
+}
+
 // The first restoration release is immutable/read-only. Every partition epoch
 // must match its sealed release manifest; a changed partition fails closed even
 // when the coordinator's own epoch has not changed.
 export async function assertCorpusPartitionRevisions(env: PartitionEnvironment): Promise<number | null> {
   const layout = corpusPartitions(env);
   if (!layout) return null;
-  const revisions: number[] = [];
-  for (let at = 0; at < layout.partitions.length; at += corpusPartitionPolicy.fanout) {
-    const values = await Promise.all(layout.partitions.slice(at, at + corpusPartitionPolicy.fanout).map(async part => {
-      let revision: number | null;
-      try { revision = await part.database.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").first<number>("revision"); }
-      catch { throw new SearchIndexUnavailableError("Restored corpus revision is unavailable."); }
-      if (!Number.isSafeInteger(revision) || revision !== part.revision) throw new RequestConflictError("The restored corpus changed. Reload after the release state is reconciled.");
-      return revision!;
-    }));
-    revisions.push(...values);
-  }
+  const revisions = await mapPartitions(layout.partitions, async part => {
+    let revision: number | null;
+    try { revision = await part.database.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").first<number>("revision"); }
+    catch { throw new SearchIndexUnavailableError("Restored corpus revision is unavailable."); }
+    if (!Number.isSafeInteger(revision) || revision !== part.revision) throw new RequestConflictError("The restored corpus changed. Reload after the release state is reconciled.");
+    return revision!;
+  });
   return revisions[0]!;
 }

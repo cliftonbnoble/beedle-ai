@@ -9,6 +9,22 @@ const q=loadTs('src/services/search-query-analysis.ts'),s=loadTs('src/services/s
 const {searchRequestSchema}=loadTs('../../packages/shared/src/index.ts');
 // Captured from the verified Medium baseline (15f5ea5), before relocating any implementation.
 const baseline=JSON.parse(fs.readFileSync(new URL('./fixtures/search-boundary-parity.json',import.meta.url),'utf8'));
+test('lexical scoring preserves Unicode, exact phrase and whole-word occurrence rules', () => {
+ const {normalize}=loadTs('src/services/search-text.ts');
+ const {phraseConceptCoverage}=loadTs('src/services/search-concepts.ts');
+ for (const [text, query, expected] of [
+  ['RÉNT\t increase. Tenant paid rent twice.\u00a0Other rent payments.', 'rent increase', 1.18],
+  ['The parent asks about an increased amount.', 'rent increase', 0],
+  ['The RENT, rent RÉNT payment increased.', 'rent', 1],
+ ]) {
+  assert.equal(s.lexicalScore(text, query), expected);
+  assert.equal(s.lexicalScore(text, query, {normalizedText:normalize(text)}), expected);
+ }
+ assert.equal(normalize(' \tA\u00a0\n bé  c '), 'a be c');
+ assert.deepEqual(phraseConceptCoverage('rent increase', 'rent  increase', {normalizedText:'rent  increase'}), {
+  totalCount: 2, matchedCount: 2, coverageRatio: 1, exactPhrase: true, proximityBoost: 0.18
+ });
+});
 test('query planning, scope, adaptive limits, ranking reasons and source snippets retain the pre-extraction behavior',()=>{
  const actual=[];
  for(const [query,filters] of queryCases){

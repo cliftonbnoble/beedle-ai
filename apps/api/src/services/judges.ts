@@ -47,6 +47,9 @@ function judgeAliases(judge: string): string[] {
   return Array.from(new Set([key, surname, firstLast].filter(Boolean)));
 }
 
+// Canonical aliases depend only on the fixed judge list. Keep its precedence on partial matches.
+const canonicalJudgeAliases = CANONICAL_JUDGE_NAMES.map(judge => ({ judge, aliases: judgeAliases(judge) }));
+
 function toDisplayJudgeCase(value: string): string {
   return normalizeWhitespace(value)
     .split(/\s+/)
@@ -73,8 +76,8 @@ export function canonicalizeJudgeName(value: string | null | undefined): string 
   const normalized = normalizeJudgeLookupKey(raw);
   if (!normalized) return null;
 
-  for (const judge of CANONICAL_JUDGE_NAMES) {
-    for (const alias of judgeAliases(judge)) {
+  for (const { judge, aliases } of canonicalJudgeAliases) {
+    for (const alias of aliases) {
       if (normalized === alias) return judge;
       if (normalized.includes(alias) || alias.includes(normalized)) return judge;
     }
@@ -113,8 +116,8 @@ export function extractCanonicalJudgeNamesFromText(text: string): string[] {
   const lookup = normalizeJudgeLookupKey(text || "");
   if (!lookup) return [];
   const matched: string[] = [];
-  for (const judge of CANONICAL_JUDGE_NAMES) {
-    for (const alias of judgeAliases(judge)) {
+  for (const { judge, aliases } of canonicalJudgeAliases) {
+    for (const alias of aliases) {
       if (!alias) continue;
       if (lookup.includes(alias)) {
         matched.push(judge);

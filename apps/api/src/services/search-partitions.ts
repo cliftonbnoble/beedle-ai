@@ -2,7 +2,7 @@ import type { SearchRequest } from '@beedle/shared';
 import type { Env } from '../lib/types';
 import type { SearchContext } from './search-types';
 import { SearchIndexUnavailableError } from '../lib/http';
-import { corpusPartitions, corpusPartitionIndex } from './corpus-partitions';
+import { corpusPartitions, corpusPartitionIndex, mapPartitions } from './corpus-partitions';
 import { searchReadyEnvironment } from './search-readiness';
 import { runSearchInternal } from './search-pipeline';
 import { searchSessionPolicy } from './search-sessions';
@@ -12,6 +12,8 @@ import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from './sea
 import { phraseConceptVariantsForToken } from './search-concepts';
 import { STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
 import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contract.mjs';
+
+export { mapPartitions } from './corpus-partitions';
 
 type Input=SearchRequest&{queryType?:SearchContext['queryType']};
 type Snapshot=Awaited<ReturnType<typeof runSearchInternal>>;
@@ -29,25 +31,6 @@ const dispositionTerms: Record<AssistantDiscoveryDisposition,string[]> = {
   ],
   opposed_rent_reduction:['no rent reduction','no reduction in base rent','no reduction of rent','claim is denied','rent reduction is denied']
 };
-
-export async function mapPartitions<T, R>(parts: readonly T[], run: (part: T) => Promise<R>) {
-  const results: R[] = [];
-  let next = 0;
-  let stopped = false;
-  const worker = async () => {
-    while (!stopped && next < parts.length) {
-      const index = next++;
-      try {
-        results[index] = await run(parts[index]!);
-      } catch (error) {
-        stopped = true;
-        throw error;
-      }
-    }
-  };
-  await Promise.all(Array.from({length:Math.min(parts.length,corpusPartitionPolicy.fanout)},worker));
-  return results;
-}
 
 // Every selected database must finish successfully. A failed partition is never
 // presented as an empty result. The merge is deterministic, independent of I/O
