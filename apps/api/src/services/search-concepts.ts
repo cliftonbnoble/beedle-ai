@@ -277,7 +277,11 @@ export function phraseConceptCoverage(
   }
 
   const normalizedQuery = precomputed?.normalizedQuery ?? normalizeWhitespace(normalize(query || ""));
-  const exactPhrase = Boolean(normalizedQuery && containsWholeWord(normalizedText, normalizedQuery));
+  // Joined normalized passages can introduce consecutive spaces. Collapse
+  // those for the exact phrase check while retaining the proximity offsets.
+  const exactPhrase = Boolean(normalizedQuery && containsWholeWord(normalizedText, normalizedQuery, {
+    normalizedText: normalizedText.replace(/ {2,}/g, " ")
+  }));
   const matchedPositions = groups
     .map((group) => {
       let bestIndex = -1;
