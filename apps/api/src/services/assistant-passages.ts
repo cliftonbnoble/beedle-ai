@@ -1,4 +1,4 @@
-import { asksFocusedRefundOrder, isRefundOrderLead, refundOrderPassages, type RefundSourceRow } from './assistant-refund';
+import { asksFocusedRefundOrder, asksUnlawfulIncreaseRefund, isRefundOrderLead, refundOrderPassages, unlawfulIncreaseRefundPassages, type RefundSourceRow } from './assistant-refund';
 import { assistantTimingExcerpts, assistantTimingIssue } from './assistant-timing';
 import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
 import { assistantOwnExcerpt } from './assistant-provenance';
@@ -355,7 +355,7 @@ function unitDateClause(text: string, unit: string) {
     return dates;
 }
 
-export async function addAssistantPassages(env: Env, request: SearchRequest, question: string, decisions: AssistantDecision[], noticeUnit?: string) {
+export async function addAssistantPassages(env: Env, request: SearchRequest, question: string, decisions: AssistantDecision[], noticeUnit?: string, refundContext=false) {
     if (!decisions.length)
         return decisions;
     const { where, params } = buildSearchScope(request, request.corpusMode);
@@ -367,13 +367,15 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
     const wholeOrder = asksForWholeOrder(question,focused);
     const disposition = wholeOrder || Boolean(requested) || asksForDisposition(question);
     const filing = filingQuestionObject(question);
-    const refundOrder=asksFocusedRefundOrder(question,request.filters.documentIds);
+    const refundOrder=asksFocusedRefundOrder(question,request.filters.documentIds,refundContext);
+    const unlawfulRefund=asksUnlawfulIncreaseRefund(question,focused);
     const timingIssue=!mixedExpenses && !noticeUnit && !focused && !extensionRuling ? assistantTimingIssue(question) : undefined;
     const terms = mixedExpenses ? ['not certified','not allowed','certified capital improvement','maintenance','repair','seismic',...focus] : extensionRuling ? ['extension of time','time estimate','construction','rehabilitation','work','delay'] : wholeOrder ? ['order','shall','granted','denied','is liable','rent is reduced',
         'may increase','may collect','may charge','may impose','may apply','may offset',
         'not lawful','unlawful','is invalid','was invalid','is void','was void','rent increase',...focus]
         : focus.length ? focus : keywordCandidateTerms(request.query).filter(term => Array.from(term).length >= 3);
-    if(refundOrder)terms.push('refund','civil court','timely appeal','liable for the sum','offsets','pending any appeal');
+    if(refundOrder || unlawfulRefund)terms.push('refund','civil court','timely appeal','liable for the sum','offsets','pending any appeal');
+    if(unlawfulRefund)terms.push('rent increase','rent overpayment','unlawful','not lawful','null and void');
     if(timingIssue==='notice_after_departure')terms.push('rescission','rescinded','constraints');
     const groups = await assistantShards(env, decisions.map(row => row.documentId));
     const partitioned = Boolean(corpusPartitions(env));
@@ -385,8 +387,10 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
         .flatMap(term => term==='repair' ? ['repair','repairs','repaired','unrepaired','repairing'] : [term]);
     const rows = (await mapPartitions(groups, async group => {
         const shard = {...env, DB: group.database};
-        const indexed = await indexedLexicalSearch(shard,where,params,terms.length ? terms : [request.query],96,group.ids,{includeParagraphEnd:true});
-        if(refundOrder) {
+        const indexed = await indexedLexicalSearch(shard,where,params,terms.length ? terms : [request.query],96,group.ids,{
+            includeParagraphEnd:true, allowActiveDocumentChunkSearch:refundOrder || unlawfulRefund
+        });
+        if(refundOrder || unlawfulRefund) {
             const leads=indexed.filter(isRefundOrderLead).slice(0,4);
             if(!leads.length)return indexed;
             const markers=leads.map(row=>({documentId:row.documentId,rank:row.orderRank}));
@@ -419,6 +423,13 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
             citationAnchor: row.citationAnchor, paragraphAnchor: row.paragraphAnchor,
             chunkType: normalizeChunkTypeLabel(row.sectionLabel), score: row.lexicalRank || 0, quoteSource: row
         });
+        if(unlawfulRefund) {
+            const passages=unlawfulIncreaseRefundPassages(matchingRows,decision.citation,question);
+            if(!passages.length)return [];
+            const [reason,firstRemedy,...other] = passages.map(({row,snippet})=>toPassage(row,snippet));
+            return [{...decision,primaryAuthorityPassage:reason,supportingFactPassage:firstRemedy,
+                matchedPassage:undefined,additionalPassages:other}];
+        }
         if(refundOrder) {
             const passages=refundOrderPassages(matchingRows,decision.citation);
             if(!passages.length)return [];

@@ -134,16 +134,17 @@ export function validateAssistantQuoteClaims(content:string,choices:AssistantQuo
  return {claims,partial:Boolean(rejection)};
 }
 
-export function assistantEvidence(decisions:AssistantDecision[]):AssistantEvidence[] {
+export function assistantEvidence(decisions:AssistantDecision[], onePerChunk=true):AssistantEvidence[] {
  const evidence:AssistantEvidence[]=[];const seen=new Set<string>();
  for(const decision of decisions) {
   for(const [kind,passage] of [['authority_candidate',decision.primaryAuthorityPassage],['fact_candidate',decision.supportingFactPassage],['retrieved_match',decision.matchedPassage],...(decision.additionalPassages||[]).map(passage=>['additional_match',passage] as const)] as const) {
    if(!passage?.snippet)continue;
    if(!assistantOwnExcerpt(passage.quoteSource?.chunkText ?? passage.snippet,decision.citation,isAssistantOrderSection(passage.sectionLabel))(passage.snippet))continue;
-   const key=JSON.stringify([decision.documentId,passage.chunkId]);if(seen.has(key))continue;seen.add(key);
+   const text=compact(passage.snippet);
+   const key=JSON.stringify([decision.documentId,passage.chunkId,onePerChunk ? null : text]);if(seen.has(key))continue;seen.add(key);
    evidence.push({id:`S${evidence.length+1}`,documentId:decision.documentId,chunkId:passage.chunkId,
     sectionLabel:passage.sectionLabel,citationAnchor:passage.citationAnchor,paragraphAnchor:passage.paragraphAnchor,
-    text:compact(passage.snippet),kind});
+    text,kind});
   }
  }
  return evidence;
