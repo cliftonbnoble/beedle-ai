@@ -1,10 +1,10 @@
-import { asksFocusedRefundOrder } from './assistant-refund';
+import { assistantRefundSearchQuery, asksFocusedRefundOrder, asksUnlawfulIncreaseRefund } from './assistant-refund';
 import { assistantTimingClaims, assistantTimingIssue } from './assistant-timing';
 import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
 import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
 import { asksConstructionExtensionRuling, asksConstructionExtensionConsiderations, constructionExtensionConsiderations } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
-import { prepareAssistantFilters, assistantScopeKey, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
+import { prepareAssistantFilters, assistantScopeKey, assistantRefundAntecedent, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
 import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, assistantComparisonPassageMatches, assistantDecisionHasDisposition, assistantBareCaseQuestion, assistantRentNoticeUnit } from "./assistant-passages";
 import { assistantAdjudicatedOutcomes, assistantGeneralProvision, assistantPartyRequest, completeAssistantSentences, isAssistantOrderSection, assistantEvidence, assistantQuoteChoices, validateAssistantQuoteClaims, extractiveAssistantClaims, parseAssistantClaims, renderAssistantClaims, AssistantEvidenceError, type AssistantDecision, type AssistantQuoteChoice, type AssistantEvidence } from "./assistant-evidence";
 import { searchBudgetEnvironment } from "./search-work-budget";
@@ -64,11 +64,14 @@ function groupTopDecisions(results: SearchResponse["results"], limit: number): A
     .slice(0, limit);
 }
 
-async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:string,limit:number,corpusMode:SearchRequest["corpusMode"],runSearch:typeof search) {
+async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:string,limit:number,corpusMode:SearchRequest["corpusMode"],runSearch:typeof search,refundContext:boolean) {
   const focused=Boolean(plan.filters.documentIds?.length);
+  const unlawfulRefund=asksUnlawfulIncreaseRefund(question,focused);
   const requestedDisposition=requestedAssistantDisposition(question,focused);
   const compareDispositions=!focused && asksAssistantDispositionComparison(question);
-  const request=searchRequestSchema.parse({query:compareDispositions ? assistantComparisonTopic(question) ?? plan.query : plan.query,limit:Math.max(24,limit*4),snippetMaxLength:360,corpusMode,filters:plan.filters});
+  const query=unlawfulRefund && !focused ? assistantRefundSearchQuery(question,plan.query)
+    : compareDispositions ? assistantComparisonTopic(question) ?? plan.query : plan.query;
+  const request=searchRequestSchema.parse({query,limit:Math.max(24,limit*4),snippetMaxLength:360,corpusMode,filters:plan.filters});
   const discoveryDisposition=compareDispositions && assistantComparisonTopic(question) ? 'opposed_rent_reduction' : requestedDisposition==='favorable' && /\brent reductions?\b|\breductions? in (?:the )?rent\b/i.test(question)
     ? 'rent_reduction' : requestedDisposition ?? undefined;
   const assistantPreferOlder=!focused && (/\b(?:older|earlier|historical|historic|oldest)\s+(?:published\s+)?(?:cases|decisions|examples|rulings)\b/i.test(question)
@@ -77,11 +80,11 @@ async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:st
   const shortlist=groupTopDecisions(response.results,focused ? limit : requestedDisposition || compareDispositions ? request.limit : limit*2);
   const noticeUnit = plan.filters.documentIds?.length === 1 ? assistantRentNoticeUnit(question) : undefined;
   const screen = async (batch:AssistantDecision[]) => {
-    const enriched=await addAssistantPassages(env,request,question,batch,noticeUnit);
-    return noticeUnit || asksFocusedRefundOrder(question,plan.filters.documentIds) || asksMixedExpenseCertification(question,focused) || (!focused && asksConstructionExtensionRuling(question)) ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
+    const enriched=await addAssistantPassages(env,request,question,batch,noticeUnit,refundContext);
+    return noticeUnit || unlawfulRefund || asksFocusedRefundOrder(question,plan.filters.documentIds,refundContext) || asksMixedExpenseCertification(question,focused) || (!focused && asksConstructionExtensionRuling(question)) ? enriched : relevantAssistantPassages(question,plan.subjectQuery,focused,enriched);
   };
   const decisions=await screen(shortlist.slice(0,limit));
-  if((decisions.length<limit || compareDispositions) && shortlist.length>limit) {
+  if((decisions.length<(unlawfulRefund ? 1 : limit) || compareDispositions) && shortlist.length>limit) {
     decisions.push(...await screen(shortlist.slice(limit)));
   }
   if(compareDispositions) {
@@ -94,7 +97,7 @@ async function retrieveDecisions(env:Env,plan:AssistantRetrievalPlan,question:st
     }
     return {decisions:decisions.filter(decision => representative.has(decision)),noticeUnit};
   }
-  return {decisions:decisions.slice(0,limit),noticeUnit};
+  return {decisions:decisions.slice(0,unlawfulRefund ? 1 : limit),noticeUnit};
 }
 
 function buildAssistantPrompts(params: {
@@ -265,6 +268,14 @@ function namedAssistantOrderClaims(decisions:AssistantDecision[], amountKind?:st
   }).slice(0,2).map((claim,index)=>({...claim,id:`C${index+1}`}));
 }
 
+function renderRefundOrder(claims:AssistantChatResponse["claims"],includesRuling:boolean,citation:string) {
+  return claims.map((claim,index)=>{
+    const label=includesRuling && index===0 ? 'Ruling on the rent increase' : index===(includesRuling ? 1 : 0) ? 'Refund order' : 'Order continued';
+    const citations=[...new Set(claim.evidence.map(span=>span.evidenceId))].join(', ');
+    return `${label} · ${citation}\n${claim.text} [${citations}]`;
+  }).join('\n\n');
+}
+
 export async function runAssistantChat(env: Env, input: unknown, context: AssistantContext = {}, runSearch:typeof search=search): Promise<AssistantChatResponse> {
   context = { ...context, deadlineAt: Math.min(context.deadlineAt ?? Infinity, Date.now() + 40_000) };
   const parsed = assistantChatRequestSchema.parse(input);
@@ -313,7 +324,8 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     const expanded=boundAssistantRetrievalQuery(`capital improvement repair maintenance costs not certified ${plan.query}`);
     plan={...plan,query:expanded.query,queryTruncated:plan.queryTruncated || expanded.truncated};
   }
-  const { decisions:retrieved, noticeUnit }=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch);
+  const refundContext=plan.filters.documentIds?.length===1 && !plan.scopeChanged && assistantRefundAntecedent(previousQuestion,plan.subjectQuery);
+  const { decisions:retrieved, noticeUnit }=await retrieveDecisions(snapshotEnv,plan,question,parsed.limit,corpusMode,runSearch,refundContext);
   const namedCase=namedCases.length===1 && retrieved.length===1 ? namedCases[0] : undefined;
   const amountKind=namedCase ? /^\s*(?:what|how much) (?:was|is) (?:the )?(rent increase|rent reduction|refund) (?:in|for)\s*(?:(?:case|decision)\s*)?[?.!]*$/i
     .exec(withoutAssistantCaseCitations(question))?.[1]?.toLowerCase() : undefined;
@@ -328,12 +340,13 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   const timingClaims=timingIssue ? assistantTimingClaims(timingIssue,decisions) : [];
   const extensionConsiderations=!noticeUnit && !mixedExpenses
     && asksConstructionExtensionConsiderations(question,Boolean(plan.filters.documentIds?.length));
-  const refundOrder=asksFocusedRefundOrder(question,plan.filters.documentIds);
-  const refundClaims=refundOrder ? assistantEvidence(decisions).flatMap(source=>extractiveAssistantClaims([source]))
-    .map((claim,index)=>({...claim,id:`C${index+1}`})) : [];
+  const unlawfulRefund=asksUnlawfulIncreaseRefund(question,Boolean(plan.filters.documentIds?.length));
+  const refundOrder=unlawfulRefund || asksFocusedRefundOrder(question,plan.filters.documentIds,refundContext);
+  const refundClaims=refundOrder ? extractiveAssistantClaims(assistantEvidence(decisions,false),false) : [];
   let llm = refundOrder ? {
     claims:refundClaims,model:'grounded-extractive-fallback',fallbackReason:refundClaims.length ? undefined : 'no_evidence',
-    answer:refundClaims.length ? renderAssistantClaims(refundClaims,true,scopeLabel)
+    answer:refundClaims.length ? renderRefundOrder(refundClaims,unlawfulRefund,decisions[0]!.citation)
+      : unlawfulRefund ? 'The retrieved passages did not establish both the reason the increase was unlawful and the refund terms in the same decision.'
       : 'The retrieved order did not establish the refund terms and any restrictions on collection.'
   } : extensionConsiderations ? (() => {
     const {claims,complete}=constructionExtensionConsiderations(decisions,question);
@@ -373,7 +386,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
   const positiveExample=!plan.filters.documentIds?.length && positiveRentExampleMatcher(question);
-  if(!noticeUnit && !timingIssue && !mixedExpenses && !extensionConsiderations && (asksAssistantDispositionComparison(question) || positiveExample)) {
+  if(!noticeUnit && !timingIssue && !mixedExpenses && !extensionConsiderations && !refundOrder && (asksAssistantDispositionComparison(question) || positiveExample)) {
     const onTopic=positiveExample || assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length));
     const {claims,missing}=completeAssistantComparison(llm.claims,decisions,onTopic,positiveExample ? ['favorable'] : undefined);
     const unavailable=positiveExample && missing.length ? 'The retrieved passages did not establish a rent reduction for the requested issue.'

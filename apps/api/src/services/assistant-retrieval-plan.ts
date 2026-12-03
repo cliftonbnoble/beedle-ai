@@ -102,6 +102,20 @@ export function assistantUnitScheduleFollowup(question:string) {
     return new RegExp(`^${ask} ${subject} (?:${effective} ${unit}|${unit} ${effective})[?.!]*$`, 'i').test(question.replace(/\s+/g,' ').trim());
 }
 
+export function assistantRefundNonpaymentFollowup(question:string) {
+    return /^(?:what (?:happens|happened) )?(?:what )?if (?:the )?(?:landlords?|owners?|respondents?|they) (?:did not|do not|does not|didn['’]t|don['’]t|doesn['’]t|fail(?:ed|s)? to) (?:pay|refund)(?: (?:it|the (?:refund|balance|amount)|anything))?[?.!]*$/i
+        .test(question.replace(/\s+/gu,' ').trim());
+}
+
+export function assistantAsksForRefund(question:string) {
+    return /\b(?:refund(?:s|ed|ing)?|(?:rent )?overpayments?|overpaid rent|pay(?:s|ing)? (?:it|them|the money|the rent|the excess) back|paid (?:it|them|the money|the rent|the excess) back)\b/i.test(question)
+        || /\b(?:landlords?|owners?|respondents?)\b[^.!?]{0,55}\brepay(?:s|ing|ment)?(?=\s+(?:it|them|the tenants?|the petitioners?|the excess|the rent|the money)\b|\s*[?.!]*$)/i.test(question);
+}
+
+export function assistantRefundAntecedent(previousQuestion:string|undefined,subject:string) {
+    return assistantAsksForRefund(previousQuestion ?? subject);
+}
+
 export function resolveAssistantRetrieval(question: string, filters: Filters, scopeKey: string, previous?: Previous, previousQuestion?: string): AssistantRetrievalPlan {
     const selected = filters.documentIds || [];
     const scopeChanged = Boolean(previous && previous.scopeKey !== scopeKey);
@@ -127,7 +141,9 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
         return clarify('Select the intended decisions explicitly to compare multiple numbered cases.');
     const explicitTopic = explicitAssistantTopic(question);
     const unitFollowup = assistantUnitScheduleFollowup(question);
-    const singular = unitFollowup || /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question)
+    const refundFollowup = (assistantRefundNonpaymentFollowup(question) && (assistantAsksForRefund(question) || assistantRefundAntecedent(previousQuestion,subject)))
+        || (/\b(?:this|that) (?:rent )?increase\b/i.test(question) && assistantAsksForRefund(question));
+    const singular = unitFollowup || refundFollowup || /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question)
         || (!explicitTopic && /\b(?:it|its)\b/i.test(question) && question.split(/\s+/).length <= 14);
     const plural = /\b(?:them|both cases|both decisions|these cases|those cases|these decisions|those decisions)\b/i.test(question);
     const generic = /^(?:why|how so|tell me more|more detail|continue|what happened next)[?.!\s]*$/i.test(question.trim());
