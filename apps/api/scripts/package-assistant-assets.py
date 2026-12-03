@@ -19,6 +19,7 @@ assert b'NEXT_REDIRECT' not in html and b'redirect' not in rsc[:100]
 paths = set(pages['/layout']) | set(pages['/case-assistant/page'])
 paths.update(re.findall(r'/_next/(static/[a-zA-Z0-9_./-]+\.(?:js|css))', html.decode()))
 files = {
+    '/favicon.ico': ('image/x-icon', (build.parent / 'public/favicon.ico').read_bytes()),
     '/case-assistant.html': ('text/html; charset=utf-8', html),
     '/case-assistant.rsc': ('text/x-component; charset=utf-8', rsc),
 }
