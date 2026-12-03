@@ -45,7 +45,7 @@ export function createAssistantPortal(assets: Assets) {
       const chat=url.pathname==='/ingest/assistant/chat';
       const decision=decisions.exec(url.pathname);
       const landing=url.pathname==='/ingest/assistant';
-      const asset=url.pathname.startsWith('/_next/static/') && Object.hasOwn(assets,url.pathname);
+      const asset=(url.pathname==='/favicon.ico' || url.pathname.startsWith('/_next/static/')) && Object.hasOwn(assets,url.pathname);
       const site=target==='production'?'https://beedle-ai.pages.dev':'https://codex-audit-remediation.beedle-ai.pages.dev';
       const destination=(url.pathname==='/uploads' || url.pathname==='/add-decision')?'/ingest/upload':
         (url.pathname==='/dashboard' || url.pathname==='/search')?site+url.pathname:undefined;
