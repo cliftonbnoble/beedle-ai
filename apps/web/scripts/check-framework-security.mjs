@@ -1,10 +1,10 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
-// Floors from the upstream October 14, 2026 advisories. This regression guard
-// does not replace reviewing new advisories and upgrading supported versions.
+// The Next.js floors include the November 2026 security release. The React
+// and sharp floors reflect the upstream October 14, 2026 advisories.
 const floors = {
-  next: { "15.5": 28, "16.4": 1 },
+  next: { "15.5": 29, "16.4": 5 },
   react: { "19.0": 9, "19.1": 10, "19.2": 9, "19.3": 1 },
   sharp: { "0.35": 5 }
 };
