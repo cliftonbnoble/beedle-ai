@@ -9,14 +9,14 @@
 import { conceptVariantsForToken, searchIrregularTokenVariants } from "@beedle/shared";
 import {
   containsWholeWord,
-  escapeRegex,
   ftsQuote,
   meaningfulLexicalTokens,
   normalize,
   normalizeWhitespace,
   STOPWORD_TOKENS,
   tokenize,
-  uniq
+  uniq,
+  wholeWordRegex
 } from "./search-text";
 
 export function phraseSurfaceVariants(value: string): string[] {
@@ -169,7 +169,7 @@ export function sentencePhraseOverlapScore(
 
 export function wholePhraseIndexInNormalizedText(normalizedText: string, normalizedTerm: string): number {
   if (!normalizedText || !normalizedTerm) return -1;
-  const match = new RegExp(`(^|[^a-z0-9])(${escapeRegex(normalizedTerm)})(?=$|[^a-z0-9])`, "i").exec(normalizedText);
+  const match = wholeWordRegex(normalizedTerm).exec(normalizedText);
   if (!match) return -1;
   return (match.index ?? 0) + (match[1]?.length || 0);
 }

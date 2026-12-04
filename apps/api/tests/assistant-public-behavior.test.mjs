@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPartitionFixture } from './helpers/corpus-partitions.mjs';
+import { memoryD1 } from './helpers/d1-memory.mjs';
 import { loadTs } from './helpers/load-ts.mjs';
 
 const {default:worker} = loadTs('src/index.ts');
+const {ProviderOperationError} = loadTs('src/lib/provider-operation.ts');
+const {assistantOpenRouterModels,completeAssistantViaOpenRouter} = loadTs('src/services/assistant-openrouter.ts');
 const site = 'https://beedle.example';
 const api = 'https://api.example';
 const question = {role:'user', content:'disputed notice'};
@@ -124,4 +127,88 @@ test('public model access requires the existing request limiter, an allowed brow
     assert.equal((await worker.fetch(request(body),{...env,APP_ENV:'preview',VECTOR_NAMESPACE:'beedle-docs-preview',
       RELEASE_MAINTENANCE_ONLY:'true'},{})).status,503);
   } finally { fixture.close(); }
+});
+
+test('public chat handles a two-model outage and rejects citations if either attempt sees a corpus change', async () => {
+  const fixture = await createPartitionFixture();
+  const budget = memoryD1();
+  const originalFetch = globalThis.fetch;
+  try {
+    const [primary, fallback] = assistantOpenRouterModels;
+    const documentId = fixture.ids[4];
+    const corpus = fixture.stores[4].sqlite;
+    const originalRevision = corpus.prepare('SELECT revision FROM vector_lifecycle_epoch').get().revision;
+    const reserved = () => budget.sqlite.prepare("SELECT COALESCE(SUM(day_used),0) AS n FROM compute_budget_counters WHERE category='llm'").get().n;
+    const route = {apiKey:'fixture-only',budget:{DB:budget.DB,APP_ENV:'preview',COMPUTE_BUDGETS_JSON:JSON.stringify({
+      llm:{perMinute:10,perDay:10},embedding:{perMinute:1,perDay:1},vector_write:{perMinute:1,perDay:1}
+    })}};
+    const env = {...fixture.env,APP_ENV:'preview',DEPLOYMENT_READY:'true',VECTOR_NAMESPACE:'beedle-docs-preview',
+      CORS_ALLOWED_ORIGINS:site,TELEMETRY_SUCCESS_SAMPLE_RATE:'0',LLM_RATE_LIMIT:{limit:async()=>({success:true})},
+      SOURCE_BUCKET:{get(){assert.fail('Chat should not open raw sources');}},
+      ASSISTANT_MODEL:{async completePublicAssistant(target,messages,deadlineAt) {
+        assert.equal(target,'preview');
+        try {
+          const result = await completeAssistantViaOpenRouter(route,messages,{deadlineAt});
+          return {ok:true,result};
+        } catch (error) {
+          if (!(error instanceof ProviderOperationError)) throw error;
+          return {ok:false,reason:error.reason};
+        }
+      }}};
+    const issue = (message = question) => worker.fetch(request({messages:[message],filters:{documentIds:[documentId]}}),env,{});
+    const attempts = [];
+    let driftAt;
+    globalThis.fetch = async (url,init) => {
+      assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+      const {model,messages} = JSON.parse(init.body);
+      attempts.push(model);
+      if (!driftAt) throw new TypeError('Fixture connection failure');
+      if (driftAt === fallback && model === primary) return new Response('{}',{status:503});
+      assert.equal(model,driftAt);
+      const [{documentId:packagedId,quotes:[{text,quoteId}]}] = JSON.parse(messages[1].content).evidence;
+      assert.equal(packagedId,documentId);
+      corpus.prepare('UPDATE vector_lifecycle_epoch SET revision=revision+1').run();
+      return Response.json({model,choices:[{finish_reason:'stop',message:{
+        content:JSON.stringify({claims:[{text,evidence:[{quoteId}]}]})
+      }}]});
+    };
+
+    const outage = await issue();
+    assert.equal(outage.status,200);
+    const excerpts = await outage.json();
+    assert.equal(excerpts.model,'grounded-extractive-fallback');
+    assert.equal(excerpts.fallbackReason,'network_failure');
+    assert.equal(excerpts.evidenceStatus,'retrieved_excerpts');
+    assert.deepEqual(excerpts.citations.map(citation => citation.documentId),[documentId]);
+    assert.ok(excerpts.claims[0].evidence[0].occurrenceVerified);
+    assert.deepEqual(attempts,[primary,fallback]);
+    assert.equal(reserved(),2);
+
+    const absent = await issue({role:'user',content:'zzzzabsentprobe'});
+    assert.equal(absent.status,200);
+    const abstention = await absent.json();
+    assert.equal(abstention.evidenceStatus,'no_evidence');
+    assert.deepEqual(abstention.claims,[]);
+    assert.deepEqual(abstention.citations,[]);
+    assert.deepEqual(attempts,[primary,fallback]);
+    assert.equal(reserved(),2);
+
+    for (const model of [primary,fallback]) {
+      driftAt = model;
+      attempts.length = 0;
+      const before = reserved();
+      const response = await issue();
+      assert.equal(response.status,409);
+      const conflict = await response.json();
+      assert.deepEqual(Object.keys(conflict),['error']);
+      assert.match(conflict.error,/corpus changed/i);
+      assert.deepEqual(attempts,model === primary ? [primary] : [primary,fallback]);
+      assert.equal(reserved()-before,attempts.length);
+      corpus.prepare('UPDATE vector_lifecycle_epoch SET revision=?').run(originalRevision);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    budget.sqlite.close();
+    fixture.close();
+  }
 });
