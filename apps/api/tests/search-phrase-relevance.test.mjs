@@ -3,10 +3,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { loadTs } from "./helpers/load-ts.mjs";
 
 const searchServicePath = path.resolve(process.cwd(), "src/services/search.ts");
 const sharedConceptsPath = path.resolve(process.cwd(), "../../packages/shared/src/search-concepts.ts");
 const searchFtsMigrationPath = path.resolve(process.cwd(), "migrations/0008_search_fts.sql");
+
+test("whole phrase indices preserve literal boundaries and the first match", () => {
+  const { wholePhraseIndexInNormalizedText } = loadTs("src/services/search-concepts.ts");
+  assert.equal(wholePhraseIndexInNormalizedText("rent increase happened", "rent increase"), 0);
+  assert.equal(wholePhraseIndexInNormalizedText("prerent increase; rent increase!", "rent increase"), 18);
+  assert.equal(wholePhraseIndexInNormalizedText("rent increased, rent increase2", "rent increase"), -1);
+  assert.equal(wholePhraseIndexInNormalizedText("see (37.9(a)(2)), then 37.9(a)(2)", "37.9(a)(2)"), 5);
+  assert.equal(wholePhraseIndexInNormalizedText("see 37x9(a)(2)", "37.9(a)(2)"), -1);
+  assert.equal(wholePhraseIndexInNormalizedText("rent increase", ""), -1);
+});
 
 test("phrase searches use concept coverage instead of isolated substring matches", async () => {
   const src = (await Promise.all((await fs.readdir(path.resolve(process.cwd(), "src/services"))).filter((f) => /^search.*\.ts$/.test(f)).sort().map((f) => fs.readFile(path.resolve(process.cwd(), "src/services", f), "utf8")))).join("\n").replace(/^export /gm, "");

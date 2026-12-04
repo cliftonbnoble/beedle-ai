@@ -68,13 +68,6 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
   const conclusionsLikeChunk = isConclusionsLikeSectionLabel(row.sectionLabel || "");
   const findingsLikeChunk = isFindingsLikeSectionLabel(row.sectionLabel || "");
   const normalizedTextContext = { normalizedQuery: queryDerived.normalizedQuery, normalizedText: loweredSnippet };
-  const accommodationContext = hasAccommodationContext(searchableText, normalizedTextContext);
-  const section8Context = hasSection8Context(searchableText, normalizedTextContext);
-  const unlawfulDetainerContext = hasUnlawfulDetainerContext(searchableText, normalizedTextContext);
-  const section8UdQuery = queryDerived.section8UdQuery;
-  const ownerMoveInContext = hasOwnerMoveInContext(searchableText, normalizedTextContext);
-  const ownerMoveInFollowThroughContext = hasOwnerMoveInFollowThroughContext(searchableText, normalizedTextContext);
-  const ownerMoveInFollowThroughRequired = queryDerived.ownerMoveInFollowThroughRequired;
 
   let exactPhraseBoost = 0;
   if (loweredSnippet.includes(loweredQuery) && context.queryType === "exact_phrase") {
@@ -538,7 +531,7 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
     why.push("family_wrong_context_penalty");
   }
   if (queryDerived.accommodationQuery) {
-    if (accommodationContext) {
+    if (hasAccommodationContext(searchableText, normalizedTextContext)) {
       rerank += findingsLikeChunk ? 0.18 : 0.12;
       why.push("accommodation_context_boost");
       if (hasEmploymentAccommodationDrift(searchableText, normalizedTextContext)) {
@@ -892,6 +885,11 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
       why.push("buyout_pressure_generic_settlement_penalty");
     }
   }
+  const section8UdQuery = queryDerived.section8UdQuery;
+  const section8Context = (queryDerived.section8Query || section8UdQuery)
+    && hasSection8Context(searchableText, normalizedTextContext);
+  const unlawfulDetainerContext = (queryDerived.unlawfulDetainerQuery || section8UdQuery)
+    && hasUnlawfulDetainerContext(searchableText, normalizedTextContext);
   if (queryDerived.section8Query && section8Context) {
     rerank += conclusionsLikeChunk ? 0.12 : 0.08;
     why.push("section8_context_boost");
@@ -917,11 +915,12 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
       why.push("section827_rent_increase_drift_penalty");
     }
   }
-  if (ownerMoveInFollowThroughRequired) {
-    if (ownerMoveInContext && ownerMoveInFollowThroughContext) {
+  if (queryDerived.ownerMoveInFollowThroughRequired) {
+    if (hasOwnerMoveInContext(searchableText, normalizedTextContext) &&
+        hasOwnerMoveInFollowThroughContext(searchableText, normalizedTextContext)) {
       rerank += findingsLikeChunk ? 0.22 : 0.16;
       why.push("owner_move_in_follow_through_joint_context_boost");
-    } else if (!ownerMoveInContext || !ownerMoveInFollowThroughContext) {
+    } else {
       rerank -= 0.3;
       why.push("owner_move_in_follow_through_missing_penalty");
     }
