@@ -4,6 +4,7 @@ import { collectionCoverageText } from "@/lib/collection-coverage";
 
 import { FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { ArrowUpRight, Search, Sparkles } from "lucide-react";
 import { canonicalIndexCodeOptions, canonicalJudgeNames, type SearchResponse } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
 import { ApiError, runSearch } from "@/lib/api";
@@ -21,9 +22,20 @@ const SHOW_ADVANCED_SEARCH_FILTERS = false;
 const SEARCH_INDEX_CODE_OPTIONS = dedupeIndexCodeOptions(canonicalIndexCodeOptions);
 const ALL_SEARCH_INDEX_CODES = SEARCH_INDEX_CODE_OPTIONS.map((option) => option.code);
 
+const SEARCH_STARTER_QUERIES = [
+  "mold in window",
+  "rent reduction habitability",
+  "owner move-in eviction",
+  "breach of quiet enjoyment"
+] as const;
+
+function scoreRatio(score: number, topScore: number) {
+  if (!Number.isFinite(score) || score <= 0 || !Number.isFinite(topScore) || topScore <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((score / topScore) * 100)));
+}
+
 function formatScore(score: number, topScore: number) {
-  if (!Number.isFinite(score) || score <= 0 || !Number.isFinite(topScore) || topScore <= 0) return "0%";
-  return `${Math.max(0, Math.min(100, Math.round((score / topScore) * 100)))}%`;
+  return `${scoreRatio(score, topScore)}%`;
 }
 
 function formatDecisionDate(value?: string | null) {
@@ -152,23 +164,24 @@ function currentLocalDateValue() {
 }
 
 const filterFieldStyle = {
-  padding: "0.55rem 0.6rem",
-  borderRadius: "9px",
-  border: "1px solid rgba(24, 38, 56, 0.12)",
+  padding: "0.55rem 0.65rem",
+  borderRadius: "10px",
+  border: "1px solid var(--border-strong)",
+  background: "#fff",
   width: "100%"
 } as const;
 
 function badgeStyle(tone: "gold" | "blue" | "green" | "neutral") {
   if (tone === "gold") {
-    return { border: "1px solid #d6bf82", background: "rgba(184, 137, 0, 0.12)", color: "#6f5200" } as const;
+    return { border: "1px solid rgba(180, 132, 24, 0.3)", background: "rgba(196, 148, 28, 0.11)", color: "#755106" } as const;
   }
   if (tone === "blue") {
-    return { border: "1px solid #a8c0dc", background: "rgba(20, 93, 160, 0.09)", color: "#174d82" } as const;
+    return { border: "1px solid rgba(43, 63, 143, 0.22)", background: "rgba(43, 63, 143, 0.08)", color: "#1e3275" } as const;
   }
   if (tone === "green") {
-    return { border: "1px solid #a8cda6", background: "rgba(42, 125, 70, 0.10)", color: "#255e37" } as const;
+    return { border: "1px solid rgba(31, 138, 91, 0.24)", background: "rgba(31, 138, 91, 0.09)", color: "#17643f" } as const;
   }
-  return { border: "1px solid var(--border)", background: "rgba(80, 80, 80, 0.06)", color: "inherit" } as const;
+  return { border: "1px solid var(--border-strong)", background: "rgba(24, 32, 51, 0.045)", color: "var(--ink)" } as const;
 }
 
 export default function SearchPage() {
@@ -219,6 +232,7 @@ function SearchPageInner() {
   const [isSummaryUltraCondensed, setIsSummaryUltraCondensed] = useState(false);
   const activeSearchPayload=useRef<Parameters<typeof runSearch>[0]|null>(null);
   const searchRequestRef = useRef<{ id: number; controller: AbortController | null }>({ id: 0, controller: null });
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasSearchableFilterSelection = indexCodes.length > 0 && judgeNames.length > 0;
   const canSubmit = useMemo(
@@ -544,16 +558,29 @@ function SearchPageInner() {
         <StatusPill label="Search ready" />
       </section>
 
-      <section className="card" style={{ padding: "1.2rem" }}>
+      <section className="card search-workbench">
 
-        <form onSubmit={onSubmit} style={{ display: "grid", gap: "0.75rem" }}>
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search"
-            aria-label="Search"
-            style={{ padding: "0.75rem 0.8rem", borderRadius: "10px", border: "1px solid rgba(24, 38, 56, 0.14)" }}
-          />
+        <form onSubmit={onSubmit} className="search-workbench__form">
+          <div className="search-query-row">
+            <div className="search-input-wrap">
+              <Search size={18} className="search-input-wrap__icon" aria-hidden="true" />
+              <input
+                ref={searchInputRef}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search decisions by facts, legal issues, case number, or exact quote…"
+                aria-label="Search"
+                className="search-query-input"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={!canSubmit || loading}
+              className="button-primary search-submit-btn"
+            >
+              {loading ? "Searching..." : "Search"}
+            </button>
+          </div>
 
           {SHOW_ADVANCED_SEARCH_FILTERS ? (
             <div
@@ -740,7 +767,7 @@ function SearchPageInner() {
                                   padding: "0.5rem 0.55rem",
                                   borderRadius: "8px",
                                   border: "1px solid rgba(24, 38, 56, 0.10)",
-                                  background: isEntireFamilySelected ? "rgba(20, 93, 160, 0.10)" : "rgba(24, 38, 56, 0.035)",
+                                  background: isEntireFamilySelected ? "rgba(43, 63, 143, 0.10)" : "rgba(24, 32, 51, 0.035)",
                                   cursor: "pointer"
                                 }}
                               >
@@ -766,7 +793,7 @@ function SearchPageInner() {
                                       gap: "0.15rem",
                                       padding: "0.42rem 0.45rem",
                                       borderRadius: "8px",
-                                      background: checked ? "rgba(20, 93, 160, 0.08)" : "transparent",
+                                      background: checked ? "rgba(43, 63, 143, 0.08)" : "transparent",
                                       cursor: "pointer"
                                     }}
                                   >
@@ -839,7 +866,7 @@ function SearchPageInner() {
                               gap: "0.55rem",
                               padding: "0.34rem 0.45rem",
                               borderRadius: "8px",
-                              background: checked ? "rgba(20, 93, 160, 0.08)" : "transparent",
+                              background: checked ? "rgba(43, 63, 143, 0.08)" : "transparent",
                               cursor: "pointer"
                             }}
                           >
@@ -885,77 +912,67 @@ function SearchPageInner() {
             </p>
           ) : null}
 
-          <label style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-            <input type="checkbox" checked={includeProvisional} onChange={event => setIncludeProvisional(event.target.checked)} />
-            Include published provisional decisions
-          </label>
-          <button
-            type="submit"
-            disabled={!canSubmit || loading}
-            style={{
-              border: 0,
-              borderRadius: "10px",
-              padding: "0.75rem 1rem",
-              background: "var(--accent)",
-              color: "white",
-              fontWeight: 600,
-              cursor: canSubmit ? "pointer" : "not-allowed"
-            }}
-          >
-            {loading ? "Searching..." : "Search"}
-          </button>
+          <div className="search-workbench__footer">
+            <label className="search-provisional-toggle">
+              <input type="checkbox" checked={includeProvisional} onChange={event => setIncludeProvisional(event.target.checked)} />
+              <span>Include published provisional decisions</span>
+            </label>
+            <span className="search-workbench__hint">Wrap phrases in quotes for exact matching</span>
+          </div>
         </form>
       </section>
 
       {!loading && !response && !error ? (
-        <section className="card" style={{ padding: "1rem", marginTop: "1rem" }}>
-          <strong>Ready to search.</strong>
-          <p style={{ marginBottom: 0, color: "var(--muted)" }}>
-            Start with a natural research question and the app will return the strongest decision matches we currently have indexed.
-          </p>
+        <section className="card search-ready-card">
+          <div className="search-ready-card__head">
+            <span className="search-ready-card__icon" aria-hidden="true"><Sparkles size={17} /></span>
+            <div>
+              <strong>Ready to search.</strong>
+              <p>
+                Start with a natural research question, legal concept, or case citation and Beedle will rank the strongest decision matches across the corpus.
+              </p>
+            </div>
+          </div>
+          <div className="search-starter-chips" role="group" aria-label="Example searches">
+            <span className="search-starter-chips__label">Try:</span>
+            {SEARCH_STARTER_QUERIES.map((sample) => (
+              <button
+                key={sample}
+                type="button"
+                className="search-starter-chip"
+                onClick={() => {
+                  setQuery(sample);
+                  searchInputRef.current?.focus();
+                }}
+              >
+                {sample}
+              </button>
+            ))}
+          </div>
         </section>
       ) : null}
 
       {loading ? <DecisionSearchLoader /> : null}
 
       {error ? (
-        <section className="card" style={{ padding: "1rem", marginTop: "1rem", borderColor: "#f3a4a4" }}>
+        <section className="card feedback-error" style={{ marginTop: "1rem" }}>
           <strong>Search failed:</strong> {error}
         </section>
       ) : null}
 
       {response ? (
-        <section style={{ marginTop: "1rem", display: "grid", gap: "0.75rem" }}>
+        <section className="search-results-region">
           <section
-            className="card"
-            style={{
-              padding: isSummaryUltraCondensed ? "0.42rem 0.68rem" : isSummaryCondensed ? "0.55rem 0.8rem" : "0.8rem 0.95rem",
-              borderColor: "rgba(24, 38, 56, 0.10)",
-              background: "rgba(20, 93, 160, 0.08)",
-              position: "sticky",
-              top: "0.5rem",
-              zIndex: 4,
-              backdropFilter: "blur(12px)",
-              boxShadow: "0 10px 24px rgba(24, 38, 56, 0.06)",
-              transition: "padding 140ms ease, box-shadow 140ms ease, background 140ms ease"
-            }}
+            className={`card search-summary-bar${isSummaryUltraCondensed ? " is-ultra-condensed" : isSummaryCondensed ? " is-condensed" : ""}`}
           >
-            <p
-              style={{
-                marginTop: 0,
-                marginBottom: isSummaryUltraCondensed ? "0.18rem" : isSummaryCondensed ? "0.3rem" : "0.45rem",
-                fontSize: isSummaryUltraCondensed ? "0.68rem" : isSummaryCondensed ? "0.74rem" : "0.8rem",
-                fontWeight: 700,
-                letterSpacing: "0.02em",
-                color: "#174d82"
-              }}
-            >
-              SEARCH SUMMARY
-            </p>
-            {summaryChips.some((chip) => chip.removable) ? (
-              <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: isSummaryUltraCondensed ? "0.2rem" : isSummaryCondensed ? "0.3rem" : "0.45rem" }}>
+            <div className="search-summary-bar__top">
+              <p className="search-summary-bar__eyebrow">
+                SEARCH SUMMARY
+              </p>
+              {summaryChips.some((chip) => chip.removable) ? (
                 <button
                   type="button"
+                  className="search-summary-bar__reset"
                   onClick={() => {
                     setIndexCodes([...ALL_SEARCH_INDEX_CODES]);
                     setIndexCodeOperator("and");
@@ -967,83 +984,36 @@ function SearchPageInner() {
                     setFromDate("");
                     setToDate("");
                   }}
-                  style={{
-                    borderRadius: "8px",
-                    border: "1px solid var(--border)",
-                    background: "transparent",
-                    padding: isSummaryUltraCondensed ? "0.18rem 0.38rem" : isSummaryCondensed ? "0.24rem 0.45rem" : "0.3rem 0.55rem",
-                    cursor: "pointer",
-                    fontSize: isSummaryUltraCondensed ? "0.72rem" : isSummaryCondensed ? "0.76rem" : "0.8rem"
-                  }}
                 >
                   {isSummaryUltraCondensed ? "Clear filters" : "Reset form filters"}
                 </button>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
             {activeReviewedGroup ? (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: "0.55rem",
-                  flexWrap: "wrap",
-                  marginBottom: isSummaryUltraCondensed ? "0.22rem" : "0.38rem",
-                  padding: isSummaryUltraCondensed ? "0.22rem 0.32rem" : "0.32rem 0.42rem",
-                  borderRadius: "10px",
-                  border: "1px solid rgba(184, 137, 0, 0.16)",
-                  background: "rgba(184, 137, 0, 0.07)"
-                }}
-              >
+              <div className="search-reviewing-banner">
                 <div style={{ minWidth: 0 }}>
-                  <p
-                    style={{
-                      margin: 0,
-                      fontSize: isSummaryUltraCondensed ? "0.68rem" : "0.74rem",
-                      fontWeight: 700,
-                      color: "#6f5200",
-                      letterSpacing: "0.02em"
-                    }}
-                  >
+                  <p className="search-reviewing-banner__label">
                     CURRENTLY REVIEWING
                   </p>
                   <p
-                    style={{
-                      margin: "0.08rem 0 0",
-                      fontSize: isSummaryUltraCondensed ? "0.76rem" : "0.82rem",
-                      color: "var(--foreground)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      maxWidth: isCompactResultsLayout ? "100%" : "36rem"
-                    }}
+                    className="search-reviewing-banner__title"
+                    style={{ maxWidth: isCompactResultsLayout ? "100%" : "36rem" }}
                   >
                     {activeReviewedGroup.top.title}
                   </p>
                 </div>
                 <a
                   href={`#result-${activeReviewedGroup.documentId}`}
-                  style={{
-                    borderRadius: "999px",
-                    border: "1px solid rgba(184, 137, 0, 0.28)",
-                    background: "rgba(255, 255, 255, 0.65)",
-                    color: "#6f5200",
-                    textDecoration: "none",
-                    padding: isSummaryUltraCondensed ? "0.2rem 0.42rem" : "0.28rem 0.55rem",
-                    fontSize: isSummaryUltraCondensed ? "0.72rem" : "0.78rem",
-                    fontWeight: 700,
-                    whiteSpace: "nowrap"
-                  }}
+                  className="search-reviewing-banner__jump"
                 >
                   Jump back to this result
                 </a>
               </div>
             ) : null}
             <div
+              className="search-summary-bar__chips"
               style={{
-                display: "flex",
                 flexWrap: isSummaryCondensed ? "nowrap" : "wrap",
-                gap: isSummaryUltraCondensed ? "0.28rem" : isSummaryCondensed ? "0.35rem" : "0.45rem",
                 overflowX: isSummaryCondensed ? "auto" : "visible",
                 paddingBottom: isSummaryCondensed ? "0.1rem" : 0
               }}
@@ -1065,29 +1035,16 @@ function SearchPageInner() {
                       setToDate("");
                     }
                   }}
-                  style={{
-                    ...badgeStyle(chip.tone),
-                    borderRadius: "999px",
-                    padding: isSummaryUltraCondensed ? "0.17rem 0.4rem" : isSummaryCondensed ? "0.23rem 0.48rem" : "0.28rem 0.55rem",
-                    fontSize: isSummaryUltraCondensed ? "0.7rem" : isSummaryCondensed ? "0.74rem" : "0.78rem",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    whiteSpace: "nowrap"
-                  }}
+                  className="search-summary-chip"
+                  style={{ ...badgeStyle(chip.tone), cursor: "pointer" }}
                 >
                   {chip.label} ×
                 </button>
                 ) : (
                 <span
                   key={chip.key}
-                  style={{
-                    ...badgeStyle(chip.tone),
-                    borderRadius: "999px",
-                    padding: isSummaryUltraCondensed ? "0.17rem 0.4rem" : isSummaryCondensed ? "0.23rem 0.48rem" : "0.28rem 0.55rem",
-                    fontSize: isSummaryUltraCondensed ? "0.7rem" : isSummaryCondensed ? "0.74rem" : "0.78rem",
-                    fontWeight: 600,
-                    whiteSpace: "nowrap"
-                  }}
+                  className="search-summary-chip"
+                  style={badgeStyle(chip.tone)}
                 >
                   {chip.label}
                 </span>
@@ -1095,12 +1052,14 @@ function SearchPageInner() {
               ))}
             </div>
           </section>
-          <p style={{ margin: 0, color: "var(--muted)" }}>
-            {groupedByDecision.length} ranked decision{groupedByDecision.length === 1 ? "" : "s"} currently loaded for "{response.query}". Changes to the form apply when you search again.
-          </p>
-          <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.9rem" }}>
-            Showing <strong>{groupedByDecision.length}</strong> of {response.total} ranked candidates in this search snapshot. Candidate counts are bounded, not an exhaustive corpus total.
-          </p>
+          <div className="search-results-meta">
+            <p className="search-results-meta__primary">
+              {groupedByDecision.length} ranked decision{groupedByDecision.length === 1 ? "" : "s"} currently loaded for "{response.query}". Changes to the form apply when you search again.
+            </p>
+            <p className="search-results-meta__secondary">
+              Showing <strong>{groupedByDecision.length}</strong> of {response.total} ranked candidates in this search snapshot. Candidate counts are bounded, not an exhaustive corpus total.
+            </p>
+          </div>
 
           {appliedRequest ? (
             <BrowseMatches
@@ -1111,9 +1070,9 @@ function SearchPageInner() {
           ) : null}
 
           {response.total === 0 ? (
-            <section className="card" style={{ padding: "1rem" }}>
+            <section className="card search-empty-card">
               <strong>No results found.</strong>
-              <p style={{ marginBottom: 0, color: "var(--muted)" }}>
+              <p>
                 Try a more specific legal term or phrase. Very broad words like <code>the</code> are filtered now instead of returning noisy junk.
               </p>
             </section>
@@ -1122,6 +1081,7 @@ function SearchPageInner() {
           {groupedByDecision.map((group, index) => {
             const isTopResult = index === 0;
             const formattedDecisionDate = formatDecisionDate(group.top.decisionDate);
+            const relativeScore = scoreRatio(group.top.score, topGroupedScore);
             // The API's top-level snippet is the composed display blurb (authority/fact layering,
             // and for quoted queries a guarantee that the quoted text is visible) — prefer it over
             // the raw authority passage, which is one of its inputs.
@@ -1155,119 +1115,51 @@ function SearchPageInner() {
             <article
               key={group.documentId}
               id={`result-${group.documentId}`}
-              className="card"
-              style={{
-                padding: isTopResult ? "1.25rem" : "1.1rem",
-                borderColor: activeResultDocumentId === group.documentId ? "#b88900" : isTopResult ? "rgba(184, 137, 0, 0.38)" : undefined,
-                boxShadow:
-                  activeResultDocumentId === group.documentId
-                    ? "0 0 0 2px rgba(184, 137, 0, 0.14), 0 10px 28px rgba(184, 137, 0, 0.10)"
-                    : isTopResult
-                      ? "0 16px 34px rgba(24, 38, 56, 0.08), 0 0 0 1px rgba(184, 137, 0, 0.08)"
-                    : undefined,
-                background:
-                  activeResultDocumentId === group.documentId
-                    ? "rgba(184, 137, 0, 0.03)"
-                    : isTopResult
-                      ? "linear-gradient(180deg, rgba(184, 137, 0, 0.045) 0%, rgba(255, 255, 255, 0.98) 28%, rgba(255, 255, 255, 1) 100%)"
-                      : undefined
-              }}
+              className={`card search-result-card${isTopResult ? " is-lead" : ""}${activeResultDocumentId === group.documentId ? " is-active-review" : ""}`}
             >
-              <div
-                style={
-                  isCompactResultsLayout
-                    ? { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "0.8rem" }
-                    : { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.95rem", flexWrap: "wrap" }
-                }
-              >
-                <div style={{ minWidth: 0, flex: "1 1 520px" }}>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.45rem", alignItems: "center" }}>
-                    <span
-                      style={{
-                        ...badgeStyle(index === 0 ? "gold" : "neutral"),
-                        borderRadius: "999px",
-                        padding: "0.24rem 0.5rem",
-                        fontSize: "0.74rem",
-                        fontWeight: 700
-                      }}
-                    >
+              <div className={`search-result-card__header${isCompactResultsLayout ? " is-compact" : ""}`}>
+                <div className="search-result-card__main">
+                  <div className="search-result-card__badges">
+                    <span className="search-result-pill" style={badgeStyle(index === 0 ? "gold" : "blue")}>
                       Result {index + 1}
                     </span>
                     {isTopResult ? (
-                      <span
-                        style={{
-                          ...badgeStyle("gold"),
-                          borderRadius: "999px",
-                          padding: "0.24rem 0.5rem",
-                          fontSize: "0.74rem",
-                          fontWeight: 700
-                        }}
-                      >
+                      <span className="search-result-pill" style={badgeStyle("gold")}>
                         Lead decision
                       </span>
                     ) : null}
                     {activeResultDocumentId === group.documentId ? (
-                      <span
-                        style={{
-                          ...badgeStyle("gold"),
-                          borderRadius: "999px",
-                          padding: "0.24rem 0.5rem",
-                          fontSize: "0.74rem",
-                          fontWeight: 700
-                        }}
-                      >
+                      <span className="search-result-pill" style={badgeStyle("gold")}>
                         Currently open in the reader
                       </span>
                     ) : null}
                   </div>
-                  <h2 style={{ marginTop: 0, marginBottom: "0.28rem", fontSize: isCompactResultsLayout ? "1.05rem" : "1.12rem", lineHeight: 1.28 }}>
+                  <h2 className="search-result-card__title">
                     {group.top.title}
                   </h2>
-                  <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.89rem", lineHeight: 1.45 }}>
-                    <strong style={{ color: "var(--foreground)" }}>{group.top.citation}</strong> · Judge{" "}
-                    <strong style={{ color: "var(--foreground)" }}>{group.top.authorName || "Unknown"}</strong>
+                  <p className="search-result-card__meta">
+                    <strong>{group.top.citation}</strong> · Judge{" "}
+                    <strong>{group.top.authorName || "Unknown"}</strong>
                     {formattedDecisionDate ? (
                       <>
-                        {" "}· <strong style={{ color: "var(--foreground)" }}>{formattedDecisionDate}</strong>
+                        {" "}· <strong>{formattedDecisionDate}</strong>
                       </>
                     ) : null}
                     {" "}·{" "}
-                    <strong style={{ color: "var(--foreground)" }}>{group.rows.length}</strong> matched passage{group.rows.length === 1 ? "" : "s"}
+                    <strong>{group.rows.length}</strong> matched passage{group.rows.length === 1 ? "" : "s"}
                   </p>
                   <small className="search-document-id">ID {group.documentId}</small>
                 </div>
-                <div
-                  style={
-                    isCompactResultsLayout
-                      ? {
-                          display: "grid",
-                          gridTemplateColumns: "minmax(0, 1fr)",
-                          gap: "0.55rem",
-                          width: "100%",
-                          minWidth: 0
-                        }
-                      : {
-                          flex: "0 0 220px",
-                          minWidth: "220px",
-                          display: "grid",
-                          gap: "0.55rem",
-                          justifyItems: "stretch"
-                        }
-                  }
-                >
-                  <div
-                    style={{
-                      border: isTopResult ? "1px solid rgba(184, 137, 0, 0.22)" : "1px solid rgba(20, 93, 160, 0.16)",
-                      borderRadius: "12px",
-                      background: isTopResult ? "rgba(184, 137, 0, 0.08)" : "rgba(20, 93, 160, 0.05)",
-                      padding: isCompactResultsLayout ? "0.65rem 0.75rem" : "0.72rem"
-                    }}
-                  >
-                    <p style={{ marginTop: 0, marginBottom: "0.18rem", fontSize: "0.76rem", fontWeight: 700, letterSpacing: "0.02em", color: isTopResult ? "#6f5200" : "#174d82" }}>
-                      BEST SCORE
-                    </p>
-                    <p style={{ margin: 0, fontSize: "1.4rem", fontWeight: 700, lineHeight: 1 }}>{formatScore(group.top.score, topGroupedScore)}</p>
-                    <p style={{ margin: "0.25rem 0 0", color: "var(--muted)", fontSize: "0.8rem" }}>
+                <div className={`search-result-card__aside${isCompactResultsLayout ? " is-compact" : ""}`}>
+                  <div className={`search-score-box${isTopResult ? " is-lead" : ""}`}>
+                    <div className="search-score-box__top">
+                      <span className="search-score-box__label">BEST SCORE</span>
+                      <span className="search-score-box__value">{formatScore(group.top.score, topGroupedScore)}</span>
+                    </div>
+                    <div className="search-score-box__bar" aria-hidden="true">
+                      <span style={{ width: `${relativeScore}%` }} />
+                    </div>
+                    <p className="search-score-box__caption">
                       Best overall match in this decision
                     </p>
                   </div>
@@ -1275,96 +1167,46 @@ function SearchPageInner() {
                     href={buildDecisionHref(group.documentId, response.query, response.corpusMode, response.limit, resultFilterState)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: "10px",
-                      background: "var(--accent)",
-                      color: "white",
-                      textDecoration: "none",
-                      padding: isCompactResultsLayout ? "0.78rem 0.95rem" : "0.7rem 0.95rem",
-                      fontWeight: 700,
-                      width: "100%"
-                    }}
+                    className="button-primary search-open-decision-btn"
                   >
-                    Open Decision
+                    Open Decision <ArrowUpRight size={16} aria-hidden="true" />
                   </a>
                 </div>
               </div>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "minmax(0, 1fr)",
-                  gap: "0.75rem",
-                  marginTop: "0.75rem"
-                }}
-              >
-                <section
-                  style={{
-                    padding: isTopResult ? (isCompactResultsLayout ? "1rem" : "1.08rem 1.16rem") : isCompactResultsLayout ? "0.95rem" : "1rem 1.05rem",
-                    borderRadius: "12px",
-                    border: isTopResult ? "1px solid rgba(184, 137, 0, 0.24)" : "1px solid rgba(20, 93, 160, 0.18)",
-                    background: isTopResult ? "linear-gradient(180deg, rgba(184, 137, 0, 0.08) 0%, rgba(184, 137, 0, 0.035) 100%)" : "rgba(20, 93, 160, 0.04)"
-                  }}
-                >
-                  <p
-                    style={{
-                      marginTop: 0,
-                      marginBottom: "0.28rem",
-                      fontSize: isTopResult ? "0.82rem" : "0.8rem",
-                      fontWeight: 700,
-                      letterSpacing: "0.02em",
-                      color: isTopResult ? "#6f5200" : "#174d82"
-                    }}
-                  >
-                    CONCLUSIONS OF LAW
-                  </p>
-                  <p style={{ margin: 0, color: "var(--muted)", fontSize: isTopResult ? "0.86rem" : "0.84rem" }}>
-                    {previewLabel}
-                  </p>
-                  <div style={{ display: "grid", gap: 0, marginTop: "0.62rem" }}>
-                    <p
-                      style={{
-                        margin: 0,
-                        lineHeight: isTopResult ? 1.78 : 1.68,
-                        fontSize: isTopResult ? (isCompactResultsLayout ? "1.06rem" : "1.14rem") : isCompactResultsLayout ? "1rem" : "1.02rem",
-                        fontWeight: isTopResult ? 500 : 450,
-                        color: isTopResult ? "#162537" : "var(--foreground)"
-                      }}
-                    >
-                      {renderHighlightedSearchText(editorialPreview.previewText, response.query, {
-                        markStyle: { background: "rgba(239, 210, 88, 0.52)", padding: "0 0.08rem", borderRadius: "0.2rem" }
-                      })}
+              <div className="search-result-card__body">
+                <section className={`search-excerpt-box${isTopResult ? " is-lead" : ""}`}>
+                  <div className="search-excerpt-box__head">
+                    <p className="search-excerpt-box__eyebrow">
+                      CONCLUSIONS OF LAW
+                    </p>
+                    <p className="search-excerpt-box__caption">
+                      {previewLabel}
                     </p>
                   </div>
+                  <p className="search-excerpt-box__text">
+                    {renderHighlightedSearchText(editorialPreview.previewText, response.query, {
+                      markStyle: { background: "rgba(240, 206, 86, 0.46)", padding: "0.04rem 0.16rem", borderRadius: "0.25rem" }
+                    })}
+                  </p>
                 </section>
               </div>
 
               {remainingAuthorityRows.length > 0 ? (
-                <section
-                  style={{
-                    marginTop: "0.75rem",
-                    border: "1px solid rgba(24, 38, 56, 0.08)",
-                    borderRadius: "12px",
-                    padding: "0.8rem 0.85rem",
-                    background: "rgba(24, 38, 56, 0.025)"
-                  }}
-                >
-                  <p style={{ marginTop: 0, marginBottom: "0.45rem", fontSize: "0.82rem", fontWeight: 700, letterSpacing: "0.02em", color: "var(--foreground)" }}>
+                <section className="search-additional-box">
+                  <p className="search-additional-box__eyebrow">
                     ADDITIONAL CONCLUSIONS OF LAW
                   </p>
-                  <div style={{ display: "grid", gap: "0.55rem" }}>
+                  <div className="search-additional-box__list">
                     {remainingAuthorityRows.map((result) => (
-                      <div key={`${result.chunkId}:${result.paragraphAnchor}`} style={{ display: "grid", gap: "0.18rem" }}>
-                        <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.78rem" }}>
+                      <div key={`${result.chunkId}:${result.paragraphAnchor}`} className="search-additional-box__item">
+                        <p className="search-additional-box__section">
                           {friendlySectionLabel(
                             result.primaryAuthorityPassage?.sectionLabel || result.matchedPassage?.sectionLabel || result.sectionLabel || result.chunkType || ""
                           )}
                         </p>
-                        <p style={{ margin: 0, lineHeight: 1.52, fontSize: "0.92rem", color: "var(--foreground)" }}>
+                        <p className="search-additional-box__text">
                           {renderHighlightedSearchText(result.snippet || result.primaryAuthorityPassage?.snippet || result.matchedPassage?.snippet || "", response.query, {
-                            markStyle: { background: "rgba(239, 210, 88, 0.52)", padding: "0 0.08rem", borderRadius: "0.2rem" }
+                            markStyle: { background: "rgba(240, 206, 86, 0.46)", padding: "0.04rem 0.16rem", borderRadius: "0.25rem" }
                           })}
                         </p>
                       </div>
@@ -1377,26 +1219,18 @@ function SearchPageInner() {
           })}
 
           {response.total > 0 ? (
-            <section style={{ display: "grid", gap: "0.65rem", justifyItems: "center", padding: "0.5rem 0 0.75rem" }}>
+            <section className="search-load-more">
               {canRequestDeeperResults ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void loadMoreDecisions()}
-                    disabled={loadingMore}
-                    style={{
-                      borderRadius: "10px",
-                      border: "1px solid var(--border)",
-                      background: "transparent",
-                      padding: "0.65rem 1rem",
-                      cursor: loadingMore ? "progress" : "pointer"
-                    }}
-                  >
-                    {loadingMore ? "Loading more decisions..." : `Load next ${limit} decisions`}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => void loadMoreDecisions()}
+                  disabled={loadingMore}
+                  className="button-secondary search-load-more__btn"
+                >
+                  {loadingMore ? "Loading more decisions..." : `Load next ${limit} decisions`}
+                </button>
               ) : (
-                <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.88rem" }}>
+                <p className="search-load-more__done">
                   {response.candidateExhausted?"You’ve reached the end of this ranked candidate set. Other corpus matches may exist.":"Run the search again to continue with the current corpus."}
                 </p>
               )}
