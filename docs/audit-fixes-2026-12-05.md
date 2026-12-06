@@ -5,6 +5,7 @@ Tracks each zero-downtime audit fix implemented, verified, and committed on bran
 | Audit ID | Status | Summary | Key Files |
 |---|---|---|---|
 | **C1** | Fixed | Strip `STOPWORD_TOKENS` from partitioned search discovery and browse FTS queries; use BM25 co-occurrence discovery (`preferred`) for multi-term and quoted public searches; return empty on stopword-only queries. | `apps/api/src/services/search-partitions.ts`, `apps/api/src/services/search-browse.ts` |
+| **C2** | Fixed | Enforce whole-word alias boundaries in `judges.ts` (`canonicalizeJudgeName` & `extractCanonicalJudgeNamesFromText`) so words like `"limit"`, `"limitations"`, `"preliminary"`, and `"name"` no longer match Judge Lim or Judge Nam. | `apps/api/src/services/judges.ts` |
 
 ## Verification Details
 
@@ -12,3 +13,8 @@ Tracks each zero-downtime audit fix implemented, verified, and committed on bran
 - **Root cause**: `runPartitionedSearch` and `browseSearch` built OR-joined FTS queries from every 3+ character token without filtering `STOPWORD_TOKENS`, causing words like `"the"` and `"for"` to match ~100% of decisions and collapse discovery to the 200 newest documents.
 - **Fix**: Filter `STOPWORD_TOKENS` in both `search-partitions.ts` and `search-browse.ts`, return empty results on pure-stopword queries, and route multi-term/quoted public searches through the BM25 co-occurrence `preferred` lane before date tie-breaking.
 - **Tests**: Added regression assertions in `apps/api/tests/search-partitions-behavior.test.mjs` and `apps/api/tests/search-browse.test.mjs`.
+
+### C2 — Substring Judge-Name Detection Hijacking Queries
+- **Root cause**: `extractCanonicalJudgeNamesFromText` and `canonicalizeJudgeName` used bare `.includes(alias)` on short surnames (`"lim"`, `"nam"`), matching `"limit"`, `"limitations"`, `"preliminary"`, `"name"`, `"named"`, `"unanimous"`, etc.
+- **Fix**: Replaced substring matching with space-delimited whole-word boundary matching (`containsWholeJudgeAlias`) on normalized lookup keys.
+- **Tests**: Added `apps/api/tests/judges-behavior.test.mjs`.
