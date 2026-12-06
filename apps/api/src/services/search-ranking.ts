@@ -39,11 +39,16 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
   const userLexical =
     context.retrievalQuery === context.query
       ? lexical
-      : lexicalScore(searchableText, context.query, {
-          normalizedGroups: queryDerived.normalizedPhraseConceptGroups,
-          normalizedQuery: queryDerived.normalizedQuery,
-          normalizedText: loweredSnippet
-        });
+      : lexical === 0 &&
+          queryDerived.queryLexicalSubsetOfRetrieval &&
+          (!queryDerived.normalizedQuery || !loweredSnippet.includes(queryDerived.normalizedQuery))
+        ? 0
+        : lexicalScore(searchableText, context.query, {
+            normalizedGroups: queryDerived.normalizedPhraseConceptGroups,
+            terms: queryDerived.queryLexicalTokens,
+            normalizedQuery: queryDerived.normalizedQuery,
+            normalizedText: loweredSnippet
+          });
   const effectiveLexical =
     context.retrievalQuery === context.query
       ? lexical

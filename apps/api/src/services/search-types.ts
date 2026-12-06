@@ -82,7 +82,9 @@ export interface QueryDerivedContext {
   proceduralTerms: string[];
   normalizedProceduralTerms: string[];
   longQueryTokens: string[];
+  queryLexicalTokens: string[];
   retrievalLexicalTokens: string[];
+  queryLexicalSubsetOfRetrieval: boolean;
   normalizedRetrievalPhraseConceptGroups: string[][];
   primarySignals: string[];
   normalizedPrimarySignals: string[];

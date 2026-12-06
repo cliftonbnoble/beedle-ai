@@ -1816,6 +1816,12 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
   const primarySignals = primaryIssueSignals(context.query, normalizedQueryContext);
   const literalKeywordTokensForQuery = literalKeywordTokens(context.query, normalizedQueryContext);
   const sentenceStyleReasoningQuery = isSentenceStyleReasoningQuery(context);
+  const queryLexicalTokens = meaningfulLexicalTokens(context.query);
+  const retrievalLexicalTokens = meaningfulLexicalTokens(context.retrievalQuery);
+  const retrievalLexicalTokenSet = new Set(retrievalLexicalTokens);
+  const queryLexicalSubsetOfRetrieval =
+    queryLexicalTokens.every((token) => retrievalLexicalTokenSet.has(token)) &&
+    phraseTokens.every((token) => retrievalLexicalTokenSet.has(token));
   return {
     normalizedQuery,
     normalizedRetrievalQuery,
@@ -1825,7 +1831,9 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
     proceduralTerms,
     normalizedProceduralTerms: proceduralTerms.map((term) => normalize(term)).filter(Boolean),
     longQueryTokens: queryTokens.filter((token) => token.length > 3),
-    retrievalLexicalTokens: meaningfulLexicalTokens(context.retrievalQuery),
+    queryLexicalTokens,
+    retrievalLexicalTokens,
+    queryLexicalSubsetOfRetrieval,
     normalizedRetrievalPhraseConceptGroups,
     primarySignals,
     normalizedPrimarySignals: primarySignals.map((signal) => normalize(signal)),

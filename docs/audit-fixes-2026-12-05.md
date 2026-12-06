@@ -114,3 +114,7 @@ Addressed every blocking and edge-case finding reported by independent Codex and
 - **Parity Fixture Justification (Claude B6)**:
   - Updated `apps/api/tests/search-boundary-behavior.test.mjs` header comment and `apps/api/tests/fixtures/search-boundary-parity.json`: all snippet diffs fix prior mid-word truncations (`d an unlawful detainer`, `ner. The owner`, `quiet enjoyme`), and score diffs reflect `C4/H1` lexical normalization (increasing separation on exact `repair notice`, `owner move in`, and `mold` matches).
 - **Tests**: Added regression assertions for every Codex and Claude reproducer across `assistant-grounding-audit-behavior.test.mjs`, `assistant-followup-scope-audit-behavior.test.mjs`, `search-filters-audit-behavior.test.mjs`, `search-tokens-morphology-snippets-behavior.test.mjs`, `search-multi-concept-behavior.test.mjs`, `search-docscore-and-scoring-cache-behavior.test.mjs`, and `upload-and-parser-audit-behavior.test.mjs`.
+
+## Fix 12 — Hot-Loop `scoreRow` CPU Optimization (Claude Perf Note)
+- **What changed**:
+  - `apps/api/src/services/search-types.ts`, `search-query-analysis.ts`, `search-ranking.ts`: Memoized `queryLexicalTokens` and `queryLexicalSubsetOfRetrieval` once per search in `buildQueryDerivedContext`, passed precomputed `terms: queryDerived.queryLexicalTokens` into `userLexical`, and short-circuited zero-hit expanded rows when `lexical === 0` and the exact query does not appear in the row — keeping ranking output 100% identical while eliminating redundant per-row tokenization and zero-hit double-scoring.
