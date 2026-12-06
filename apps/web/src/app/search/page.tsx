@@ -1110,6 +1110,14 @@ function SearchPageInner() {
               ? "Expanded legal preview for this decision."
               : "Most relevant legal reasoning surfaced for this decision.";
 
+            const primaryExcerptSectionLabel = friendlySectionLabel(
+              group.top.primaryAuthorityPassage?.sectionLabel ||
+                group.top.matchedPassage?.sectionLabel ||
+                group.top.sectionLabel ||
+                group.top.chunkType ||
+                "Conclusions of Law"
+            );
+
             return (
             <article
               key={group.documentId}
@@ -1176,7 +1184,7 @@ function SearchPageInner() {
                 <section className={`search-excerpt-box${isTopResult ? " is-lead" : ""}`}>
                   <div className="search-excerpt-box__head">
                     <p className="search-excerpt-box__eyebrow">
-                      CONCLUSIONS OF LAW
+                      {primaryExcerptSectionLabel}
                     </p>
                     <p className="search-excerpt-box__caption">
                       {previewLabel}

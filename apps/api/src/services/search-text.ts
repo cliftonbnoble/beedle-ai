@@ -155,9 +155,9 @@ export const STOPWORD_TOKENS = new Set([
 
 export function meaningfulLexicalTokens(query: string): string[] {
   const tokens = uniq(tokenize(query)).filter((token) => token.length >= 2 && !STOPWORD_TOKENS.has(token));
-  const hasLongToken = tokens.some((token) => token.length >= 4 && !/^\d+$/.test(token));
+  const hasLongToken = tokens.some((token) => token.length >= 3 && !/^\d+$/.test(token));
   return tokens
-    .filter((token) => token.length >= 4 || !hasLongToken || /\d/.test(token))
+    .filter((token) => token.length >= 3 || !hasLongToken || /\d/.test(token))
     .slice(0, 8);
 }
 

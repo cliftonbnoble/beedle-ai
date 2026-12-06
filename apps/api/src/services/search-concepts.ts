@@ -38,10 +38,14 @@ export function tokenSurfaceVariants(token: string): string[] {
   if (!normalized) return [];
   const variants = new Set<string>([normalized, ...(searchIrregularTokenVariants[normalized] || [])]);
   if (normalized.endsWith("ies") && normalized.length > 4) variants.add(`${normalized.slice(0, -3)}y`);
-  if (normalized.endsWith("y") && normalized.length > 3) variants.add(`${normalized.slice(0, -1)}ies`);
+  if (/[^aeiou]y$/.test(normalized) && normalized.length > 3) variants.add(`${normalized.slice(0, -1)}ies`);
   if (normalized.endsWith("es") && normalized.length > 4) variants.add(normalized.slice(0, -2));
   if (normalized.endsWith("s") && normalized.length > 3) variants.add(normalized.slice(0, -1));
-  if (!normalized.endsWith("s")) variants.add(`${normalized}s`);
+  const skipNaivePlural =
+    normalized.endsWith("s") ||
+    /[^aeiou]y$/.test(normalized) ||
+    /(?:ed|ing|ly|ous|ful|less)$/.test(normalized);
+  if (!skipNaivePlural) variants.add(`${normalized}s`);
   if (!normalized.endsWith("es") && /(s|x|z|ch|sh)$/.test(normalized)) variants.add(`${normalized}es`);
   return Array.from(variants).filter(Boolean);
 }

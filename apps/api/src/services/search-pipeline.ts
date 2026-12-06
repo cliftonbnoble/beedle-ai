@@ -452,11 +452,13 @@ export async function runSearchInternal(
     }
   }
   const phraseFtsRowCount = lexicalRows.length;
-  if(!skipLexicalForVectorFirstIssueSearch && literalQuotedSpans.length===0) {
-    const indexedRows=await indexedLexicalSearch(env,where,params,keywordTermsOverride?.length?keywordTermsOverride:[effectiveQuery],recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch});
+  const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
+  const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
+  if(!skipLexicalForVectorFirstIssueSearch && literalQuotedSpans.length===0 && hasIndexedTrigramTerm) {
+    const indexedRows=await indexedLexicalSearch(env,where,params,indexedLexicalTerms,recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch});
     const seen=new Set(lexicalRows.map(row=>row.chunkId));
     lexicalRows=[...lexicalRows,...indexedRows.filter(row=>!seen.has(row.chunkId))];
-  } else if(!skipLexicalForVectorFirstIssueSearch && lexicalRows.length===0) {
+  } else if(!skipLexicalForVectorFirstIssueSearch && lexicalRows.length===0 && hasIndexedTrigramTerm) {
     lexicalRows=await lexicalSearch(env,where,params,retrievalQuery,recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch,termsOverride:keywordTermsOverride});
   }
   lexicalRowCount = lexicalRows.length;
