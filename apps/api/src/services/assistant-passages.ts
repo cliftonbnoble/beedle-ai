@@ -405,9 +405,10 @@ export async function addAssistantPassages(env: Env, request: SearchRequest, que
                 AND c.chunk_order BETWEEN json_extract(lead.value,'$.rank') AND json_extract(lead.value,'$.rank')+3
                 LIMIT 16`).bind(JSON.stringify(markers),...params).all<Pick<RefundSourceRow,'chunkId'|'documentId'|'sectionLabel'|'paragraphAnchor'|'paragraphAnchorEnd'|'citationAnchor'|'chunkText'|'orderRank'|'isLastOriginalChunk'>>();
             const known=new Set(indexed.map(row=>row.chunkId));
+            const leadByDocument=new Map(leads.map(lead=>[lead.documentId,lead]));
             const finalChunks=new Set(result.results.filter(row=>row.isLastOriginalChunk===1).map(row=>row.chunkId));
             return [...indexed.map(row=>finalChunks.has(row.chunkId) ? {...row,isLastOriginalChunk:1} : row),
-                ...result.results.filter(row=>!known.has(row.chunkId)).map(row=>({...leads[0]!,...row}))];
+                ...result.results.filter(row=>!known.has(row.chunkId)).map(row=>({...(leadByDocument.get(row.documentId) ?? leads[0]!),...row}))];
         }
         if(!partitioned || noticeUnit)return indexed;
         const known = new Set(indexed.map(row => row.chunkId));

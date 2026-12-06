@@ -151,7 +151,7 @@ export function assistantEvidence(decisions:AssistantDecision[], onePerChunk=tru
 }
 const stopWords=new Set(['the','and','for','that','this','with','from','was','were','are','has','had','have','which','their','there','these','those']);
 const words=(text:string)=>new Set((text.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(word=>!stopWords.has(word)));
-const negative=(text:string)=>/\b(no|not|never|without|cannot|denied|deny|failed|fails)\b|n['’]t\b/i.test(text);
+const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|dismissed|dismiss|rejected|reject|failed|fails)\b|\bno\b(?!\.?\s*(?:\d|#|[ltm]\d{3,}))|n['’]t\b/i.test(text);
 const decisionGeneralizations = [
  /\b(?:all|every|most|many|few|no)\s+(?:(?:of\s+)?the\s+)?(?:published\s+|similar\s+)?(?:cases?|decisions?|rulings?|petitions?)\b/i,
  /(?:%|\bper\s?cent|\bpercentage|\bmajority|\bminority)\s+of\s+(?:the\s+)?(?:cases|decisions|rulings|petitions)\b/i,
@@ -192,20 +192,46 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
    const sentenceWords=words(sentence),overlap=[...sentenceWords].filter(word=>sourceWords.has(word)).length;
    if(overlap<Math.min(3,sentenceWords.size)||overlap/Math.max(sentenceWords.size,1)<0.35)throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
-  if(negative(claim.text)!==negative(quotes))throw new AssistantEvidenceError('possible_contradiction');
+  const claimNeg=negative(claim.text);
+  if(claimNeg!==negative(quotes) && !spans.some(span=>negative(span.quote)===claimNeg))throw new AssistantEvidenceError('possible_contradiction');
   const provisions=extractCitations(claim.text).filter(citation=>citation.canonical);
   const sourceProvisions=extractCitations(quotes);
   if(provisions.some(citation=>!sourceProvisions.some(source=>source.context===citation.context && source.canonical===citation.canonical && source.part===citation.part))) {
    throw new AssistantEvidenceError('provision_not_in_quotes');
   }
   const metadata=decisions.filter(decision=>spans.some(span=>span.documentId===decision.documentId)).map(decision=>`${decision.title} ${decision.citation}`).join(' ');
-  const numberPattern=/\b\d+(?:\.\d+)*(?:\([a-z0-9]+\))*/gi;
-  const numbers=claim.text.match(numberPattern)||[];const sourceNumbers=new Set((`${quotes} ${metadata}`.match(numberPattern)||[]).map(value=>value.toLowerCase()));
-  if(numbers.some(number=>!sourceNumbers.has(number.toLowerCase())))throw new AssistantEvidenceError('unmatched_number_or_provision');
+  const numberPattern=/\b\d+(?:,\d{3})*(?:\.\d+)*(?:\([a-z0-9]+\))*/gi;
+  const expandNumericToken=(raw:string)=>{
+   const normalized=raw.toLowerCase().replace(/,/g,'');
+   const forms=new Set<string>([normalized]);
+   if(/^\d+\.0+$/.test(normalized))forms.add(normalized.replace(/\.0+$/,''));
+   const baseSection=normalized.match(/^(\d+(?:\.\d+)+)\([a-z0-9]+\)/)?.[1];
+   if(baseSection)forms.add(baseSection);
+   return forms;
+  };
+  const numbers=claim.text.match(numberPattern)||[];
+  const sourceNumbers=new Set<string>();
+  for(const value of `${quotes} ${metadata}`.match(numberPattern)||[]) {
+   for(const form of expandNumericToken(value))sourceNumbers.add(form);
+  }
+  const hasMatchingNumber=(raw:string)=>{
+   const normalized=raw.toLowerCase().replace(/,/g,'');
+   if(sourceNumbers.has(normalized))return true;
+   if(/^\d+\.0+$/.test(normalized) && sourceNumbers.has(normalized.replace(/\.0+$/,'')))return true;
+   if(/^\d+$/.test(normalized) && (sourceNumbers.has(`${normalized}.00`) || sourceNumbers.has(`${normalized}.0`)))return true;
+   return false;
+  };
+  if(numbers.some(number=>!hasMatchingNumber(number)))throw new AssistantEvidenceError('unmatched_number_or_provision');
   const outcomes=assistantAdjudicatedOutcomes(claim.text);
   if(outcomes.size) {
    const supported=new Set(spans.flatMap(span => [...assistantAdjudicatedOutcomes(span.quote,isAssistantOrderSection(span.sectionLabel))]));
    if(/\brent reduction\b/i.test(claim.text) && supported.has('red'))supported.add('gra');
+   if(['den','dis','rej'].some(code=>supported.has(code))) {
+    for(const code of ['den','dis','rej'])supported.add(code);
+   }
+   if(['gra','awa','app','aut'].some(code=>supported.has(code))) {
+    for(const code of ['gra','awa','app','aut'])supported.add(code);
+   }
    if([...outcomes].some(outcome=>!supported.has(outcome)))throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
   return {id:`C${index+1}`,text:claim.text,status:'unverified' as const,flags:['semantic_support_unverified'],evidence:spans};

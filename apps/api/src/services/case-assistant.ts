@@ -88,7 +88,7 @@ async function runSearches(
           filters: {
             fileType,
             approvedOnly: fileType === "decision_docx",
-            indexCode: fileType === "decision_docx" ? input.index_codes[0] : undefined,
+            indexCodes: fileType === "decision_docx" && input.index_codes.length > 0 ? input.index_codes : undefined,
             rulesSection: fileType === "decision_docx" ? input.rules_sections[0] : undefined,
             ordinanceSection: fileType === "decision_docx" ? input.ordinance_sections[0] : undefined
           }
@@ -204,12 +204,12 @@ function buildReasons(
   }
 
   const matchingRules = input.rules_sections.filter((rule) => snippet.includes(normalize(rule)) || section.includes(normalize(rule)));
-  if (matchingRules.length > 0 || section.includes("rule")) {
+  if (matchingRules.length > 0 || (input.rules_sections.length > 0 && section.includes("rule"))) {
     reasons.push("Overlaps with requested rules sections");
   }
 
   const matchingOrdinances = input.ordinance_sections.filter((ord) => snippet.includes(normalize(ord)) || section.includes(normalize(ord)));
-  if (matchingOrdinances.length > 0 || section.includes("ordinance")) {
+  if (matchingOrdinances.length > 0 || (input.ordinance_sections.length > 0 && section.includes("ordinance"))) {
     reasons.push("Overlaps with ordinance-focused analysis");
   }
 

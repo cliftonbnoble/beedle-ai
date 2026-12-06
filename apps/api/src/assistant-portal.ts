@@ -58,7 +58,7 @@ export function createAssistantPortal(assets: Assets) {
         if(chat){
           if(request.headers.get('Origin')!==url.origin || request.headers.get('Sec-Fetch-Site')!=='same-origin' ||
              request.headers.get('X-Beedle-Assistant')!=='1') return json({error:'Use the signed-in Assistant page'},{status:403,headers:privateHeaders});
-          const input=assistantChatRequestSchema.parse(await readJson(request,{maxBytes:48*1024}));
+          const input=assistantChatRequestSchema.parse(await readJson(request,{maxBytes:128*1024}));
           if(!apiKey || !budget || !env.ASSISTANT_BUDGET_ID) throw new ServiceUnavailableError('Assistant model is unavailable');
           let requested=false;
           const complete:AssistantModelCompletion=async(messages,deadlineAt)=>{

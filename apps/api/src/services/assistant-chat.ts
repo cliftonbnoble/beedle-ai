@@ -1,7 +1,7 @@
 import { assistantRefundSearchQuery, asksFocusedRefundOrder, asksUnlawfulIncreaseRefund } from './assistant-refund';
 import { assistantTimingClaims, assistantTimingIssue } from './assistant-timing';
 import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
-import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
+import { assistantComparisonSide, assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
 import { asksConstructionExtensionRuling, asksConstructionExtensionConsiderations, constructionExtensionConsiderations } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
 import { prepareAssistantFilters, assistantScopeKey, assistantRefundAntecedent, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
@@ -205,9 +205,9 @@ export async function callAssistantModel(params: {
   const model = env.LLM_MODEL;
   const baseUrl = env.LLM_BASE_URL.replace(/\/+$/, "");
   const prompts = buildAssistantPrompts({ scopeLabel, messages, decisions, evidence, resolvedRequest:params.resolvedRequest });
-  await reserveComputeBudget(env,"llm");
 
   try {
+    await reserveComputeBudget(env,"llm");
     const answer = await boundedCompletion(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -225,8 +225,11 @@ export async function callAssistantModel(params: {
 
     return generated(model,answer);
   } catch (error) {
-    // Network failure, timeout/abort, or malformed JSON — degrade rather than 400 the user.
-    const reason = error instanceof AssistantEvidenceError ? error.reason : error instanceof ProviderOperationError ? error.reason : "network_failure";
+    // Network failure, budget limit, timeout/abort, or malformed JSON — degrade rather than 400/503 the user.
+    const reason = error instanceof AssistantEvidenceError || error instanceof ProviderOperationError ? error.reason
+      : error instanceof RequestQuotaError ? "compute_limited"
+      : error instanceof ServiceUnavailableError ? "budget_unavailable"
+      : "network_failure";
     env.TELEMETRY?.tag("assistant_fallback",reason);
     return grounded(reason);
   }
@@ -343,18 +346,32 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   const unlawfulRefund=asksUnlawfulIncreaseRefund(question,Boolean(plan.filters.documentIds?.length));
   const refundOrder=unlawfulRefund || asksFocusedRefundOrder(question,plan.filters.documentIds,refundContext);
   const refundClaims=refundOrder ? extractiveAssistantClaims(assistantEvidence(decisions,false),false) : [];
+  const extensionResult = extensionConsiderations ? constructionExtensionConsiderations(decisions, question) : null;
+  const mixedExpenseResult = mixedExpenses
+    ? (() => {
+        const ranked = decisions.map(decision => {
+          const passage = decision.primaryAuthorityPassage;
+          const finding = passage && mixedExpenseFinding(passage.quoteSource?.chunkText ?? passage.snippet, passage.sectionLabel, decision.citation);
+          return { decision, finding };
+        }).sort((a, b) => (b.finding?.rank ?? 0) - (a.finding?.rank ?? 0));
+        const selected = ranked[0];
+        const claims = selected?.finding ? extractiveAssistantClaims(assistantEvidence([selected.decision])) : [];
+        return { selected, claims };
+      })()
+    : null;
+  const hasGroundedFallbackEvidence = assistantEvidence(decisions).length > 0;
   let llm = refundOrder ? {
     claims:refundClaims,model:'grounded-extractive-fallback',fallbackReason:refundClaims.length ? undefined : 'no_evidence',
     answer:refundClaims.length ? renderRefundOrder(refundClaims,unlawfulRefund,decisions[0]!.citation)
       : unlawfulRefund ? 'The retrieved passages did not establish both the reason the increase was unlawful and the refund terms in the same decision.'
       : 'The retrieved order did not establish the refund terms and any restrictions on collection.'
-  } : extensionConsiderations ? (() => {
-    const {claims,complete}=constructionExtensionConsiderations(decisions,question);
+  } : extensionResult && (extensionResult.claims.length > 0 || !hasGroundedFallbackEvidence) ? (() => {
+    const {claims,complete}=extensionResult;
     const unavailable="The retrieved passages did not establish the decision’s own reasons for the construction extension.";
     const incomplete=complete ? '' : '\n\nThe retrieved finding does not establish the corresponding extension order.';
     return {claims,model:'grounded-extractive-fallback',fallbackReason:claims.length ? undefined : 'no_evidence',
       answer:claims.length ? renderAssistantClaims(claims,true,scopeLabel)+incomplete : unavailable};
-  })() : timingIssue ? {
+  })() : timingIssue && (timingClaims.length > 0 || !hasGroundedFallbackEvidence) ? {
     claims:timingClaims,model:'grounded-extractive-fallback',fallbackReason:timingClaims.length ? undefined : 'no_evidence',
     answer:timingClaims.length ? (timingIssue==='notice_after_departure'
       ? 'The cited decision addresses rescission of the recorded rental constraints after service of an owner move-in notice.\n\n' : '')
@@ -370,14 +387,8 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   } : amountKind ? {
     answer:"I couldn’t find an operative sentence in the retrieved order that states the requested amount.",
     claims:[],model:'deterministic-named-order',fallbackReason:'no_evidence'
-  } : mixedExpenses ? (() => {
-    const ranked=decisions.map(decision=>{
-      const passage=decision.primaryAuthorityPassage;
-      const finding=passage && mixedExpenseFinding(passage.quoteSource?.chunkText ?? passage.snippet,passage.sectionLabel,decision.citation);
-      return {decision,finding};
-    }).sort((a,b)=>(b.finding?.rank ?? 0)-(a.finding?.rank ?? 0));
-    const selected=ranked[0];
-    const claims=selected?.finding ? extractiveAssistantClaims(assistantEvidence([selected.decision])) : [];
+  } : mixedExpenseResult && (mixedExpenseResult.claims.length > 0 || !hasGroundedFallbackEvidence) ? (() => {
+    const { selected, claims } = mixedExpenseResult;
     const incomplete=selected?.finding?.complete ? '' : '\n\nThe retrieved finding explains the exclusion. It does not establish which other charges from that invoice were eligible.';
     return {answer:claims.length ? renderAssistantClaims(claims,true,scopeLabel)+incomplete :
       "The retrieved passages did not establish how the decision separated or allocated the mixed expenses.",
@@ -386,7 +397,13 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
   const positiveExample=!plan.filters.documentIds?.length && positiveRentExampleMatcher(question);
-  if(!noticeUnit && !timingIssue && !mixedExpenses && !extensionConsiderations && !refundOrder && (asksAssistantDispositionComparison(question) || positiveExample)) {
+  const llmHasGroundedPositiveExamples =
+    Boolean(positiveExample) &&
+    llm.claims.length > 0 &&
+    llm.claims.every((claim) => claim.status === "unverified") &&
+    llm.claims.some((claim) => assistantComparisonSide(claim.text) === "favorable") &&
+    !llm.claims.some((claim) => assistantComparisonSide(claim.text) === "unfavorable");
+  if(!noticeUnit && !timingIssue && !mixedExpenses && !extensionConsiderations && !refundOrder && (asksAssistantDispositionComparison(question) || (positiveExample && !llmHasGroundedPositiveExamples))) {
     const onTopic=positiveExample || assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length));
     const {claims,missing}=completeAssistantComparison(llm.claims,decisions,onTopic,positiveExample ? ['favorable'] : undefined);
     const unavailable=positiveExample && missing.length ? 'The retrieved passages did not establish a rent reduction for the requested issue.'
@@ -403,7 +420,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   // decisions so readers can also refer to those by number.
   const referenceIds=preservedIds ?? [...new Set([...used,...decisions.map(row=>row.documentId)])];
   const sourceRows=decisions.map(decision=>({documentId:decision.documentId,title:decision.title,citation:decision.citation,authorName:decision.authorName,
-    sourceLink:decision.sourceLink,corpusTier:decision.corpusTier,primaryAuthorityPassage:decision.primaryAuthorityPassage,supportingFactPassage:decision.supportingFactPassage,
+    sourceLink:decision.sourceLink,corpusTier:decision.corpusTier,primaryAuthorityPassage:decision.primaryAuthorityPassage ?? decision.matchedPassage,supportingFactPassage:decision.supportingFactPassage,
     additionalPassages:decision.additionalPassages||[],referenceNumber:referenceIds.indexOf(decision.documentId)+1}))
     .sort((a,b)=>a.referenceNumber-b.referenceNumber);
   return assistantChatResponseSchema.parse({

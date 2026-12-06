@@ -55,22 +55,31 @@ export function AssistantAnswer({ message, decisionHref }: {
   decisionHref: (documentId: string, anchor?: string) => string;
 }) {
   const claims = message.claims ?? [];
-  const citedClaims = claims.filter(claim => claim.evidence.length > 0).map(claim => [
-    `${claim.text} [${[...new Set(claim.evidence.map(span => span.evidenceId))].join(", ")}]`,
-    claim
-  ] as const);
+  const citedClaims = claims.filter(claim => claim.evidence.length > 0).map(claim => {
+    const marker = `[${[...new Set(claim.evidence.map(span => span.evidenceId))].join(", ")}]`;
+    const lastSegment = claim.text.split("\n\n").at(-1) ?? claim.text;
+    return {
+      fullCited: `${claim.text} ${marker}`,
+      tailCited: `${lastSegment} ${marker}`,
+      marker,
+      claim
+    };
+  });
   const shown = new Set<Claim>();
 
   return (
     <div className="assistant-answer">
       {message.content.split("\n\n").filter(paragraph => !responseIntroductions.has(paragraph)).map((paragraph, index) => {
-        const match = citedClaims.find(([text, claim]) => !shown.has(claim) && paragraph.endsWith(text));
+        const match = citedClaims.find(entry => !shown.has(entry.claim) && (paragraph.endsWith(entry.fullCited) || paragraph.endsWith(entry.tailCited)));
         if (!match) return <div key={index} className="assistant-answer-paragraph">{paragraph}</div>;
 
-        const [citedText, claim] = match;
+        const { claim, fullCited, marker } = match;
         shown.add(claim);
+        const cleanedText = paragraph.endsWith(fullCited)
+          ? `${paragraph.slice(0, -fullCited.length)}${claim.text}`
+          : paragraph.slice(0, -(marker.length + 1));
         return <div key={index} className="assistant-answer-paragraph">
-          <div>{paragraph.slice(0, -citedText.length)}{claim.text}</div>
+          <div>{cleanedText}</div>
           <ClaimPassages claim={claim} message={message} decisionHref={decisionHref} />
         </div>;
       })}

@@ -25,7 +25,8 @@ const exampleQuestions = [
 ];
 
 function buildDecisionHref(documentId: string, message: ChatMessage, paragraphAnchor?: string) {
-  if (protectedAssistant) return `/ingest/assistant/decisions/${encodeURIComponent(documentId)}`;
+  const fragment = paragraphAnchor ? `#${encodeURIComponent(paragraphAnchor)}` : "";
+  if (protectedAssistant) return `/ingest/assistant/decisions/${encodeURIComponent(documentId)}${fragment}`;
   const scope = message.effectiveScope;
   const source = message.citations?.find(citation => citation.documentId === documentId)
     ?? message.retrievedSources?.find(citation => citation.documentId === documentId);
@@ -43,7 +44,6 @@ function buildDecisionHref(documentId: string, message: ChatMessage, paragraphAn
   for (const key of ["jurisdiction", "rulesSection", "ordinanceSection", "partyName", "decisionSeries", "fromDate", "toDate"] as const) {
     if (scope?.[key]) params.set(key, scope[key]);
   }
-  const fragment = paragraphAnchor ? `#${encodeURIComponent(paragraphAnchor)}` : "";
   return `/search/decision/${encodeURIComponent(documentId)}?${params.toString()}${fragment}`;
 }
 
@@ -505,7 +505,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                         <p>{claim.text}</p>
                         {claim.evidence.map(span=><blockquote key={span.evidenceId+":"+span.start+":"+span.end}>
                           <strong>{span.evidenceId} · {span.sectionLabel}</strong><p>{span.quote}</p>
-                          <a href={buildDecisionHref(span.documentId, message)} target="_blank" rel="noopener noreferrer">Review original decision</a>
+                          <a href={buildDecisionHref(span.documentId, message, span.paragraphAnchor)} target="_blank" rel="noopener noreferrer">Review original decision</a>
                         </blockquote>)}
                       </article>)}
                     </details>
@@ -551,15 +551,19 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                               </a>
                             </div>
                             <div className="assistant-citation-card__passages">
-                              {citation.additionalPassages?.map(passage=><p key={passage.chunkId}><strong>{passage.sectionLabel}:</strong> {passage.snippet}</p>)}
+                              {citation.additionalPassages?.map((passage, passageIdx) => (
+                                <p key={`${passage.chunkId}:${passage.paragraphAnchor}:${passageIdx}`}>
+                                  <strong>{passage.sectionLabel || "Excerpt"}:</strong> {passage.snippet}
+                                </p>
+                              ))}
                               {citation.primaryAuthorityPassage?.snippet ? (
                                 <p>
-                                  <strong>Conclusions:</strong> {citation.primaryAuthorityPassage.snippet}
+                                  <strong>{citation.primaryAuthorityPassage.sectionLabel || "Conclusions"}:</strong> {citation.primaryAuthorityPassage.snippet}
                                 </p>
                               ) : null}
                               {citation.supportingFactPassage?.snippet ? (
                                 <p>
-                                  <strong>Findings:</strong> {citation.supportingFactPassage.snippet}
+                                  <strong>{citation.supportingFactPassage.sectionLabel || "Findings"}:</strong> {citation.supportingFactPassage.snippet}
                                 </p>
                               ) : null}
                             </div>
