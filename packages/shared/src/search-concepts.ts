@@ -242,6 +242,22 @@ function normalizeConceptToken(value: string) {
   return String(value || "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+// Shared 3-letter domain allowlist and generic 3-letter filler denylist used by both
+// API lexical scoring and Web search highlighting so short-token policy stays identical.
+export const SHORT_SEARCH_DOMAIN_TOKENS = [
+  "act", "ada", "adu", "air", "alj", "ant", "awe", "bed", "box", "bug",
+  "car", "cat", "dbi", "dog", "dry", "fan", "fee", "fha", "gas", "gym",
+  "hoa", "hot", "hud", "key", "law", "lot", "nov", "omi", "pet", "rat",
+  "rot", "sro", "tax", "tub", "wet"
+] as const;
+
+export const SHORT_SEARCH_FILLER_TOKENS = [
+  "all", "any", "ask", "big", "day", "due", "end", "etc", "far", "few",
+  "get", "got", "let", "man", "men", "new", "now", "off", "old", "one",
+  "out", "own", "per", "put", "run", "saw", "say", "see", "set", "too",
+  "try", "two", "use", "via", "way", "yet", "you"
+] as const;
+
 export function conceptVariantsForToken(token: string, purpose: SearchConceptVariantPurpose = "search"): string[] {
   const normalized = normalizeConceptToken(token);
   if (!normalized) return [];

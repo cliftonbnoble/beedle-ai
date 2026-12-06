@@ -152,6 +152,24 @@ export function assistantEvidence(decisions:AssistantDecision[], onePerChunk=tru
 const stopWords=new Set(['the','and','for','that','this','with','from','was','were','are','has','had','have','which','their','there','these','those']);
 const words=(text:string)=>new Set((text.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(word=>!stopWords.has(word)));
 const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|failed|fails)\b|\bno\b(?!\.?\s*(?:\d|#|[ltm]\d{3,}))|n['’]t\b/i.test(text);
+const polarityStopWords=new Set(['not','never','without','cannot','denied','deny','failed','fails','no','did','does','was','were','is','are','has','had','have']);
+const polarityTopicWords=(text:string)=>new Set([...words(text)].filter(word=>!polarityStopWords.has(word)));
+const splitPolarityClauses=(text:string)=>{
+ const sents=completeAssistantSentences(/[.!?]["”’)]*$/.test(text)?text:`${text}.`).map(span=>span.text);
+ const out:string[]=[];
+ for(const sent of (sents.length?sents:[text])) {
+  const parts=sent.split(/;\s+|\s*,\s+(?:but|however|while|whereas|although|and)\s+/i).map(part=>part.trim()).filter(Boolean);
+  if(parts.length>1 && parts.every(part=>polarityTopicWords(part).size>=3))out.push(...parts);
+  else out.push(sent);
+ }
+ return out.length?out:[text];
+};
+const currencyPattern=/(?:\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\b|\b(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s+dollars?\b)/gi;
+const normalizeCurrency=(raw:string)=>{
+ const clean=raw.replace(/,/g,'');
+ return /^\d+\.0+$/.test(clean) ? clean.replace(/\.0+$/,'') : clean;
+};
+const provisionCue=/\b(?:section|sec\.?|rule|rules|ordinance|ord\.?|subdivision|subd\.?|part|chapter|ch\.?|article|art\.?|code)\s*$|§\s*$/i;
 const decisionGeneralizations = [
  /\b(?:all|every|most|many|few|no)\s+(?:(?:of\s+)?the\s+)?(?:published\s+|similar\s+)?(?:cases?|decisions?|rulings?|petitions?)\b/i,
  /(?:%|\bper\s?cent|\bpercentage|\bmajority|\bminority)\s+of\s+(?:the\s+)?(?:cases|decisions|rulings|petitions)\b/i,
@@ -192,35 +210,67 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
    const sentenceWords=words(sentence),overlap=[...sentenceWords].filter(word=>sourceWords.has(word)).length;
    if(overlap<Math.min(3,sentenceWords.size)||overlap/Math.max(sentenceWords.size,1)<0.35)throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
-  if(negative(claim.text)!==negative(quotes))throw new AssistantEvidenceError('possible_contradiction');
+  const quoteClauses=spans.flatMap(span=>splitPolarityClauses(span.quote));
+  const claimClauses=splitPolarityClauses(claim.text);
+  for(const claimClause of claimClauses) {
+   const claimTopic=polarityTopicWords(claimClause);
+   const claimNeg=negative(claimClause);
+   const scored=quoteClauses.map(qc=>{
+    const qt=polarityTopicWords(qc);
+    let overlap=0;
+    for(const w of claimTopic)if(qt.has(w))overlap++;
+    return {overlap,neg:negative(qc)};
+   });
+   const best=Math.max(0,...scored.map(item=>item.overlap));
+   if(best===0) {
+    if(claimNeg!==negative(quotes))throw new AssistantEvidenceError('possible_contradiction');
+    continue;
+   }
+   const exactBest=scored.filter(item=>item.overlap===best);
+   if(exactBest.some(item=>item.neg!==claimNeg))throw new AssistantEvidenceError('possible_contradiction');
+   if(best<3 && scored.some(item=>item.overlap>=Math.max(1,best-1) && item.overlap>0 && item.neg!==claimNeg)) {
+    throw new AssistantEvidenceError('possible_contradiction');
+   }
+  }
   const provisions=extractCitations(claim.text).filter(citation=>citation.canonical);
   const sourceProvisions=extractCitations(quotes);
   if(provisions.some(citation=>!sourceProvisions.some(source=>source.context===citation.context && source.canonical===citation.canonical && source.part===citation.part))) {
    throw new AssistantEvidenceError('provision_not_in_quotes');
   }
   const metadata=decisions.filter(decision=>spans.some(span=>span.documentId===decision.documentId)).map(decision=>`${decision.title} ${decision.citation}`).join(' ');
-  const numberPattern=/\b\d+(?:,\d{3})*(?:\.\d+)*(?:\([a-z0-9]+\))*/gi;
-  const expandNumericToken=(raw:string)=>{
-   const normalized=raw.toLowerCase().replace(/,/g,'');
-   const forms=new Set<string>([normalized]);
-   if(/^\d+\.0+$/.test(normalized))forms.add(normalized.replace(/\.0+$/,''));
-   const baseSection=normalized.match(/^(\d+(?:\.\d+)+)\([a-z0-9]+\)/)?.[1];
-   if(baseSection)forms.add(baseSection);
-   return forms;
-  };
-  const numbers=claim.text.match(numberPattern)||[];
-  const sourceNumbers=new Set<string>();
-  for(const value of `${quotes} ${metadata}`.match(numberPattern)||[]) {
-   for(const form of expandNumericToken(value))sourceNumbers.add(form);
+  const sourceCurrencies=new Set<string>();
+  for(const match of quotes.matchAll(currencyPattern)) {
+   const amount=match[1] ?? match[2];
+   if(amount)sourceCurrencies.add(normalizeCurrency(amount));
   }
-  const hasMatchingNumber=(raw:string)=>{
+  for(const match of claim.text.matchAll(currencyPattern)) {
+   const amount=match[1] ?? match[2];
+   if(!amount || !sourceCurrencies.has(normalizeCurrency(amount)))throw new AssistantEvidenceError('unmatched_number_or_provision');
+  }
+  const numberPattern=/\b\d+(?:,\d{3})*(?:\.\d+)*(?:\([a-z0-9]+\))*/gi;
+  const sourceNumbers=new Set<string>();
+  const sourceProvisionBases=new Set<string>();
+  for(const value of `${quotes} ${metadata}`.match(numberPattern)||[]) {
+   const normalized=value.toLowerCase().replace(/,/g,'');
+   sourceNumbers.add(normalized);
+   if(/^\d+\.0+$/.test(normalized))sourceNumbers.add(normalized.replace(/\.0+$/,''));
+   const baseSection=normalized.match(/^(\d+(?:\.\d+)+)\([a-z0-9]+\)/)?.[1];
+   if(baseSection)sourceProvisionBases.add(baseSection);
+  }
+  for(const match of claim.text.matchAll(numberPattern)) {
+   const raw=match[0];
+   const start=match.index ?? 0;
+   const before=claim.text.slice(Math.max(0,start-24),start);
+   const after=claim.text.slice(start+raw.length,start+raw.length+12);
+   if(/\$\s*$/.test(before) || /^\s+dollars?\b/i.test(after))continue;
    const normalized=raw.toLowerCase().replace(/,/g,'');
-   if(sourceNumbers.has(normalized))return true;
-   if(/^\d+\.0+$/.test(normalized) && sourceNumbers.has(normalized.replace(/\.0+$/,'')))return true;
-   if(/^\d+$/.test(normalized) && (sourceNumbers.has(`${normalized}.00`) || sourceNumbers.has(`${normalized}.0`)))return true;
-   return false;
-  };
-  if(numbers.some(number=>!hasMatchingNumber(number)))throw new AssistantEvidenceError('unmatched_number_or_provision');
+   const isProvision=provisionCue.test(before);
+   const matched=sourceNumbers.has(normalized)
+    || (/^\d+\.0+$/.test(normalized) && sourceNumbers.has(normalized.replace(/\.0+$/,'')))
+    || (/^\d+$/.test(normalized) && (sourceNumbers.has(`${normalized}.00`) || sourceNumbers.has(`${normalized}.0`)))
+    || (isProvision && sourceProvisionBases.has(normalized));
+   if(!matched)throw new AssistantEvidenceError('unmatched_number_or_provision');
+  }
   const outcomes=assistantAdjudicatedOutcomes(claim.text);
   if(outcomes.size) {
    const supported=new Set(spans.flatMap(span => [...assistantAdjudicatedOutcomes(span.quote,isAssistantOrderSection(span.sectionLabel))]));

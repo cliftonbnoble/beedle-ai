@@ -1,5 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
-import { conceptVariantsForToken, searchIrregularTokenVariants } from "@beedle/shared";
+import {
+  conceptVariantsForToken,
+  searchIrregularTokenVariants,
+  SHORT_SEARCH_DOMAIN_TOKENS,
+  SHORT_SEARCH_FILLER_TOKENS
+} from "@beedle/shared";
 import { repairDisplayText } from "./text-cleanup";
 
 function escapeRegExp(value: string) {
@@ -50,23 +55,22 @@ function highlightConceptVariantsForToken(token: string) {
   return Array.from(variants).filter(Boolean);
 }
 
-const SHORT_HIGHLIGHT_DOMAIN_TOKENS = new Set([
-  "act", "ada", "adu", "air", "alj", "ant", "awe", "bed", "box", "bug",
-  "car", "cat", "dbi", "dog", "dry", "fan", "fee", "fha", "gas", "gym",
-  "hoa", "hot", "hud", "key", "law", "lot", "nov", "omi", "pet", "rat",
-  "rot", "sro", "tax", "tub", "wet"
-]);
+const SHORT_HIGHLIGHT_DOMAIN_TOKENS = new Set<string>(SHORT_SEARCH_DOMAIN_TOKENS);
+const SHORT_HIGHLIGHT_FILLER_TOKENS = new Set<string>(SHORT_SEARCH_FILLER_TOKENS);
 
 function meaningfulHighlightTerms(query: string) {
-  const rawTerms = tokenizeHighlightQuery(query);
+  const rawTerms = tokenizeHighlightQuery(query).filter(
+    (term) =>
+      term.length >= 3 &&
+      !HIGHLIGHT_STOPWORDS.has(term.toLowerCase()) &&
+      !SHORT_HIGHLIGHT_FILLER_TOKENS.has(term.toLowerCase())
+  );
   const hasLongTerm = rawTerms.some((term) => (term.length >= 4 || SHORT_HIGHLIGHT_DOMAIN_TOKENS.has(term.toLowerCase())) && !/^\d+$/.test(term));
   return Array.from(
     new Set(
       rawTerms.filter(
         (term) =>
-          term.length >= 3 &&
-          !HIGHLIGHT_STOPWORDS.has(term.toLowerCase()) &&
-          (term.length >= 4 || SHORT_HIGHLIGHT_DOMAIN_TOKENS.has(term.toLowerCase()) || !hasLongTerm || /\d/.test(term))
+          term.length >= 4 || SHORT_HIGHLIGHT_DOMAIN_TOKENS.has(term.toLowerCase()) || !hasLongTerm || /\d/.test(term)
       )
     )
   );

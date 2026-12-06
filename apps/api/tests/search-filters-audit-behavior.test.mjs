@@ -4,7 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { loadTs } from "./helpers/load-ts.mjs";
 
 const { buildSearchScope, activeStructuredFilterKinds } = loadTs("src/services/search-filter-policy.ts");
+const { fetchChunksByIds } = loadTs("src/services/search-fts.ts");
 const { judgeSqlMatchValues } = loadTs("src/services/judges.ts");
+const { memoryD1 } = await import("./helpers/d1-memory.mjs");
 const { searchRequestSchema, canonicalJudgeNames } = loadTs("../../packages/shared/src/index.ts");
 
 test("H7 & Codex P1 #4 / P2 #7: judge filter uses single JSON bind within D1 100-param limit and stays monotonic from 4 to 5+ judges", () => {
@@ -142,4 +144,110 @@ test("M5: decisionSeries filter accepts T200123 and T-190001 titles while reject
 test("M7: activeStructuredFilterKinds includes chunk_type when filters.chunkType is set", () => {
   const kinds = activeStructuredFilterKinds({ approvedOnly: true, chunkType: "conclusions_of_law" });
   assert.ok(kinds.includes("chunk_type"));
+});
+
+test("Codex re-review P1 #3: fetchChunksByIds binds IDs via json_each within D1 100-bind limit and preserves active retrieval chunks", async () => {
+  const { DB, sqlite } = memoryD1();
+  try {
+    const now = "2024-06-01T00:00:00.000Z";
+    const activeCatalog = sqlite.prepare("SELECT active_version FROM legal_catalog_state WHERE singleton = 1").get()?.active_version || "v1";
+    sqlite.exec(`
+      INSERT INTO documents (
+        id, file_type, jurisdiction, title, citation, author_name, decision_date,
+        source_r2_key, source_link, index_codes_json, rules_sections_json, ordinance_sections_json,
+        ingestion_state, expected_chunk_count, qc_required_confirmed, reference_catalog_version,
+        created_at, updated_at
+      ) VALUES (
+        'doc-j5', 'decision_docx', 'San Francisco', 'Rent Increase J5', 'T240100', 'Judge Deborah K. Lim', '2024-05-01',
+        'decision_docx/t240100.docx', 'https://example.invalid/t240100', '["J5"]', '["6.10"]', '["37.9"]',
+        'preparing', 1, 1, '${activeCatalog}',
+        '${now}', '${now}'
+      );
+      INSERT INTO document_sections (id, document_id, canonical_key, heading, section_order) VALUES
+        ('sec-j5-1', 'doc-j5', 'findings_of_fact', 'Findings of Fact', 0);
+      INSERT INTO section_paragraphs (id, section_id, anchor, paragraph_order, text) VALUES
+        ('par-j5-1', 'sec-j5-1', 'p1', 0, 'Base rent increase under Rule 6.10.');
+      INSERT INTO document_chunks (
+        id, document_id, section_id, paragraph_id, paragraph_anchor, citation_anchor, section_label, chunk_order, chunk_text, token_estimate, created_at
+      ) VALUES (
+        'doc-chunk-1', 'doc-j5', 'sec-j5-1', 'par-j5-1', 'p1', 'T240100#p1', 'Findings of Fact', 0, 'Base rent increase under Rule 6.10.', 10, '${now}'
+      );
+      INSERT INTO retrieval_activation_batches (
+        batch_id, created_at, trusted_document_count, trusted_chunk_count, activation_checksum, rollback_checksum
+      ) VALUES (
+        'batch-1', '${now}', 1, 1, 'chk-act', 'chk-rb'
+      );
+      INSERT INTO retrieval_search_chunks (
+        chunk_id, batch_id, document_id, title, citation, source_file_ref, source_link,
+        section_label, paragraph_anchor, citation_anchor, chunk_text,
+        chunk_type, retrieval_priority, has_canonical_reference_alignment, active, created_at
+      ) VALUES (
+        'ret-only-chunk-1', 'batch-1', 'doc-j5', 'Rent Increase J5', 'T240100', 'decision_docx/t240100.docx', 'https://example.invalid/t240100',
+        'Conclusions of Law', 'p2', 'T240100#p2', 'Active retrieval chunk for Rule 6.10 and Ordinance 37.9.',
+        'conclusions_of_law', 'high', 1, 1, '${now}'
+      );
+      UPDATE documents
+      SET ingestion_state = 'ready',
+          ingestion_completed_at = '${now}',
+          searchable_at = '${now}',
+          published_revision = document_revision,
+          approved_at = '${now}',
+          approved_revision = document_revision,
+          approval_policy_version = 'reviewer-policy-1'
+      WHERE id = 'doc-j5';
+    `);
+
+    let maxObservedBinds = 0;
+    const strictD1 = {
+      prepare(sql) {
+        const stmt = DB.prepare(sql);
+        return {
+          bind(...args) {
+            if (args.length > 100) {
+              throw new Error(`D1_ERROR: too many SQL variables (${args.length} > 100)`);
+            }
+            maxObservedBinds = Math.max(maxObservedBinds, args.length);
+            return stmt.bind(...args);
+          }
+        };
+      }
+    };
+
+    const parsed = searchRequestSchema.parse({
+      query: "rent increase",
+      filters: {
+        indexCodes: ["J5"],
+        rulesSection: "6.10",
+        ordinanceSection: "37.9",
+        fileType: "decision_docx",
+        fromDate: "1990-01-01",
+        judgeNames: ["René Juárez", "Deborah K. Lim", "Erin E. Katayama", "Michael J. Berg"]
+      }
+    });
+    const scope = buildSearchScope(parsed, "trusted_only");
+    const chunkIds = [
+      "doc-chunk-1",
+      "ret-only-chunk-1",
+      ...Array.from({ length: 28 }, (_, i) => `missing-chunk-${i + 1}`)
+    ];
+    const rows = await fetchChunksByIds({ DB: strictD1 }, chunkIds, scope.where, scope.params);
+    assert.ok(maxObservedBinds <= 100, `Expected <= 100 binds, observed ${maxObservedBinds}`);
+    assert.equal(maxObservedBinds, scope.params.length * 2 + 2, "Chunk-ID hydration must bind IDs once per arm via json_each");
+    const returnedIds = rows.map((row) => row.chunkId).sort();
+    assert.deepEqual(returnedIds, ["doc-chunk-1", "ret-only-chunk-1"], "Active retrieval-only chunk must survive at 30 chunk IDs");
+
+    // Also verify the >98-bind split-arm fallback preserves the active retrieval-only chunk without exceeding 100 binds
+    const widePredicates = Array.from({ length: 50 }, () => "d.id != ?").join(" AND ");
+    const wideParams = Array.from({ length: 50 }, (_, i) => `other-${i}`);
+    maxObservedBinds = 0;
+    const splitRows = await fetchChunksByIds({ DB: strictD1 }, chunkIds, `WHERE ${widePredicates}`, wideParams);
+    assert.ok(maxObservedBinds <= 100, `Split-arm fallback must stay <= 100 binds (observed ${maxObservedBinds})`);
+    assert.deepEqual(
+      splitRows.map((row) => row.chunkId).sort(),
+      ["doc-chunk-1", "ret-only-chunk-1"],
+      "Split-arm fallback must return both document_chunks and active retrieval_search_chunks"
+    );
+  } finally {
+    sqlite.close();
+  }
 });

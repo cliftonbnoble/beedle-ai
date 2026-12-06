@@ -1,3 +1,5 @@
+import { SHORT_SEARCH_DOMAIN_TOKENS, SHORT_SEARCH_FILLER_TOKENS } from "@beedle/shared";
+
 // Pure text primitives extracted from search.ts (SEARCH-02c module split, step 2).
 //
 // These are the foundational, dependency-free string helpers the rest of the search service is built on:
@@ -153,17 +155,16 @@ export const STOPWORD_TOKENS = new Set([
   "your"
 ]);
 
-// Curated 3-letter domain terms that carry real legal/factual signal without letting
-// generic filler ("you", "get", "new", "any", "all", "due") crowd out substantive query terms.
-export const SHORT_DOMAIN_TOKENS = new Set([
-  "act", "ada", "adu", "air", "alj", "ant", "awe", "bed", "box", "bug",
-  "car", "cat", "dbi", "dog", "dry", "fan", "fee", "fha", "gas", "gym",
-  "hoa", "hot", "hud", "key", "law", "lot", "nov", "omi", "pet", "rat",
-  "rot", "sro", "tax", "tub", "wet"
-]);
+// Shared 3-letter domain allowlist and generic 3-letter filler denylist (see @beedle/shared)
+// so filler words ("you", "get", "new", "any", "all", "due") never enter lexical scoring even
+// when searched alone, while domain terms ("rat", "dbi", "omi", etc.) are always retained.
+export const SHORT_DOMAIN_TOKENS = new Set<string>(SHORT_SEARCH_DOMAIN_TOKENS);
+export const SHORT_FILLER_TOKENS = new Set<string>(SHORT_SEARCH_FILLER_TOKENS);
 
 export function meaningfulLexicalTokens(query: string): string[] {
-  const tokens = uniq(tokenize(query)).filter((token) => token.length >= 2 && !STOPWORD_TOKENS.has(token));
+  const tokens = uniq(tokenize(query)).filter(
+    (token) => token.length >= 2 && !STOPWORD_TOKENS.has(token) && !SHORT_FILLER_TOKENS.has(token)
+  );
   const hasLongToken = tokens.some((token) => (token.length >= 4 || SHORT_DOMAIN_TOKENS.has(token)) && !/^\d+$/.test(token));
   return tokens
     .filter((token) => token.length >= 4 || SHORT_DOMAIN_TOKENS.has(token) || !hasLongToken || /\d/.test(token))

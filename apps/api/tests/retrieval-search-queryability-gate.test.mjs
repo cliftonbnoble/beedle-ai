@@ -34,7 +34,7 @@ test("lexical and vector candidate paths use bounded indexed recall and active r
   assert.match(indexed, /m\.source_kind='retrieval'[\s\S]*a\.chunk_id=m\.chunk_id AND a\.active=1/);
   assert.match(indexed, /b\.lexicalRank-a\.lexicalRank/);
   assert.match(indexed, /d\.author_name AS authorName/);
-  assert.match(fts, /FROM retrieval_search_chunks rs[\s\S]*AND rs\.chunk_id IN \(\$\{placeholders\}\)/);
+  assert.match(fts, /FROM json_each\(\?\) AS ids[\s\S]*CROSS JOIN retrieval_search_chunks rs[\s\S]*AND rs\.chunk_id = ids\.value[\s\S]*AND rs\.active = 1/);
 });
 
 test("runtime ranking applies low-signal structural guards for non-structural intents", async () => {

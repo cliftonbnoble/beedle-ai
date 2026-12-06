@@ -26,6 +26,14 @@ test('H2 & Claude B3: meaningfulLexicalTokens retains 3-letter domain terms whil
   for (const filler of ['you', 'get', 'any', 'due', 'out']) {
     assert.ok(!depositTokens.includes(filler), `must exclude generic 3-letter filler "${filler}"`);
   }
+
+  // Codex re-review P2 #3: filler-only queries must also be excluded when searched alone
+  for (const filler of ['you', 'get', 'new', 'any', 'all', 'due']) {
+    assert.deepEqual(meaningfulLexicalTokens(filler), [], `filler-only query "${filler}" must return empty lexical tokens`);
+  }
+  for (const domain of ['rat', 'dog', 'bed', 'bug', 'hot', 'dbi', 'nov', 'omi', 'awe', 'hud', 'adu', 'sro']) {
+    assert.deepEqual(meaningfulLexicalTokens(domain), [domain], `domain 3-letter query "${domain}" must be retained`);
+  }
 });
 
 test('H3 & Codex P2 #10: tokenSurfaceVariants covers legal morphology without nonsense plurals or opposite habitability findings', () => {

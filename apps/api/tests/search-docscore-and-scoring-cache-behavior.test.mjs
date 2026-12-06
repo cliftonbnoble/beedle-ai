@@ -139,7 +139,7 @@ test("Claude B4: emitted documentScore is partition-independent even when anothe
   );
 });
 
-test("Claude H9: applyLowSignalStructuralGuard bounds low-signal caption rows to at most 8 even at limit 200", () => {
+test("Claude H9 & Codex P2 #2: caption cap holds on short substantive sets and after global shard merge", () => {
   const context = {
     query: "mold repair",
     retrievalQuery: "mold repair",
@@ -150,17 +150,45 @@ test("Claude H9: applyLowSignalStructuralGuard bounds low-signal caption rows to
   };
   context.derived = buildQueryDerivedContext(context);
 
-  const captionRows = Array.from({ length: 15 }, (_, i) => ({
+  const captionRows = Array.from({ length: 30 }, (_, i) => ({
     row: { ...makeRow(`cap_${i}`, "2024-01-01", "Caption text"), sectionLabel: "Caption" },
-    diagnostics: makeDiagnostics(0.9 - i * 0.01)
+    diagnostics: makeDiagnostics(0.95 - i * 0.005)
   }));
-  const substantiveRows = Array.from({ length: 15 }, (_, i) => ({
+  const substantiveRows = Array.from({ length: 3 }, (_, i) => ({
     row: { ...makeRow(`sub_${i}`, "2024-01-01", "Conclusions text"), sectionLabel: "Conclusions of Law" },
     diagnostics: makeDiagnostics(0.7 - i * 0.01)
   }));
 
+  // Short substantive set (3 substantive + 30 captions): must cap at 8 captions (11 total), never padding page 1 to 17 captions
   const guarded = applyLowSignalStructuralGuard([...captionRows, ...substantiveRows], context, 200);
   const first20Captions = guarded.slice(0, 20).filter((item) => item.row.sectionLabel === "Caption").length;
-  assert.equal(first20Captions, 8, "Page 1 must cap low-signal caption rows at 8 rather than 20");
-  assert.equal(guarded.length, 30, "All 30 rows remain available across pagination");
+  assert.equal(first20Captions, 8, "Page 1 must cap low-signal caption rows at 8 even when substantive matches run out");
+  assert.equal(guarded.length, 11, "Short page returns all 3 substantive rows plus at most 8 captions");
+
+  // Multi-shard merge: 2 shards each returning 10 higher-scoring captions + 10 substantive rows must cap merged captions at 8
+  const mkResult = (id, score, sectionLabel) => ({
+    documentId: id,
+    title: id,
+    citation: id,
+    decisionDate: "2024-01-01",
+    score,
+    snippet: "text",
+    matchedPassage: { sectionLabel }
+  });
+  const shard1 = {
+    results: [
+      ...Array.from({ length: 10 }, (_, i) => mkResult(`s1_cap_${i}`, 0.99 - i * 0.001, "Caption")),
+      ...Array.from({ length: 10 }, (_, i) => mkResult(`s1_sub_${i}`, 0.7 - i * 0.001, "Conclusions of Law"))
+    ]
+  };
+  const shard2 = {
+    results: [
+      ...Array.from({ length: 10 }, (_, i) => mkResult(`s2_cap_${i}`, 0.985 - i * 0.001, "Caption")),
+      ...Array.from({ length: 10 }, (_, i) => mkResult(`s2_sub_${i}`, 0.69 - i * 0.001, "Findings of Fact"))
+    ]
+  };
+  const merged = mergePartitionSearchResults([shard1, shard2]);
+  const mergedPage1Captions = merged.slice(0, 20).filter((row) => row.matchedPassage.sectionLabel === "Caption").length;
+  assert.equal(mergedPage1Captions, 8, "Global shard merge must keep page 1 captions capped at 8");
+  assert.equal(merged.length, 28, "Merged list keeps all 20 substantive rows plus at most 8 captions");
 });

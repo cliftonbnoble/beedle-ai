@@ -37,12 +37,20 @@ test("Codex P2 #10 & Claude B3: highlighter does not mark habitable for uninhabi
   });
   const mod = { exports: {} };
   new Function("exports", "module", outputText)(mod.exports, mod);
-  const { searchIrregularTokenVariants } = mod.exports;
+  const { searchIrregularTokenVariants, SHORT_SEARCH_DOMAIN_TOKENS, SHORT_SEARCH_FILLER_TOKENS } = mod.exports;
 
   assert.ok(!searchIrregularTokenVariants.uninhabitable.includes("habitable"));
   assert.ok(!searchIrregularTokenVariants.habitable.includes("uninhabitable"));
   assert.ok(searchIrregularTokenVariants.uninhabitable.includes("habitability"));
 
+  // Codex re-review P2 #3: shared filler denylist and domain allowlist exclude filler-only queries
+  for (const filler of ["you", "get", "new", "any", "all", "due"]) {
+    assert.ok(SHORT_SEARCH_FILLER_TOKENS.includes(filler), `shared filler list must contain "${filler}"`);
+    assert.ok(!SHORT_SEARCH_DOMAIN_TOKENS.includes(filler), `shared domain list must not contain "${filler}"`);
+  }
+
   const highlightSrc = await fs.readFile(path.resolve(process.cwd(), "src/app/search/highlighting.tsx"), "utf8");
-  assert.match(highlightSrc, /SHORT_HIGHLIGHT_DOMAIN_TOKENS/);
+  assert.match(highlightSrc, /SHORT_SEARCH_DOMAIN_TOKENS/);
+  assert.match(highlightSrc, /SHORT_SEARCH_FILLER_TOKENS/);
+  assert.match(highlightSrc, /!SHORT_HIGHLIGHT_FILLER_TOKENS\.has\(term\.toLowerCase\(\)\)/);
 });

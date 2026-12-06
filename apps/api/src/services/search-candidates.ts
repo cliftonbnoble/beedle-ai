@@ -1485,7 +1485,6 @@ export function applyLowSignalStructuralGuard(
   const boundedLowSignalLimit = Math.min(8, maxLowSignalInTop);
   let lowSignalCount = 0;
   const preferred: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
-  const overflow: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
 
   for (const candidate of rows) {
     const lowSignal = isLowSignalStructuralChunkType(candidate.row.sectionLabel || "");
@@ -1496,10 +1495,10 @@ export function applyLowSignalStructuralGuard(
     if (lowSignalCount < boundedLowSignalLimit) {
       preferred.push(candidate);
       lowSignalCount += 1;
-      continue;
     }
-    overflow.push(candidate);
   }
 
-  return [...preferred, ...overflow].slice(0, limit);
+  // When substantive matches run out, return a shorter list capped at boundedLowSignalLimit
+  // captions rather than padding page 1 with excess low-signal caption rows.
+  return preferred.slice(0, limit);
 }

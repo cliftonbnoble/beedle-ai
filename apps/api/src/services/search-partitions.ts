@@ -9,6 +9,7 @@ import { searchSessionPolicy } from './search-sessions';
 import { buildSearchScope, requestedIndexCodeFilters } from './search-filter-policy';
 import { hasAnyExactIndexCodeCoverage } from './search-scope-repository';
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from './search-scoring';
+import { isLowSignalStructuralChunkType } from './search-evidence-policy';
 import { phraseConceptVariantsForToken } from './search-concepts';
 import { STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
 import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contract.mjs';
@@ -35,17 +36,36 @@ const dispositionTerms: Record<AssistantDiscoveryDisposition,string[]> = {
 // Every selected database must finish successfully. A failed partition is never
 // presented as an empty result. The merge is deterministic, independent of I/O
 // completion order, and explicitly versioned separately from single-DB ranking.
-export function mergePartitionSearchResults(snapshots:Snapshot[], preference?:ReadonlyMap<string,number>) {
+export function mergePartitionSearchResults(
+  snapshots:Snapshot[],
+  preference?:ReadonlyMap<string,number>,
+  options?:{preserveLowSignalOrder?:boolean}
+) {
   const results=snapshots.flatMap(snapshot=>snapshot.results);
   const identities=new Set<string>();
   for(const row of results){
     if(identities.has(row.documentId))throw new SearchIndexUnavailableError('Restored corpus contains overlapping document identities.');
     identities.add(row.documentId);
   }
-  return results.sort((a,b)=>(preference?.get(b.documentId)??0)-(preference?.get(a.documentId)??0)
+  const sorted=results.sort((a,b)=>(preference?.get(b.documentId)??0)-(preference?.get(a.documentId)??0)
     ||b.score-a.score
     ||(b.decisionDate??'').localeCompare(a.decisionDate??'')
-    ||a.documentId.localeCompare(b.documentId)).slice(0,searchSessionPolicy.maxResults);
+    ||a.documentId.localeCompare(b.documentId));
+  if(options?.preserveLowSignalOrder)return sorted.slice(0,searchSessionPolicy.maxResults);
+  const maxLowSignal=8;
+  let lowSignalCount=0;
+  const guarded:typeof sorted=[];
+  for(const row of sorted){
+    if(!isLowSignalStructuralChunkType(row.matchedPassage?.sectionLabel??'')){
+      guarded.push(row);
+      continue;
+    }
+    if(lowSignalCount<maxLowSignal){
+      guarded.push(row);
+      lowSignalCount+=1;
+    }
+  }
+  return guarded.slice(0,searchSessionPolicy.maxResults);
 }
 
 const quoteSubstring = (value:string) => '"'+value.replaceAll('"','""')+'"';
@@ -230,5 +250,8 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     if(prioritized.has(row.documentId))preference.set(row.documentId,2);
     else if(assistantDisposition && row.topicalRank!=null)preference.set(row.documentId,1);
   }
-  return {snapshots,results:mergePartitionSearchResults(snapshots,preference)};
+  const preserveLowSignalOrder=input.queryType==='citation_lookup'
+    || input.queryType==='party_name'
+    || /appearance|appearances|caption|questions presented|parties/i.test(input.query);
+  return {snapshots,results:mergePartitionSearchResults(snapshots,preference,{preserveLowSignalOrder})};
 }

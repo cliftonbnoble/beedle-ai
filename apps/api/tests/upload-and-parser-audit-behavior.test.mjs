@@ -72,16 +72,43 @@ test("H15: Back to Beedle AI resolves to configured site origin and /dashboard r
   const redirect = await gateway.fetch(new Request(origin + "/dashboard"), env, access());
   assert.equal(redirect.status, 302);
   assert.equal(redirect.headers.get("location"), "https://beedle-ai.pages.dev/dashboard");
+
+  // Codex re-review P2 #4: when APP_SITE_ORIGIN is omitted, omit the Back link so no 404 link is rendered
+  const envNoOrigin = { ...env, APP_SITE_ORIGIN: undefined };
+  const pageNoOrigin = await gateway.fetch(new Request(origin + "/ingest/upload"), envNoOrigin, access());
+  assert.equal(pageNoOrigin.status, 200);
+  const htmlNoOrigin = await pageNoOrigin.text();
+  assert.doesNotMatch(htmlNoOrigin, /Back to Beedle AI/);
+  assert.doesNotMatch(htmlNoOrigin, /href="\/dashboard"/);
+  const missingDashboard = await gateway.fetch(new Request(origin + "/dashboard"), envNoOrigin, access());
+  assert.equal(missingDashboard.status, 404);
 });
 
-test("H16 & M11 & Codex P2 #5/#6: batch client avoids blocking native required, preserves slot on unreadable 4xx, and flags incomplete batches", () => {
+test("H16 & M11 & Codex P2 #5/#6/#1: batch client requires pre_admission_rejected code before clearing slot", async () => {
   assert.match(corpusUploadBatchClient, /setAttribute\('aria-required', 'true'\)/);
   assert.doesNotMatch(corpusUploadBatchClient, /input\.required\s*=/);
-  assert.match(corpusUploadBatchClient, /if \(result && typeof result\.error === 'string' && result\.error\.trim\(\)\)/);
+  assert.match(
+    corpusUploadBatchClient,
+    /if \(result && result\.code === 'pre_admission_rejected' && typeof result\.error === 'string' && result\.error\.trim\(\)\)/
+  );
   assert.match(corpusUploadBatchClient, /row\.slot = null;\s*change\(row, 'queued'/);
   assert.match(corpusUploadBatchClient, /readJsonSafe/);
   assert.match(corpusUploadBatchClient, /hasIncomplete/);
   assert.doesNotThrow(() => new Function(`(${corpusUploadBatchClient})`));
+
+  // Verify handleMultipartUpload stamps code: "pre_admission_rejected" on real pre-admission 400 validation errors
+  const { handleMultipartUpload } = loadTs("src/routes/ingest.ts");
+  const badForm = new FormData();
+  const res = await handleMultipartUpload(
+    new Request("https://upload.example.test/ingest/decision-upload", { method: "POST", body: badForm }),
+    async () => {
+      assert.fail("must reject before upload callback");
+    },
+    "decision_docx"
+  );
+  assert.equal(res.status, 400);
+  const body = await res.json();
+  assert.equal(body.code, "pre_admission_rejected");
 });
 
 test("H5 & Codex P2 #9 / Claude H5: parser recovers ORDER: and DOCX run-merged headings without splitting ORDERED/WORK ORDER/ORDINANCE/RULES", () => {

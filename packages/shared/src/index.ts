@@ -4,7 +4,14 @@ import { assistantContextLimits, assistantQuestionError } from "./assistant-cont
 export { assistantContextLimits, assistantQuestionError, assistantContextWindow, boundAssistantRetrievalQuery } from "./assistant-context";
 import { canonicalIndexCodeOptions } from "./index-codes";
 export { canonicalIndexCodeOptions, type CanonicalIndexCodeOption } from "./index-codes";
-export { conceptVariantsForToken, searchConceptVariantRules, searchIrregularTokenVariants, type SearchConceptVariantPurpose } from "./search-concepts";
+export {
+  conceptVariantsForToken,
+  searchConceptVariantRules,
+  searchIrregularTokenVariants,
+  SHORT_SEARCH_DOMAIN_TOKENS,
+  SHORT_SEARCH_FILLER_TOKENS,
+  type SearchConceptVariantPurpose
+} from "./search-concepts";
 
 export function knownCalendarDate(value:unknown):string|null {
  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith("0000"))return null;

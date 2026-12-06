@@ -742,24 +742,21 @@ export async function fetchChunksByIds(
   params: Array<string | number>,
   includeParagraphEnd = false
 ): Promise<ChunkRow[]> {
-  if (chunkIds.length === 0) return [];
-  if (chunkIds.length > maxSqliteIdBatchSize) {
+  const uniqueChunkIds = Array.from(new Set(chunkIds));
+  if (uniqueChunkIds.length === 0) return [];
+  if (uniqueChunkIds.length > maxSqliteIdBatchSize) {
     const out: ChunkRow[] = [];
-    for (let index = 0; index < chunkIds.length; index += maxSqliteIdBatchSize) {
-      const batch = chunkIds.slice(index, index + maxSqliteIdBatchSize);
+    for (let index = 0; index < uniqueChunkIds.length; index += maxSqliteIdBatchSize) {
+      const batch = uniqueChunkIds.slice(index, index + maxSqliteIdBatchSize);
       out.push(...(await fetchChunksByIds(env, batch, where, params, includeParagraphEnd)));
     }
     return out;
   }
-  // CROSS JOIN is SQLite's join-order pin: the chunk table (entered via the selective id
-  // IN-list, a per-id PK lookup) must drive, with documents probed per matched row. Left as a
-  // plain JOIN, the planner drove from documents (~13k decision rows) and walked EVERY chunk of
-  // every document per batch — measured 24.5s on production D1 and reproduced at 29.9s locally;
-  // pinned, the same batch answers in milliseconds.
-  const placeholders = chunkIds.map(() => "?").join(",");
-  try {
-    const rows = await env.DB.prepare(
-    `SELECT
+  // Drive from json_each(?) over the chunk-id array so N chunk IDs consume only 1 SQL bind per
+  // arm (staying well under D1's 100-bind ceiling even with wide filter scopes) while keeping
+  // CROSS JOIN pinned to PK/index lookups on document_chunks and retrieval_search_chunks.
+  const idsJson = JSON.stringify(uniqueChunkIds);
+  const documentArmSql = `SELECT
       c.id as chunkId,
       d.id as documentId, d.document_revision as documentRevision, d.retrieval_revision as retrievalRevision,
       d.title,
@@ -778,14 +775,12 @@ export async function fetchChunksByIds(
       c.chunk_text as chunkText,
       c.created_at as createdAt,
       ${trustLabelSql()} as isTrustedTier
-     FROM document_chunks c
+     FROM json_each(?) AS ids
+     CROSS JOIN document_chunks c
      CROSS JOIN documents d ON d.id = c.document_id
      ${where}
-     AND c.id IN (${placeholders})
-
-     UNION ALL
-
-     SELECT
+     AND c.id = ids.value`;
+  const retrievalArmSql = `SELECT
       rs.chunk_id as chunkId,
       d.id as documentId, d.document_revision as documentRevision, d.retrieval_revision as retrievalRevision,
       d.title,
@@ -804,43 +799,35 @@ export async function fetchChunksByIds(
       rs.chunk_text as chunkText,
       rs.created_at as createdAt,
       ${trustLabelSql()} as isTrustedTier
-     FROM retrieval_search_chunks rs
+     FROM json_each(?) AS ids
+     CROSS JOIN retrieval_search_chunks rs
      CROSS JOIN documents d ON d.id = rs.document_id
      ${where}
-     AND rs.active = 1
-     AND rs.chunk_id IN (${placeholders})`
-    )
-      .bind(...params, ...chunkIds, ...params, ...chunkIds)
+     AND rs.chunk_id = ids.value
+     AND rs.active = 1`;
+  // If a very wide filter scope would push the double-bound UNION ALL close to D1's 100-bind
+  // limit, execute each arm separately so active retrieval_search_chunks are never dropped.
+  if (params.length * 2 + 2 > 98) {
+    try {
+      const [docRows, retRows] = await Promise.all([
+        env.DB.prepare(documentArmSql).bind(idsJson, ...params).all<ChunkRow>(),
+        env.DB.prepare(retrievalArmSql).bind(idsJson, ...params).all<ChunkRow>().catch(() => ({ results: [] as ChunkRow[] }))
+      ]);
+      return [...(docRows.results ?? []), ...(retRows.results ?? [])];
+    } catch (error) {
+      if (isRetryableSearchError(error)) return [];
+      throw error;
+    }
+  }
+  try {
+    const rows = await env.DB.prepare(`${documentArmSql}\n\n     UNION ALL\n\n     ${retrievalArmSql}`)
+      .bind(idsJson, ...params, idsJson, ...params)
       .all<ChunkRow>();
     return rows.results ?? [];
   } catch {
     try {
-      const rows = await env.DB.prepare(
-        `SELECT
-          c.id as chunkId,
-          d.id as documentId, d.document_revision as documentRevision, d.retrieval_revision as retrievalRevision,
-          d.title,
-          d.citation,
-          d.author_name as authorName,
-         d.decision_date as decisionDate,
-          d.file_type as fileType,
-          d.source_r2_key as sourceFileRef,
-          d.source_link as sourceLink,
-          d.index_codes_json as indexCodesJson,
-          d.rules_sections_json as rulesSectionsJson,
-          d.ordinance_sections_json as ordinanceSectionsJson,
-          c.section_label as sectionLabel,
-          c.paragraph_anchor as paragraphAnchor${includeParagraphEnd ? ", c.paragraph_anchor_end as paragraphAnchorEnd" : ""},
-          c.citation_anchor as citationAnchor,
-          c.chunk_text as chunkText,
-          c.created_at as createdAt,
-          ${trustLabelSql()} as isTrustedTier
-         FROM document_chunks c
-         CROSS JOIN documents d ON d.id = c.document_id
-         ${where}
-         AND c.id IN (${placeholders})`
-      )
-        .bind(...params, ...chunkIds)
+      const rows = await env.DB.prepare(documentArmSql)
+        .bind(idsJson, ...params)
         .all<ChunkRow>();
       return rows.results ?? [];
     } catch (error) {

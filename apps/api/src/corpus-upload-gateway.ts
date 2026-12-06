@@ -21,11 +21,11 @@ const approvalPath = /^\/ingest\/requests\/[a-f0-9]{64}\/(?:approval|publication
 const reviewPath = /^\/ingest\/review\/[a-f0-9]{64}$/;
 const privateHeaders = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
 
-function dashboardHrefForGateway(env: UploadGatewayEnv): string {
+function dashboardHrefForGateway(env: UploadGatewayEnv): string | null {
     if (env.APP_SITE_ORIGIN && /^https?:\/\//i.test(env.APP_SITE_ORIGIN)) {
         return `${env.APP_SITE_ORIGIN.replace(/\/+$/, '')}/dashboard`;
     }
-    return '/dashboard';
+    return null;
 }
 
 export default {
@@ -52,7 +52,7 @@ export default {
             if (session) return new Response(null, { status: 204, headers: privateHeaders });
             if (dashboard) {
                 const backHref = dashboardHrefForGateway(env);
-                if (backHref !== '/dashboard') {
+                if (backHref) {
                     return new Response(null, { status: 302, headers: { ...privateHeaders, Location: backHref } });
                 }
                 return json({ error: 'Not found' }, { status: 404, headers: privateHeaders });

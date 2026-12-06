@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { loadTs } from "./helpers/load-ts.mjs";
 import { memoryD1 } from "./helpers/d1-memory.mjs";
 
-const { assistantEvidence, parseAssistantClaims } = loadTs("src/services/assistant-evidence.ts");
+const { assistantEvidence, assistantQuoteChoices, parseAssistantClaims, validateAssistantQuoteClaims } = loadTs(
+  "src/services/assistant-evidence.ts"
+);
 const { callAssistantModel, runAssistantChat } = loadTs("src/services/assistant-chat.ts");
 
 function makeDecision(id, text, citation = `T19${id}`) {
@@ -235,4 +237,77 @@ test("M10: reserveComputeBudget quota failure degrades to grounded fallback inst
   } finally {
     sqlite.close();
   }
+});
+
+test("Codex re-review P1 #1 & #2: legal provisions cannot become currency and unrelated sentence negation cannot flip obligations", () => {
+  // P1 #1: Rule 6.10(a)(1) must NEVER authorize a $6.10 or 6.10 dollars award on either parse or quote-selection path
+  const ruleQuote = "The Board awarded the tenant a refund under Rule 6.10(a)(1).";
+  const ruleRows = [makeDecision("rule1", ruleQuote, "T220001")];
+  const ruleEvidence = assistantEvidence(ruleRows);
+  const ruleChoices = assistantQuoteChoices(ruleEvidence);
+  assert.equal(ruleChoices.length, 1);
+
+  for (const badClaim of [
+    "The Board awarded the tenant a refund of $6.10.",
+    "The Board awarded the tenant a refund of 6.10 dollars."
+  ]) {
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({ claims: [{ text: badClaim, evidence: [{ quoteId: ruleChoices[0].quoteId }] }] }),
+          ruleChoices,
+          ruleEvidence,
+          ruleRows
+        ),
+      /unmatched_number_or_provision/,
+      `quote-selection path must reject "${badClaim}"`
+    );
+  }
+
+  // P1 #2: An unrelated negative sentence ("The tenant did not attend the hearing.") must NOT flip a positive obligation
+  const qRequired = "The landlord was required to refund the tenant.";
+  const qAbsent = "The tenant did not attend the hearing.";
+  const combinedRows = [makeDecision("pol1", `${qRequired} ${qAbsent}`, "T220002")];
+  const combinedEvidence = assistantEvidence(combinedRows);
+  const combinedChoices = assistantQuoteChoices(combinedEvidence);
+  assert.equal(combinedChoices.length, 2);
+
+  assert.throws(
+    () =>
+      validateAssistantQuoteClaims(
+        JSON.stringify({
+          claims: [
+            {
+              text: "The landlord was not required to refund the tenant.",
+              evidence: [{ quoteId: combinedChoices[0].quoteId }, { quoteId: combinedChoices[1].quoteId }]
+            }
+          ]
+        }),
+        combinedChoices,
+        combinedEvidence,
+        combinedRows
+      ),
+    /possible_contradiction/
+  );
+
+  // Single compound sentence with opposing clause polarities must also reject obligation flip
+  const compoundQuote = "The landlord was required to refund the tenant, and the tenant did not attend the hearing.";
+  const compoundRows = [makeDecision("pol2", compoundQuote, "T220003")];
+  const compoundEvidence = assistantEvidence(compoundRows);
+  assert.throws(
+    () =>
+      parseAssistantClaims(
+        JSON.stringify({
+          claims: [
+            {
+              text: "The landlord was not required to refund the tenant.",
+              evidence: [{ sourceId: "S1", quote: compoundQuote }]
+            }
+          ]
+        }),
+        compoundEvidence,
+        compoundRows
+      ),
+    /possible_contradiction/
+  );
 });

@@ -1,88 +1,52 @@
-# Adversarial Code Review Prompt for Codex & Claude (`main..new-style`)
+# Final Verification Prompt for Codex (`main..new-style`)
 
-Copy and paste the prompt below directly into **Codex** (or **Claude**) in `/Users/cliftonnoble/Code/beedle-ai` on branch `new-style`.
+Copy and paste the prompt below directly into **Codex** in `/Users/cliftonnoble/Code/beedle-ai` on branch `new-style`.
 
 ---
 
 ## Prompt
 
 ```text
-You are conducting a ruthless, adversarial senior staff-engineer re-review of branch `new-style` against local `main` (`17ed070`) in `/Users/cliftonnoble/Code/beedle-ai`.
+You are conducting the final adversarial re-review of branch `new-style` against local `main` (`17ed070`) in `/Users/cliftonnoble/Code/beedle-ai`.
 
-An earlier review at `c6570a2` returned **No-Ship** with 4 P1 blockers, 6 P2 edge-case findings (Codex), plus additional search/recall/performance/grounding findings (Claude). Every one of those findings has since been remediated in commits `dff9426`, `d2b4660`, and `33f6b96` (plus this prompt update). Your job is to independently re-verify every single prior finding, run the full verification suite, test adversarial edge cases yourself, and hunt for any remaining or newly introduced bugs before we decide whether to merge `new-style` into `main`.
+Your previous review at `6798782` passed all 12 verification commands and verified fixes for most earlier issues, but returned **No-Ship** due to **3 P1 blockers** and **4 P2 edge-case risks**. Every single one of those 7 findings has now been fixed and covered with direct regression tests on `new-style`.
+
+Your job is to independently re-run your exact reproducers for all 3 P1s and 4 P2s, run the full 12-command verification suite, confirm zero regressions on previously passing checks, and issue a final **Ship / No-Ship** verdict for merging `new-style` into `main`.
 
 ### Hard Operational Constraints
-Beedle AI searches and analyzes 14,000+ San Francisco Rent Board court decisions stored across 32 D1 partitions (`apps/api`, Cloudflare Workers) with a Next.js 15 frontend (`apps/web`) and shared packages (`packages/shared`, `packages/prompts`).
-
-Every change on `new-style` must preserve:
 1. **Zero downtime & zero schema migrations**: No D1 DDL migrations, no FTS5 table rebuilds, and no offline re-ingestion/re-embedding of the 14,000+ corpus.
-2. **Strict security, grounding & platform invariants**: Cloudflare Access operator gates, strict Assistant citation/polarity/disposition grounding, D1's 100-bind parameter ceiling, Worker CPU/work-budget caps, and no external webfont downloads (`system-ui` only).
-3. **Untouched local user files**: `.gitignore` and `docs/engineering-handoff/` are pre-existing local items and must remain uncommitted/untouched.
+2. **Untouched local user files**: `.gitignore` and `docs/engineering-handoff/` remain uncommitted/untouched.
 
-### Full Commit History on `new-style` (`git log main..HEAD --oneline`)
-1. `5ce223b` — Visual polish across Uploads, Search, Assistant, and Decision Reader (warm-parchment + navy/indigo + gold palette; `.section-card` padding fix; cleaner cards/layout without altering API contracts).
-2. `a7e38d4` — **C1**: Partitioned discovery & browse stopword stripping + BM25 co-occurrence ranking (`search-partitions.ts`, `search-browse.ts`).
-3. `1943df9` — **C2**: Whole-word judge alias boundaries in `judges.ts` to prevent substring hijacking (`"name"` -> `"Harrison Nam"`, `"limits"` -> `"Deborah K. Lim"`).
-4. `a7d27df` — **H4**: Anchored 50+ ungrouped/malformed alternation word-boundary regexes across search services.
-5. `32fa13b` — **C4/C3/H1/M1/M3/M8**: Stopped single-topic query expansion hijacking on multi-concept queries, fixed FTS-row count vector-skip bug (`phraseFtsRowCount`), cleaned lexical normalization and recall paths.
-6. `14d8359` — **C5/L1/M9**: Propagated `documentScore` to emitted `score`, removed client-side page re-sorting in `apps/web/src/app/search/page.tsx`, cached pre-scored chunk diagnostics in `buildDecisionScopedCandidates`, and tie-broke equal scores by `decisionDate DESC`.
-7. `67e4262` — **H2/H3/H10/L2/L3**: Added 3-letter domain token support, trigram guard for 2-char queries (`UD`, `AC`), zero-downtime legal morphology (`packages/shared/src/search-concepts.ts`), word-boundary snippets without `retrievalQuery` bleed, `repairDisplayText` prose-corruption fixes, and `friendlySectionLabel(...)` card eyebrows.
-8. `9068406` — **H7/H8/H9/M5/M6/M7**: Judge alias SQL matching, aligned `hasAnyExactIndexCodeCoverage` with `buildSearchScope`, raised single-DB `diversify`/`applyLowSignalStructuralGuard` cap to 200 and fallback hydration cap to 60, tightened `decisionSeries` `d.title` fallback, stopped `relaxedLegacyPestParsed` from stripping explicit `G44`/`G76` filters under exact coverage, and added `chunk_type` to `activeStructuredFilterKinds`.
-9. `e992191` — **C6/H11**: Fixed cardinal-quantity ordinal hijacking (`"Show me 2 cases about mold"`) and standalone hypothetical pronoun misrouting; fixed `alignAssistantExcerpt` ellipsis stripping.
-10. `fe9b6ce` — **H12/H13/H14/M10/M12**: Hardened `parseAssistantClaims` (`Case No.`/`Unit No.` guard, numeric equivalence `$50`==`$50.00` / `$1,000.00`==`$1000` / `37.9(a)(1)`->`37.9`), allowed `extensionConsiderations`/`timingIssue`/`mixedExpenses` to fall through to `callAssistantModel` on non-empty grounded evidence, fixed cross-document metadata spread in `assistant-passages.ts`, moved `reserveComputeBudget` inside `try/catch`, raised portal body limit to 128 KB, added paragraph `id` anchors + truncation notice in `assistant-decision-reader.ts`, fixed `case-assistant.ts` multi-index-code passing, and added 55 s `AbortController` timeout on Assistant web requests.
-11. `8068aa1` — **C7/H15/H16/H17/M11/H5**: Scoped `UPLOADS_ENABLED !== 'true'` pause to new uploads (`/ingest/decision-upload`, `/ingest/upload-key`) while preserving existing draft review/approval; fixed `"Back to Beedle AI"` + `/dashboard` redirect; unlocked metadata fields on confirmed 4xx validation rejections with `readJsonSafe`; checked shard capacity in `/ingest/upload-key`; classified Cloudflare Access opaque redirects as `403 Operator access required`; anchored `parser.ts` `expandEmbeddedHeadings` forward-only.
-12. `c6570a2` — Initial review prompt.
-13. `dff9426` — **Remediation (Assistant)**: Restored strict full-evidence polarity (`negative(claim.text) !== negative(quotes)`), removed blanket outcome-verb equivalence, removed the `positiveExample` bypass while keeping multi-example support via `completeAssistantComparison`, and restored standalone numeric (`2`, `What about 2?`) + short contextual `it` follow-ups (`Is it valid?`, `Did the landlord ever fix it?`, `Did the tenant pay it?`).
-14. `d2b4660` — **Remediation (Search, Uploads & Parser)**: Single JSON-array bind for multi-alias judge filters (`IN (SELECT lower(value) FROM json_each(?))`) with consistent honorific aliases across all selection sizes; curated `SHORT_DOMAIN_TOKENS` allowlist; separated `uninhabitable` and `habitable` in `search-concepts.ts`; partition-independent `baseDocScore` emission; page-1 low-signal caption cap of 8; tightened `COMPETING_LEGAL_TOPIC_PATTERN`; anchored `search-fts.ts:1030`; `indexCodeOperator: "or"` in `case-assistant.ts`; non-blocking `aria-required="true"` + preserving `row.slot` on unreadable 4xx bodies; removed hardcoded `workers.dev` origin fallback; recovered colon-delimited (`ORDER: ...`) and DOCX run-merged headings in `parser.ts`; documented `search-boundary-parity.json` deltas.
-15. `33f6b96` — **Hot-Loop `scoreRow` Optimization**: Memoized `queryLexicalTokens` and strict subset check (`queryLexicalTokens` & `phraseTokens` ⊆ `retrievalLexicalTokens`) once per search in `search-query-analysis.ts` and short-circuited zero-hit expanded rows in `search-ranking.ts` with 100% score parity.
+### What Changed Since `6798782` (Fix 13)
+1. **P1 #1 (Legal provision becoming currency)** — `apps/api/src/services/assistant-evidence.ts`:
+   - Separated `sourceCurrencies` (`$amount` / `amount dollars` from `quotes` only), `sourceNumbers`, and `sourceProvisionBases` (`6.10` from `Rule 6.10(a)(1)`).
+   - Every currency claim (`$6.10`, `6.10 dollars`) is now strictly validated against `sourceCurrencies` (never against `sourceProvisionBases` or plain `sourceNumbers`), while `$50` <-> `$50.00` and `$1,000.00` <-> `$1000` equivalence still passes.
+2. **P1 #2 (Negation from unrelated sentence flipping obligation)** — `apps/api/src/services/assistant-evidence.ts`:
+   - Replaced whole-quote polarity comparison with clause/sentence-level polarity alignment (`splitPolarityClauses` + `polarityTopicWords`), requiring each claim clause to match the polarity of the highest-overlapping quote clause(s) (rejecting opposing polarities and ambiguous ties).
+3. **P1 #3 (`fetchChunksByIds` crossing D1 100-bind ceiling & dropping active retrieval arm)** — `apps/api/src/services/search-fts.ts`:
+   - Replaced N-placeholder `IN (?, ?, ...)` binds with `FROM json_each(?) AS ids` (1 bind per arm, matching `fetchChunksByDocumentIds`), deduplicating `chunkIds` and keeping the exact J5 + 4-judge + rule + ordinance + fileType + date query at **72 binds** regardless of batch size (1–80 IDs).
+   - Added a split-arm guard when `params.length * 2 + 2 > 98` so even extreme scopes execute both `document_chunks` and `retrieval_search_chunks` (`active = 1`) arms safely under 100 binds without dropping active retrieval chunks.
+4. **P2 #1 (Ambiguous JSON 4xx clearing upload receipt slot)** — `apps/api/src/routes/ingest.ts`, `apps/api/src/corpus-upload-batch-client.ts`:
+   - Stamped `code: "pre_admission_rejected"` on confirmed pre-admission 400/413/415 rejections in `handleMultipartUpload`.
+   - Updated `corpus-upload-batch-client.ts` to clear `row.slot = null` ONLY when `result.code === 'pre_admission_rejected'`; generic/ambiguous JSON 4xx responses (e.g. `422 { error: "Unable to determine the outcome" }`) now retain `row.slot` for receipt reconciliation.
+5. **P2 #2 (8-caption cap on short substantive pages & after global shard merge)** — `apps/api/src/services/search-candidates.ts`, `apps/api/src/services/search-partitions.ts`:
+   - `applyLowSignalStructuralGuard` now caps low-signal caption rows at `boundedLowSignalLimit` (<= 8) without backfilling excess overflow captions onto a short substantive page (3 substantive + 30 captions -> 11 rows total, 8 captions max).
+   - `mergePartitionSearchResults` now enforces the same 8-caption diversity cap globally across merged shard results (preserving structural/citation queries via `preserveLowSignalOrder`).
+6. **P2 #3 (Filler-only queries bypassing 3-letter allowlist)** — `packages/shared/src/search-concepts.ts`, `packages/shared/src/index.ts`, `apps/api/src/services/search-text.ts`, `apps/web/src/app/search/highlighting.tsx`:
+   - Shared `SHORT_SEARCH_DOMAIN_TOKENS` and `SHORT_SEARCH_FILLER_TOKENS` from `@beedle/shared` across both API lexical scoring and web highlighting, excluding generic 3-letter filler (`you`, `get`, `new`, `any`, `all`, `due`, etc.) even when searched alone while retaining all 35 domain terms (`rat`, `dog`, `bed`, `bug`, `hot`, `dbi`, `nov`, `omi`, `awe`, `hud`, `adu`, `sro`, etc.).
+7. **P2 #4 (Omitted `APP_SITE_ORIGIN` rendering 404 Back link)** — `apps/api/src/corpus-upload-gateway.ts`, `apps/api/src/corpus-upload-page.ts`:
+   - `dashboardHrefForGateway` now returns `null` when `APP_SITE_ORIGIN` is omitted, and `corpusUploadPage` omits the `Back to Beedle AI` anchor completely when `backHref` is `null` instead of linking to a 404 `/dashboard`.
 
-See `docs/audit-fixes-2026-12-05.md` for detailed notes and explicitly deferred schema/re-indexing items.
+### Exact Reproducers to Independently Verify
+1. **P1 #1**: Through `validateAssistantQuoteClaims` (quote-selection path) AND `parseAssistantClaims`, give `"The Board awarded the tenant a refund under Rule 6.10(a)(1)."` -> verify `"The Board awarded the tenant a refund of $6.10."` AND `"6.10 dollars"` are **rejected**. Also try `$37.9` from `Ordinance Section 37.9(a)(1)`.
+2. **P1 #2**: Through `validateAssistantQuoteClaims` AND `parseAssistantClaims`, supply `"The landlord was required to refund the tenant."` + `"The tenant did not attend the hearing."` (both as two separate quotes AND as one compound sentence) -> verify `"The landlord was not required to refund the tenant."` is **rejected**. Verify the original neutral-quote inverse (`"not required"` + `"appeared at the hearing"` -> `"required"`) is still **rejected**.
+3. **P1 #3**: Use the exact J5 + 4-judge + rule 6.10 + ordinance 37.9 + `decision_docx` + `fromDate: 1990-01-01` scope with **15, 16, and 30 chunk IDs** in `fetchChunksByIds` under a strict 100-bind D1 guard -> verify bind count stays `<= 100` (72 binds) AND an active-retrieval-only chunk (`retrieval_search_chunks.active = 1`) survives. Also test a >49-param scope to confirm the split-arm branch preserves the active retrieval chunk without exceeding 100 binds.
+4. **P2 #1**: Send a mocked `422 { "error": "Unable to determine the outcome" }` to the upload batch client -> verify `row.slot` is **retained**. Verify a real `handleMultipartUpload` pre-admission 400/413/415 returns `code: "pre_admission_rejected"` and unlocks the row.
+5. **P2 #2**: Test `applyLowSignalStructuralGuard` with 3 substantive rows + 30 captions (verify <= 8 captions in first 20), and test `mergePartitionSearchResults` merging two shards that each have 10 higher-scoring captions + 10 substantive rows (verify <= 8 captions on page 1).
+6. **P2 #3**: Search each of `you`, `get`, `new`, `any`, `all`, `due` **alone** in both API `meaningfulLexicalTokens` and Web `renderHighlightedSearchText` -> verify 0 lexical tokens and 0 highlights, while all 12 domain terms (`rat`, `dog`, `bed`, `bug`, `hot`, `dbi`, `nov`, `omi`, `awe`, `hud`, `adu`, `sro`) still pass.
+7. **P2 #4**: Request `GET /ingest/upload` on `corpus-upload-gateway.ts` with `APP_SITE_ORIGIN` omitted -> verify no `Back to Beedle AI` or `/dashboard` link is rendered.
 
-### Priority 1: Independently Re-Test Every Prior Finding (`c6570a2` -> `HEAD`)
-Do NOT trust our test assertions blindly—run your own independent checks/reproducers for all of these:
-
-1. **Codex P1 #1 (Neutral quote flipping negated obligation)** — `apps/api/src/services/assistant-evidence.ts`:
-   - Supply two quotes from the same decision: `"The landlord was not required to refund the tenant"` + `"The tenant appeared at the hearing."` Verify claim `"The landlord was required to refund the tenant."` is **rejected**.
-   - Also try adversarial multi-sentence polarity mixes (e.g. a quote containing both `"Case No. T123"` and `"not required"`, or a negated claim supported by a positive quote + unrelated negated quote).
-2. **Codex P1 #2 (Procedural dismissal / authorization -> merits denial / award)** — `apps/api/src/services/assistant-evidence.ts`:
-   - With only `"The Board dismissed the tenant petition without prejudice"`, verify `"The Board denied the tenant petition on the merits."` is **rejected**.
-   - With only `"The landlord was authorized to request a rent adjustment"`, verify a claim asserting an **awarded** rent adjustment is **rejected**.
-3. **Codex P1 #3 (Wrong-cause rent reduction slipping through `positiveExample`)** — `apps/api/src/services/assistant-chat.ts`, `assistant-comparison.ts`:
-   - Ask `"Are there cases where rent was reduced for mold?"` with only `"The Board granted a rent reduction for loss of elevator service."` and a model response quoting it verbatim. Verify it is **not** returned as a mold example.
-   - Verify a genuinely grounded multi-case response with 2 distinct qualifying mold rent-reduction decisions still preserves both cases.
-4. **Codex P1 #4 & P2 #7 (D1 100-bind ceiling & monotonic 4->5 judge expansion)** — `apps/api/src/services/search-filter-policy.ts`:
-   - Run the exact failing query: `"rent increase"` with index `J5`, rule `6.10`, ordinance `37.9`, `decision_docx`, start date `1990-01-01`, and judges `René Juárez`, `Deborah K. Lim`, `Erin E. Katayama`, and `Michael J. Berg` (and also with 5+ judges, plus multi-index-code + multi-rule + multi-ordinance + date range).
-   - Measure the **actual bind count of the final double-bound SQL statement** (both `document_chunks` and `retrieval_chunks` arms) and verify it stays safely below D1's 100-bind limit without falling back or dropping the active retrieval-chunk arm.
-   - Verify adding a 5th judge preserves `"Judge Deborah K. Lim"` and every alias matched at 4 judges (monotonic OR filter).
-5. **Codex P2 #5 (Incomplete upload blocking ready files)** — `apps/api/src/corpus-upload-batch-client.ts`:
-   - Select 2 Markdown files, complete row 1's citation & jurisdiction, leave row 2 incomplete, and click `Upload ready files`. Verify row 1 uploads while row 2 stays flagged with missing fields (no native form validation block).
-6. **Codex P2 #6 (Unreadable 4xx discarding upload receipt slot)** — `apps/api/src/corpus-upload-batch-client.ts`:
-   - Return HTTP `400`/`413`/`415`/`422` with a non-JSON / proxy HTML / empty body. Verify `row.slot` (idempotency receipt identity) is **retained** rather than cleared, while a confirmed JSON pre-admission rejection still unlocks the row for editing.
-7. **Codex P2 #8 & Claude H11 (Short follow-ups vs standalone queries)** — `apps/api/src/services/assistant-retrieval-plan.ts`:
-   - After a 2-case response, verify `"2"` and `"What about 2?"` resolve to case 2, and `"Is it valid?"` / `"Did the landlord ever fix it?"` / `"Did the tenant pay it?"` keep the active case.
-   - Verify `"Show me 2 cases about mold"`, `"When tenants report mold, how does the Board compensate them?"`, and `"What happens if a landlord ignores a leak and refuses to fix it?"` still run as standalone searches.
-8. **Codex P2 #9 & Claude H5 (`ORDER:` colon & DOCX run-merged headings)** — `apps/api/src/services/parser.ts`:
-   - Parse `"It was decided. ORDER: The landlord shall refund the tenant."`, `"...2019 CONCLUSIONS OF LAW ..."`, and `"...per month ORDER ..."` — verify each creates its proper section.
-   - Verify `"WORK ORDER"`, `"ORDERED"`, `"RENT STABILIZATION ORDINANCE"`, and `"RULES AND REGULATIONS"` are **not** falsely split.
-9. **Codex P2 #10 & Claude B3 (Opposite habitability highlighting & 3-letter token crowding)** — `packages/shared/src/search-concepts.ts`, `apps/api/src/services/search-text.ts`, `apps/web/src/app/search/highlighting.tsx`:
-   - Search `"uninhabitable"` against `"The unit was habitable."` — verify `"habitable"` is NOT highlighted or treated as a direct match, while `"habitability"` stays available for broad discovery.
-   - Verify generic 3-letter filler (`"you"`, `"get"`, `"new"`, `"any"`, `"all"`, `"due"`) does not enter `meaningfulLexicalTokens` or highlighting, while domain terms (`"rat"`, `"dog"`, `"bed"`, `"bug"`, `"hot"`, `"dbi"`, `"nov"`, `"omi"`, `"awe"`, `"hud"`, `"adu"`, `"sro"`) do.
-10. **Claude B4/B5/B6/H9/M12 & `scoreRow` Perf** — `search-candidates.ts`, `search-query-plan.ts`, `search-query-analysis.ts`, `search-ranking.ts`, `search-fts.ts`, `case-assistant.ts`, `corpus-upload-gateway.ts`:
-    - Verify `documentScore` (`baseDocScore`) is identical for the same decision regardless of what other decisions live on its partition.
-    - Verify page 1 admits at most 8 low-signal caption rows even when `limit=200`.
-    - Verify single-issue curated queries (`"unable to work from home due to construction noise"`, `"barking dog noise"`, `"leaking windows"`, `"porch leak hazard"`) keep their curated expansions while multi-concept queries (`"mold in the window for an eviction"`) still block single-topic hijacking.
-    - Verify `scoreRow`'s zero-hit `userLexical` short-circuit (`queryLexicalSubsetOfRetrieval` checking both `queryLexicalTokens` and `phraseTokens`) is mathematically identical to unoptimized `lexicalScore` on all inputs, including queries with non-allowlist 3-letter words.
-    - Verify `corpus-upload-gateway.ts` has no hardcoded `workers.dev` origin fallback and check the `C7` policy trade-off (`UPLOADS_ENABLED=false` pausing new uploads while allowing review/approval of existing drafts).
-
-### Priority 2: Hunt for Any Remaining or New Issues Across the Full Diff
-Inspect `git diff main..HEAD` broadly for:
-- Any live/local corpus search regressions if a read-only local copy of the 32-shard corpus is available (latency, BM25 discovery work budget, pagination stability, snippet quality, ranking regressions).
-- Any SQL/FTS5 injection, quoting, or special-character crash paths in `search-partitions.ts`, `search-browse.ts`, `search-filter-policy.ts`, or `search-fts.ts`.
-- Any Assistant prompt/grounding/budget/timeout loopholes or XSS/CSP/auth-recovery regressions across `apps/api` and `apps/web`.
-- Any unintended CSS/accessibility/layout regressions on `/dashboard`, `/search`, `/search/decision/[documentId]`, `/case-assistant`, `/uploads`, and `/add-decision`.
-
-### Verification Commands to Run
-Run all of these and report exact pass/fail counts and any warnings:
+### Full Verification Suite to Run
 ```bash
 pnpm typecheck
 pnpm --filter @beedle/api types:check
@@ -99,9 +63,8 @@ NEXT_PUBLIC_APP_ENV=local pnpm --filter @beedle/web build
 ```
 
 ### Output Format
-1. **Verdict**: Clear **Ship** or **No-Ship** for merging `new-style` into `main` under the zero-downtime constraint.
-2. **Status of Prior 10 Codex Findings + Claude Findings**: Concise pass/fail table confirming each reproducer against `HEAD`.
-3. **Blocking / High-Severity Issues** (if any): file, line, exact reproducer, concrete fix.
-4. **Medium / Edge-Case Risks** (if any): file, line, rationale, suggested improvement.
-5. **Verified Strengths & Local Corpus / Test Observations**.
+1. **Verdict**: Clear **Ship** or **No-Ship** for merging `new-style` into `main`.
+2. **Status of the 3 P1s + 4 P2s**: Pass/fail table with exact observed values (bind counts, caption counts, rejection errors).
+3. **Any Remaining / New Issues** (if any): file, line, reproducer, concrete fix.
+4. **Verification Command Results**.
 ```

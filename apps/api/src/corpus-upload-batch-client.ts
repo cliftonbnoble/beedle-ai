@@ -229,15 +229,15 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             } else if (response.status === 409) {
                 change(row, 'conflict', 'The upload conflicts with this receipt. Check the original upload.');
             } else if ([400, 413, 415, 422].includes(response.status)) {
-                if (result && typeof result.error === 'string' && result.error.trim()) {
+                if (result && result.code === 'pre_admission_rejected' && typeof result.error === 'string' && result.error.trim()) {
                     // Confirmed pre-admission validation rejection: release the slot so the operator
                     // can edit the metadata fields inline and resubmit with a fresh upload key.
                     row.slot = null;
                     change(row, 'queued', result.error.slice(0, 300));
                 } else {
-                    // Unreadable error body (e.g., proxy HTML page): keep the receipt key so the
-                    // operator can check whether the server already accepted or rejected the attempt.
-                    change(row, 'pending', 'The upload response could not be read. Check its receipt before retrying.');
+                    // Ambiguous or unreadable 4xx response: keep the receipt key so the operator
+                    // can reconcile whether the server admitted the upload before allocating another.
+                    change(row, 'pending', 'Upload validation outcome could not be confirmed. Check this receipt before retrying.');
                 }
             } else {
                 throw new Error('Upload outcome uncertain');

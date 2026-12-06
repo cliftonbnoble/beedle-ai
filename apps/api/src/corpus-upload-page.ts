@@ -198,13 +198,14 @@ function escapeAttr(value: string) {
     return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
 }
 
-export function corpusUploadPage(enabled: boolean, approvalsEnabled = false, backHref = '/dashboard'): Response {
+export function corpusUploadPage(enabled: boolean, approvalsEnabled = false, backHref: string | null = null): Response {
     const nonce = crypto.randomUUID();
-    const safeBackHref = escapeAttr(/^https?:\/\/|^\//.test(backHref) ? backHref : '/dashboard');
+    const safeBackHref = backHref && /^https?:\/\/|^\//.test(backHref) ? escapeAttr(backHref) : null;
+    const backLinkHtml = safeBackHref ? `<a href="${safeBackHref}">Back to Beedle AI</a>` : '';
     return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Private document intake · Beedle</title><style nonce="${nonce}">${pageStyles}</style></head>
-<body><header><nav aria-label="Private intake"><a href="${safeBackHref}">Back to Beedle AI</a><a href="/ingest/upload">Upload queue</a></nav></header>
+<body><header><nav aria-label="Private intake">${backLinkHtml}<a href="/ingest/upload">Upload queue</a></nav></header>
 <main><noscript><p>Turn on JavaScript to use private document intake.</p></noscript>
 <section id="upload" class="card upload" hidden aria-labelledby="upload-title">
     <h1 id="upload-title">Upload decisions</h1><p class="subtle">Add the details for each file, then send the queue. Drafts stay private until a separate publication is approved.</p>

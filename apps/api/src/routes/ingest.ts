@@ -5,7 +5,7 @@ import { documentApprovalSchema } from "@beedle/shared";
 import { fileTypeSchema, ingestDocumentSchema, ingestDocumentMetadataSchema } from "@beedle/shared";
 import { ingestDocument, ingestDocumentBytes, approveDecision } from "../services/ingest";
 import { readLimitedFormData } from "../lib/multipart";
-import { readJson, json, toErrorResponse, RequestValidationError } from "../lib/http";
+import { readJson, json, toErrorResponse, RequestBodyTooLargeError, RequestValidationError, UnsupportedMediaTypeError } from "../lib/http";
 import type { Env } from "../lib/types";
 
 const maxIngestUploadBytes = 15 * 1024 * 1024;
@@ -55,16 +55,16 @@ export async function handleMultipartUpload(
     const maxMultipartEnvelopeBytes = maxFileBytes + 1024 * 1024;
     const contentLength = Number(request.headers.get("content-length") || "0");
     if (Number.isFinite(contentLength) && contentLength > maxMultipartEnvelopeBytes) {
-      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.` }, { status: 413 });
+      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.`, code: "pre_admission_rejected" }, { status: 413 });
     }
 
     const formData = await readLimitedFormData(request, maxMultipartEnvelopeBytes);
     const file = formData.get("file");
     if (!(file instanceof File) || formData.getAll("file").length !== 1) {
-      return json({ error: "file is required" }, { status: 400 });
+      return json({ error: "file is required", code: "pre_admission_rejected" }, { status: 400 });
     }
     if (file.size > maxFileBytes) {
-      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.` }, { status: 413 });
+      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.`, code: "pre_admission_rejected" }, { status: 413 });
     }
 
     const allowed=new Set(['file','filename','mimeType','decisionDate','jurisdiction','title','citation','performVectorUpsert','fileType','idempotencyKey','revisionOf']);
@@ -91,14 +91,24 @@ export async function handleMultipartUpload(
 
     const fileBuffer = await file.arrayBuffer();
     if (fileBuffer.byteLength > maxFileBytes) {
-      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.` }, { status: 413 });
+      return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.`, code: "pre_admission_rejected" }, { status: 413 });
     }
 
     const result = await upload(payload, new Uint8Array(fileBuffer));
     return json(result, { status: 201 });
   } catch (error) {
     if(error instanceof IngestionInProgress)return json(ingestionStatus(error.receipt),{status:202,headers:{"retry-after":"3","location":`/ingest/requests/${error.receipt.request_id}`}});
-    return toErrorResponse(error);
+    const response = toErrorResponse(error);
+    if (
+      error instanceof RequestValidationError ||
+      error instanceof RequestBodyTooLargeError ||
+      error instanceof UnsupportedMediaTypeError ||
+      (error instanceof Error && error.name === "ZodError")
+    ) {
+      const body = (await response.json()) as Record<string, unknown>;
+      return json({ ...body, code: "pre_admission_rejected" }, { status: response.status, headers: response.headers });
+    }
+    return response;
   }
 }
 
