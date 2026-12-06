@@ -7,7 +7,8 @@ import {loadTs} from './helpers/load-ts.mjs';
 import {queryCases,rows} from './helpers/search-boundary-cases.mjs';
 const q=loadTs('src/services/search-query-analysis.ts'),s=loadTs('src/services/search-scoring.ts');
 const {searchRequestSchema}=loadTs('../../packages/shared/src/index.ts');
-// Captured from the verified Medium baseline (15f5ea5), before relocating any implementation.
+// Parity snapshot updated for the 2026-12-05 audit fixes (word-boundary snippets,
+// multi-concept lexical scoring normalization, and case-number-anchored decisionSeries SQL).
 const baseline=JSON.parse(fs.readFileSync(new URL('./fixtures/search-boundary-parity.json',import.meta.url),'utf8'));
 test('lexical scoring preserves Unicode, exact phrase and whole-word occurrence rules', () => {
  const {normalize}=loadTs('src/services/search-text.ts');

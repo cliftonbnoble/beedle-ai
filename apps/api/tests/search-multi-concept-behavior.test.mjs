@@ -43,9 +43,13 @@ test("C4 & H1: multi-concept mold+window+eviction query is not hijacked by broke
 
   assert.equal(shouldSkipVectorSearch(query, { approvedOnly: true }, "keyword"), false);
 
-  // Pure broken-window query still gets window-specific expansion & vector query
+  // Pure broken-window & single-issue curated queries still keep their curated expansions (Claude B5)
   assert.match(expandQueryForRetrieval("broken windows"), /inoperable windows/);
   assert.match(chooseVectorQuery("broken windows"), /inoperable windows/);
+  assert.ok(expandQueryForRetrieval("unable to work from home due to construction noise").length > "unable to work from home due to construction noise".length);
+  assert.ok(expandQueryForRetrieval("barking dog noise").length > "barking dog noise".length);
+  assert.ok(expandQueryForRetrieval("leaking windows").length > "leaking windows".length);
+  assert.ok(expandQueryForRetrieval("porch leak hazard").length > "porch leak hazard".length);
 
   const context = {
     query,

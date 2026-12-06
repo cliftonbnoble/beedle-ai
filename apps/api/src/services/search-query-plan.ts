@@ -41,7 +41,7 @@ const NORMALIZED_VECTOR_SKIP_BROAD_ISSUE_TERMS = VECTOR_SKIP_BROAD_ISSUE_TERMS.m
 const NORMALIZED_VECTOR_FIRST_ISSUE_TERMS = VECTOR_FIRST_ISSUE_TERMS.map((term) => normalize(term));
 
 const COMPETING_LEGAL_TOPIC_PATTERN =
-  /\b(?:mold|mildew|eviction|evicted|unlawful detainer|harassment|retaliation|infestation|rodent|cockroach|bed bug|heat|heating|hot water|buyout|rent increase|security deposit|sublet|nuisance|noise|plumbing|sewage|electrical|roof|leak|leaking|habitability)\b/;
+  /\b(?:mold|mildew|eviction|evicted|unlawful detainer|owner move-in|ellis|harassment|retaliation|infestation|rodent|cockroach|bed bug|heat|heating|hot water|buyout|rent increase|security deposit|sublet|capital improvement|passthrough|section 8)\b/;
 
 function isCompoundWithOtherTopic(normalizedQuery: string, ownPattern: RegExp): boolean {
   const withoutOwn = normalizedQuery.replace(ownPattern, " ");

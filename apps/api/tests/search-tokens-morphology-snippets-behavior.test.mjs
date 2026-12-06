@@ -6,7 +6,7 @@ const { meaningfulLexicalTokens } = loadTs('src/services/search-text.ts');
 const { tokenSurfaceVariants, phraseConceptVariantsForToken } = loadTs('src/services/search-concepts.ts');
 const { chooseSnippetForTargets } = loadTs('src/services/search-snippets.ts');
 
-test('H2: meaningfulLexicalTokens retains 3-letter domain terms alongside longer words', () => {
+test('H2 & Claude B3: meaningfulLexicalTokens retains 3-letter domain terms while rejecting generic 3-letter filler', () => {
   assert.ok(meaningfulLexicalTokens('rat in bathroom').includes('rat'));
   assert.ok(meaningfulLexicalTokens('dog noise eviction').includes('dog'));
   const bedBugTokens = meaningfulLexicalTokens('bed bug infestation');
@@ -15,9 +15,20 @@ test('H2: meaningfulLexicalTokens retains 3-letter domain terms alongside longer
   const agencyTokens = meaningfulLexicalTokens('DBI NOV habitability');
   assert.ok(agencyTokens.includes('dbi') && agencyTokens.includes('nov'));
   assert.ok(meaningfulLexicalTokens('OMI eviction').includes('omi'));
+
+  // Claude B3: generic 3-letter filler ("new", "get", "you", "all", "any", "due") must NOT crowd out substantive terms
+  const capTokens = meaningfulLexicalTokens('is a new roof a capital improvement');
+  assert.ok(capTokens.includes('capital'), 'must keep capital');
+  assert.ok(!capTokens.includes('new'), 'must not spend a slot on generic "new"');
+
+  const depositTokens = meaningfulLexicalTokens('how do you get any deposit back due after move out');
+  assert.ok(depositTokens.includes('deposit'));
+  for (const filler of ['you', 'get', 'any', 'due', 'out']) {
+    assert.ok(!depositTokens.includes(filler), `must exclude generic 3-letter filler "${filler}"`);
+  }
 });
 
-test('H3: tokenSurfaceVariants & concept expansion cover legal morphology without nonsense plurals', () => {
+test('H3 & Codex P2 #10: tokenSurfaceVariants covers legal morphology without nonsense plurals or opposite habitability findings', () => {
   const evicted = tokenSurfaceVariants('evicted');
   assert.ok(evicted.includes('evict'));
   assert.ok(evicted.includes('eviction'));
@@ -34,6 +45,8 @@ test('H3: tokenSurfaceVariants & concept expansion cover legal morphology withou
 
   const uninhabitable = tokenSurfaceVariants('uninhabitable');
   assert.ok(uninhabitable.includes('habitability'));
+  assert.ok(!uninhabitable.includes('habitable'), 'uninhabitable must not match opposite finding habitable');
+  assert.ok(!tokenSurfaceVariants('habitable').includes('uninhabitable'), 'habitable must not match uninhabitable');
 });
 
 test('H10: chooseSnippetForTargets snaps to word boundaries and prefers whole-word matches over substrings', () => {

@@ -89,6 +89,7 @@ async function runSearches(
             fileType,
             approvedOnly: fileType === "decision_docx",
             indexCodes: fileType === "decision_docx" && input.index_codes.length > 0 ? input.index_codes : undefined,
+            indexCodeOperator: fileType === "decision_docx" && input.index_codes.length > 1 ? "or" : undefined,
             rulesSection: fileType === "decision_docx" ? input.rules_sections[0] : undefined,
             ordinanceSection: fileType === "decision_docx" ? input.ordinance_sections[0] : undefined
           }

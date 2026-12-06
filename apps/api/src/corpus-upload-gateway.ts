@@ -25,9 +25,6 @@ function dashboardHrefForGateway(env: UploadGatewayEnv): string {
     if (env.APP_SITE_ORIGIN && /^https?:\/\//i.test(env.APP_SITE_ORIGIN)) {
         return `${env.APP_SITE_ORIGIN.replace(/\/+$/, '')}/dashboard`;
     }
-    if (env.UPLOAD_ORIGIN === 'https://beedle-upload-operator.clifton23.workers.dev') {
-        return 'https://beedle-ai.pages.dev/dashboard';
-    }
     return '/dashboard';
 }
 

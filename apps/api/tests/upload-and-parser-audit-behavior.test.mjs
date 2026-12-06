@@ -74,21 +74,27 @@ test("H15: Back to Beedle AI resolves to configured site origin and /dashboard r
   assert.equal(redirect.headers.get("location"), "https://beedle-ai.pages.dev/dashboard");
 });
 
-test("H16 & M11: batch upload client releases slot on validation rejection, marks required inputs, and reports incomplete batches as failed", () => {
-  assert.match(corpusUploadBatchClient, /input\.required = key !== 'decisionDate'/);
+test("H16 & M11 & Codex P2 #5/#6: batch client avoids blocking native required, preserves slot on unreadable 4xx, and flags incomplete batches", () => {
+  assert.match(corpusUploadBatchClient, /setAttribute\('aria-required', 'true'\)/);
+  assert.doesNotMatch(corpusUploadBatchClient, /input\.required\s*=/);
+  assert.match(corpusUploadBatchClient, /if \(result && typeof result\.error === 'string' && result\.error\.trim\(\)\)/);
   assert.match(corpusUploadBatchClient, /row\.slot = null;\s*change\(row, 'queued'/);
   assert.match(corpusUploadBatchClient, /readJsonSafe/);
   assert.match(corpusUploadBatchClient, /hasIncomplete/);
   assert.doesNotThrow(() => new Function(`(${corpusUploadBatchClient})`));
 });
 
-test("H5: parser expandEmbeddedHeadings never splits ORDERED, WORK ORDER, RENT STABILIZATION ORDINANCE, or RULES AND REGULATIONS", () => {
+test("H5 & Codex P2 #9 / Claude H5: parser recovers ORDER: and DOCX run-merged headings without splitting ORDERED/WORK ORDER/ORDINANCE/RULES", () => {
   const markdown = [
     "# Findings of Fact",
     "",
     "THE SAN FRANCISCO RENT STABILIZATION ORDINANCE AND RULES AND REGULATIONS APPLY. THE WORK ORDER WAS COMPLETED AND IT IS HEREBY ORDERED THAT RENT REMAINS UNCHANGED.",
     "",
-    "FINDINGS OF FACT Tenant testified regarding the roof leak. CONCLUSIONS OF LAW The Board finds a substantial decrease in housing services. ORDER The tenant's petition for a rent reduction is hereby granted in the amount of $150.00 per month."
+    "It was decided. ORDER: The landlord shall refund the tenant for the overcharges collected in 2019.",
+    "",
+    "The hearing closed in 2019 CONCLUSIONS OF LAW The Board finds a substantial decrease in housing services.",
+    "",
+    "Base rent was $1,200 per month ORDER The tenant's petition for a rent reduction is hereby granted in the amount of $150.00 per month."
   ].join("\n");
 
   const parsed = parseMarkdownDocument(new TextEncoder().encode(markdown));
@@ -100,8 +106,10 @@ test("H5: parser expandEmbeddedHeadings never splits ORDERED, WORK ORDER, RENT S
   assert.match(combined, /RENT STABILIZATION ORDINANCE/, "RENT STABILIZATION ORDINANCE must not be split");
   assert.match(combined, /RULES AND REGULATIONS/, "RULES AND REGULATIONS must not be split");
 
-  // Genuine embedded heading boundaries are still recovered cleanly
   const headings = parsed.sections.map((section) => section.heading.toUpperCase());
-  assert.ok(headings.some((h) => h.includes("CONCLUSIONS OF LAW")), "genuine embedded CONCLUSIONS OF LAW heading recovered");
-  assert.ok(headings.some((h) => h === "ORDER"), "genuine embedded ORDER heading recovered");
+  const orderSections = parsed.sections.filter((section) => section.heading.toUpperCase() === "ORDER");
+  assert.ok(orderSections.length >= 2, "both ORDER: colon heading and lowercase DOCX run-merged ORDER heading must be recovered");
+  assert.ok(orderSections.some((s) => s.paragraphs.some((p) => p.text.includes("landlord shall refund the tenant"))));
+  assert.ok(orderSections.some((s) => s.paragraphs.some((p) => p.text.includes("$150.00 per month"))));
+  assert.ok(headings.some((h) => h.includes("CONCLUSIONS OF LAW")), "DOCX run-merged CONCLUSIONS OF LAW heading recovered");
 });

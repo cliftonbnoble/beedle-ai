@@ -29,3 +29,20 @@ test("H10: repairDisplayText never concatenates normal prose while repairing OCR
   assert.equal(repairDisplayText("Visible m o l d was documented.", "mold"), "Visible mold was documented.");
   assert.equal(repairDisplayText("P etitioner filed on May 1.", "petitioner"), "Petitioner filed on May 1.");
 });
+
+test("Codex P2 #10 & Claude B3: highlighter does not mark habitable for uninhabitable or generic 3-letter filler", async () => {
+  const conceptsSrc = await fs.readFile(path.resolve(process.cwd(), "../../packages/shared/src/search-concepts.ts"), "utf8");
+  const { outputText } = ts.transpileModule(conceptsSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  });
+  const mod = { exports: {} };
+  new Function("exports", "module", outputText)(mod.exports, mod);
+  const { searchIrregularTokenVariants } = mod.exports;
+
+  assert.ok(!searchIrregularTokenVariants.uninhabitable.includes("habitable"));
+  assert.ok(!searchIrregularTokenVariants.habitable.includes("uninhabitable"));
+  assert.ok(searchIrregularTokenVariants.uninhabitable.includes("habitability"));
+
+  const highlightSrc = await fs.readFile(path.resolve(process.cwd(), "src/app/search/highlighting.tsx"), "utf8");
+  assert.match(highlightSrc, /SHORT_HIGHLIGHT_DOMAIN_TOKENS/);
+});

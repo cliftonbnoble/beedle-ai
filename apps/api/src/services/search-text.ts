@@ -153,11 +153,20 @@ export const STOPWORD_TOKENS = new Set([
   "your"
 ]);
 
+// Curated 3-letter domain terms that carry real legal/factual signal without letting
+// generic filler ("you", "get", "new", "any", "all", "due") crowd out substantive query terms.
+export const SHORT_DOMAIN_TOKENS = new Set([
+  "act", "ada", "adu", "air", "alj", "ant", "awe", "bed", "box", "bug",
+  "car", "cat", "dbi", "dog", "dry", "fan", "fee", "fha", "gas", "gym",
+  "hoa", "hot", "hud", "key", "law", "lot", "nov", "omi", "pet", "rat",
+  "rot", "sro", "tax", "tub", "wet"
+]);
+
 export function meaningfulLexicalTokens(query: string): string[] {
   const tokens = uniq(tokenize(query)).filter((token) => token.length >= 2 && !STOPWORD_TOKENS.has(token));
-  const hasLongToken = tokens.some((token) => token.length >= 3 && !/^\d+$/.test(token));
+  const hasLongToken = tokens.some((token) => (token.length >= 4 || SHORT_DOMAIN_TOKENS.has(token)) && !/^\d+$/.test(token));
   return tokens
-    .filter((token) => token.length >= 3 || !hasLongToken || /\d/.test(token))
+    .filter((token) => token.length >= 4 || SHORT_DOMAIN_TOKENS.has(token) || !hasLongToken || /\d/.test(token))
     .slice(0, 8);
 }
 

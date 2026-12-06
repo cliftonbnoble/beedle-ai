@@ -914,11 +914,14 @@ export function orderDecisionFirst(
         ];
       }
 
+      const baseDocScore = Number(
+        ((top?.diagnostics.rerankScore || 0) + supportScore + docBoost + evidenceBoost + trustBoost + (evidence?.docBoost || 0) + layerBoost).toFixed(6)
+      );
+
       return {
         documentId,
-        docScore: Number(
-          ((top?.diagnostics.rerankScore || 0) + supportScore + docBoost + evidenceBoost + trustBoost + (evidence?.docBoost || 0) + layerBoost).toFixed(6)
-        ),
+        baseDocScore,
+        docScore: baseDocScore,
         rows: displayRows.map((candidate, index) =>
           index === 0 && layerReasons.length
             ? {
@@ -1057,7 +1060,10 @@ export function orderDecisionFirst(
       return a.documentId.localeCompare(b.documentId);
     })
     .flatMap((group) => {
-      const documentScore = Math.max(0, Number(group.docScore.toFixed(6)));
+      // Emit the partition-independent intrinsic document score (before cohort-relative
+      // shard penalties) so two identical decisions hash-assigned to different partitions
+      // produce identical comparable scores during cross-partition merge.
+      const documentScore = Math.max(0, Number(group.baseDocScore.toFixed(6)));
       return group.rows.map((item) => ({ ...item, documentScore }));
     });
 }
@@ -1476,6 +1482,7 @@ export function applyLowSignalStructuralGuard(
   }
 
   const maxLowSignalInTop = Math.max(1, Math.floor(limit / 5));
+  const boundedLowSignalLimit = Math.min(8, maxLowSignalInTop);
   let lowSignalCount = 0;
   const preferred: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
   const overflow: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
@@ -1486,7 +1493,7 @@ export function applyLowSignalStructuralGuard(
       preferred.push(candidate);
       continue;
     }
-    if (lowSignalCount < maxLowSignalInTop) {
+    if (lowSignalCount < boundedLowSignalLimit) {
       preferred.push(candidate);
       lowSignalCount += 1;
       continue;

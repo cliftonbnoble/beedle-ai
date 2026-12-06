@@ -55,7 +55,7 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             input.type = key === 'decisionDate' ? 'date' : 'text';
             input.value = row[key];
             input.maxLength = size;
-            input.required = key !== 'decisionDate';
+            if (key !== 'decisionDate') input.setAttribute('aria-required', 'true');
             input.disabled = busy || Boolean(row.slot);
             input.addEventListener('input', () => {
                 row[key] = input.value;
@@ -229,12 +229,16 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             } else if (response.status === 409) {
                 change(row, 'conflict', 'The upload conflicts with this receipt. Check the original upload.');
             } else if ([400, 413, 415, 422].includes(response.status)) {
-                // Validation rejected before committing a draft: release the slot so the operator
-                // can edit the metadata fields inline and resubmit with a fresh upload key.
-                row.slot = null;
-                change(row, 'queued', typeof result?.error === 'string'
-                    ? result.error.slice(0, 300)
-                    : 'The file or details were rejected. Edit the fields and retry.');
+                if (result && typeof result.error === 'string' && result.error.trim()) {
+                    // Confirmed pre-admission validation rejection: release the slot so the operator
+                    // can edit the metadata fields inline and resubmit with a fresh upload key.
+                    row.slot = null;
+                    change(row, 'queued', result.error.slice(0, 300));
+                } else {
+                    // Unreadable error body (e.g., proxy HTML page): keep the receipt key so the
+                    // operator can check whether the server already accepted or rejected the attempt.
+                    change(row, 'pending', 'The upload response could not be read. Check its receipt before retrying.');
+                }
             } else {
                 throw new Error('Upload outcome uncertain');
             }
