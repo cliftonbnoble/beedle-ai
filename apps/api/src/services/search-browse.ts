@@ -8,7 +8,7 @@ import { searchReadyEnvironment } from "./search-readiness";
 import { hasAnyExactIndexCodeCoverage } from "./search-scope-repository";
 import { createSearchSession, readSearchSession, searchCorpusRevision, searchSnapshotPage } from "./search-sessions";
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from "./search-query-plan";
-import { tokenize } from "./search-text";
+import { STOPWORD_TOKENS, tokenize } from "./search-text";
 import { searchBudgetEnvironment } from "./search-work-budget";
 
 type Match = BrowseSearchResponse["results"][number];
@@ -73,8 +73,10 @@ export async function browseSearch(original: Env, body: unknown): Promise<Browse
     return serveBrowsePage(env, layout, input, snapshot, position, row.corpus_revision, row, cursorExpiresAt);
   }
 
-  const terms = [...new Set(tokenize(expandQueryForRetrieval(enhanceQueryWithIndexCodeContext(input.query, input.filters)))
-    .filter(term => Array.from(term).length >= 3))].slice(0, 16);
+  const rawTerms = tokenize(input.query).filter(term => Array.from(term).length >= 3 && !STOPWORD_TOKENS.has(term));
+  const expandedTerms = tokenize(expandQueryForRetrieval(enhanceQueryWithIndexCodeContext(input.query, input.filters)))
+    .filter(term => Array.from(term).length >= 3 && !STOPWORD_TOKENS.has(term));
+  const terms = [...new Set([...rawTerms, ...expandedTerms])].slice(0, 16);
   if (!terms.length) throw new RequestValidationError("Enter a search term of at least three characters.");
   const match = terms.map(term => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
   const revision = await searchCorpusRevision(env);

@@ -55,9 +55,13 @@ const assistantFramingTerms = new Set([
   'problem','problems','ruling','rulings','show','tell','types'
 ]);
 
-function assistantTopicTerms(query:string) {
+function meaningfulDiscoveryTerms(query:string) {
   return [...new Set(tokenize(query))].filter(term =>
-    Array.from(term).length >= 3 && !STOPWORD_TOKENS.has(term) && !assistantFramingTerms.has(term));
+    Array.from(term).length >= 3 && !STOPWORD_TOKENS.has(term));
+}
+
+function assistantTopicTerms(query:string) {
+  return meaningfulDiscoveryTerms(query).filter(term => !assistantFramingTerms.has(term));
 }
 
 const dispositionFramingTerms = new Set([
@@ -118,6 +122,11 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   }
   const scope=buildSearchScope(input,input.corpusMode,{useSoftIndexCodeScope:codes.length>0&&!exactCoverage&&!input.filters.indexCodeOperator});
   const topical=assistantTopic && !selected ? assistantTopicTerms(input.query) : [];
+  const rawDiscoveryTerms=meaningfulDiscoveryTerms(input.query);
+  const hasNonStopwordToken=tokenize(input.query).some(term=>!STOPWORD_TOKENS.has(term));
+  if(!hasNonStopwordToken && !wholeQueryQuotedSpans(input.query).length) {
+    return {snapshots:[],results:[]};
+  }
   const comparingOutcomes=topical.length > 0 && /\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?)\b/i.test(input.query)
     && /\b(?:den(?:y|ies|ied|ying)|dismiss(?:es|ed|ing)?)\b/i.test(input.query);
   const comparisonTerms=comparingOutcomes ? topical.filter(term=>!dispositionFramingTerms.has(term) && !['granting','denying','requests','request'].includes(term)) : [];
@@ -125,11 +134,17 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const expanded=expandQueryForRetrieval(enhanceQueryWithIndexCodeContext(discoveryQuery,input.filters));
   const discoveryTopics=comparisonTerms.length >= 2 ? comparisonTerms : topical;
   const terms=(discoveryTopics.length ? [...new Set([...discoveryTopics,...assistantTopicTerms(expanded)])]
-    : [...new Set(tokenize(expanded).filter(term=>Array.from(term).length>=3))]).slice(0,16);
+    : [...new Set([...rawDiscoveryTerms,...meaningfulDiscoveryTerms(expanded)])]).slice(0,16);
   // Outcome terms alone are too common to identify the actual issue behind an
   // award, such as a broken service or requested repair.
   const issueTerms=assistantDisposition ? topical.filter(term=>!dispositionFramingTerms.has(term)) : discoveryTopics;
-  const topicMatch=assistantTopic && !selected ? assistantTopicMatch(input.query,issueTerms.length ? issueTerms : topical) : '';
+  const quoted=Boolean(wholeQueryQuotedSpans(input.query).length);
+  const publicTopicTerms=!assistantTopic && !selected && (quoted || rawDiscoveryTerms.length >= 2) ? rawDiscoveryTerms : [];
+  const topicMatch=assistantTopic && !selected
+    ? assistantTopicMatch(input.query,issueTerms.length ? issueTerms : topical)
+    : publicTopicTerms.length || (!assistantTopic && !selected && quoted)
+      ? assistantTopicMatch(input.query,publicTopicTerms)
+      : '';
   // Outcome wording improves recall here. The passage layer still checks
   // negation, the ruling actor, and whether the outcome addresses the issue.
   const outcomes=assistantDisposition ? dispositionTerms[assistantDisposition] : [];
@@ -139,8 +154,8 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const match=terms.map(quoteSubstring).join(' OR ');
   const discoveryLimit=searchSessionPolicy.maxResults;
   const perShardLimit=preferred ? 2*searchSessionPolicy.candidatePageSize : discoveryLimit;
-  const quoted=Boolean(wholeQueryQuotedSpans(input.query).length);
-  const candidateLimit=preferred && !preferOlder && !quoted ? Math.min(discoveryLimit,6*searchSessionPolicy.candidatePageSize) : discoveryLimit;
+  const candidateLimit=assistantTopic && preferred && !preferOlder && !quoted
+    ? Math.min(discoveryLimit,6*searchSessionPolicy.candidatePageSize) : discoveryLimit;
   const rankQuery=discoveryTopics.length && !quoted ? discoveryTopics.join(' ') : input.query;
   // Rank co-occurring passages before the corpus-wide date-based cutoff.
   // Materializing the bounded FTS lane keeps the auxiliary rank inside its

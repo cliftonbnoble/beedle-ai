@@ -27,6 +27,9 @@ test('partitioned search merges all 32 databases and pages without duplicate or 
     const filtered=await search(f.env,{...input,filters:{approvedOnly:false,documentIds:[f.ids[17]]}});assert.deepEqual(filtered.results.map(row=>row.documentId),[f.ids[17]]);
     assert.equal((await search(f.env,{...input,corpusMode:'trusted_only'})).total,0);
     assert.equal((await search(f.env,{...input,query:'zzzzabsentprobe'})).total,0);
+    // C1: stopword-only and stopword-bearing queries must not match unrelated documents via "the"/"for".
+    assert.equal((await search(f.env,{...input,query:'the and for'})).total,0);
+    assert.equal((await search(f.env,{...input,query:'mold in the window for an eviction'})).total,0);
   }finally{f.close();}
 });
 

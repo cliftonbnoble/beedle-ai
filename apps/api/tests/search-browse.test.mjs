@@ -115,6 +115,11 @@ test("browse traverses the full published set with the tested date order and ski
     assert.equal(ranked.total, 200);
     assert.ok(ranked.nextCursor);
     assert.equal(count(),17);
+    // C1: stopwords ("for", "the") must be stripped from browse discovery so unrelated docs are not matched.
+    coordinator.exec("DELETE FROM search_sessions");
+    const withStopwords = await browseSearch(env, { ...request, query: "eviction for the" });
+    assert.equal(withStopwords.total, expected.length);
+    await assert.rejects(browseSearch(env, { ...request, query: "the and for" }), /Enter a search term/);
   } finally {
     fixture.close();
   }
