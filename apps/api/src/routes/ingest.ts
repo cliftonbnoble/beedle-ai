@@ -5,7 +5,7 @@ import { documentApprovalSchema } from "@beedle/shared";
 import { fileTypeSchema, ingestDocumentSchema, ingestDocumentMetadataSchema } from "@beedle/shared";
 import { ingestDocument, ingestDocumentBytes, approveDecision } from "../services/ingest";
 import { readLimitedFormData } from "../lib/multipart";
-import { readJson, json, toErrorResponse, RequestBodyTooLargeError, RequestValidationError, UnsupportedMediaTypeError } from "../lib/http";
+import { readJson, json, toErrorResponse, isPreAdmissionError, RequestBodyTooLargeError, RequestValidationError, UnsupportedMediaTypeError } from "../lib/http";
 import type { Env } from "../lib/types";
 
 const maxIngestUploadBytes = 15 * 1024 * 1024;
@@ -102,7 +102,7 @@ export async function handleMultipartUpload(
     if(error instanceof IngestionInProgress)return json(ingestionStatus(error.receipt),{status:202,headers:{"retry-after":"3","location":`/ingest/requests/${error.receipt.request_id}`}});
     const response = toErrorResponse(error);
     if (
-      !enteredUpload &&
+      (!enteredUpload || isPreAdmissionError(error)) &&
       (error instanceof RequestValidationError ||
         error instanceof RequestBodyTooLargeError ||
         error instanceof UnsupportedMediaTypeError ||

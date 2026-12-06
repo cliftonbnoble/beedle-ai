@@ -449,4 +449,126 @@ test("Codex re-review P1 #1 & #2: legal provisions cannot become currency and un
     /possible_contradiction/,
     "negated $100 counterexample must still be rejected"
   );
+
+  // Codex Fix 15 P1 #1: shared governing negation across coordinated VP ("...and refund...") must not flip
+  const sharedNegQuote = "The landlord was not required to repair the premises and refund the tenant's filing fee.";
+  const sharedNegRows = [makeDecision("sn1", sharedNegQuote, "T220009")];
+  const sharedNegEv = assistantEvidence(sharedNegRows);
+  const sharedNegChoices = assistantQuoteChoices(sharedNegEv);
+  assert.throws(
+    () =>
+      validateAssistantQuoteClaims(
+        JSON.stringify({
+          claims: [
+            {
+              text: "The landlord was required to refund the tenant's filing fee.",
+              evidence: [{ quoteId: sharedNegChoices[0].quoteId }]
+            }
+          ]
+        }),
+        sharedNegChoices,
+        sharedNegEv,
+        sharedNegRows
+      ),
+    /possible_contradiction/,
+    "shared governing negation across coordinated 'and refund' must reject positive claim"
+  );
+
+  // Codex Fix 15 P1 #2: requested amount cannot become awarded amount; payer/payee reversal must reject
+  const soughtQuote = "The tenant sought $500, but the Board awarded $100.";
+  const soughtRows = [makeDecision("sq1", soughtQuote, "T220010")];
+  const soughtEv = assistantEvidence(soughtRows);
+  const soughtChoices = assistantQuoteChoices(soughtEv);
+  assert.throws(
+    () =>
+      validateAssistantQuoteClaims(
+        JSON.stringify({ claims: [{ text: "The Board awarded $500.", evidence: [{ quoteId: soughtChoices[0].quoteId }] }] }),
+        soughtChoices,
+        soughtEv,
+        soughtRows
+      ),
+    /unmatched_number_or_provision/,
+    "requested $500 must not be reported as the Board's award"
+  );
+  assert.equal(
+    validateAssistantQuoteClaims(
+      JSON.stringify({ claims: [{ text: "The Board awarded $100.", evidence: [{ quoteId: soughtChoices[0].quoteId }] }] }),
+      soughtChoices,
+      soughtEv,
+      soughtRows
+    ).claims.length,
+    1
+  );
+
+  const payerQuote = "The landlord shall pay the tenant $100, and the tenant shall pay the landlord $500.";
+  const payerRows = [makeDecision("py1", payerQuote, "T220011")];
+  const payerEv = assistantEvidence(payerRows);
+  const payerChoices = assistantQuoteChoices(payerEv);
+  for (const reversedPayerClaim of [
+    "The landlord shall pay the tenant $500.",
+    "The tenant shall pay the landlord $100."
+  ]) {
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({ claims: [{ text: reversedPayerClaim, evidence: [{ quoteId: payerChoices[0].quoteId }] }] }),
+          payerChoices,
+          payerEv,
+          payerRows
+        ),
+      /unmatched_number_or_provision/,
+      `must reject payer/payee reversal "${reversedPayerClaim}"`
+    );
+  }
+  assert.equal(
+    validateAssistantQuoteClaims(
+      JSON.stringify({ claims: [{ text: "The landlord shall pay the tenant $100.", evidence: [{ quoteId: payerChoices[0].quoteId }] }] }),
+      payerChoices,
+      payerEv,
+      payerRows
+    ).claims.length,
+    1
+  );
+
+  // Codex Fix 15 P1 #3: currency magnitude scale inflation and deflation must both be rejected
+  const oneDollarQuote = "The Board awarded the tenant a $1 refund.";
+  const oneDollarRows = [makeDecision("sc1", oneDollarQuote, "T220012")];
+  const oneDollarEv = assistantEvidence(oneDollarRows);
+  const oneDollarChoices = assistantQuoteChoices(oneDollarEv);
+  for (const inflated of [
+    "The Board awarded the tenant a $1 million refund.",
+    "The Board awarded the tenant a $1 thousand refund.",
+    "The Board awarded the tenant a $1k refund.",
+    "The Board awarded the tenant a $1M refund.",
+    "The Board awarded the tenant a 1 million dollars refund."
+  ]) {
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({ claims: [{ text: inflated, evidence: [{ quoteId: oneDollarChoices[0].quoteId }] }] }),
+          oneDollarChoices,
+          oneDollarEv,
+          oneDollarRows
+        ),
+      /unmatched_number_or_provision/,
+      `must reject magnitude inflation "${inflated}"`
+    );
+  }
+  const millionQuote = "The Board awarded the tenant a $1 million refund.";
+  const millionRows = [makeDecision("sc2", millionQuote, "T220013")];
+  const millionEv = assistantEvidence(millionRows);
+  const millionChoices = assistantQuoteChoices(millionEv);
+  assert.throws(
+    () =>
+      validateAssistantQuoteClaims(
+        JSON.stringify({
+          claims: [{ text: "The Board awarded the tenant a $1 refund.", evidence: [{ quoteId: millionChoices[0].quoteId }] }]
+        }),
+        millionChoices,
+        millionEv,
+        millionRows
+      ),
+    /unmatched_number_or_provision/,
+    "must reject magnitude deflation from $1 million to $1"
+  );
 });

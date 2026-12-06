@@ -1,6 +1,6 @@
 import { parseCorpusPartitionManifest } from '../scripts/lib/corpus-partition-contract.mjs';
 import { corpusUploadClaimQuery, corpusUploadStorageGuardBytes, parseCorpusUploadTargets } from '../scripts/lib/corpus-upload-targets.mjs';
-import { json, RequestConflictError, RequestValidationError, ServiceUnavailableError, toErrorResponse } from './lib/http';
+import { json, markPreAdmissionError, RequestConflictError, RequestValidationError, ServiceUnavailableError, toErrorResponse } from './lib/http';
 import type { Env } from './lib/types';
 import { handleMultipartUpload } from './routes/ingest';
 import { corpusPartitionIndex } from './services/corpus-partitions';
@@ -91,8 +91,11 @@ export async function handleCorpusUploadIntake(request: Request, env: Env, stora
     }
     if (request.method === 'POST' && path === '/ingest/decision-upload') {
         return handleMultipartUpload(request,async (payload,bytes)=>{
-            if (!payload.idempotencyKey || payload.revisionOf)
-                throw new RequestValidationError('Corpus intake accepts new documents with an idempotency key');
+            if (!payload.idempotencyKey || payload.revisionOf) {
+                const err = new RequestValidationError('Corpus intake accepts new documents with an idempotency key');
+                markPreAdmissionError(err);
+                throw err;
+            }
             const route = await routeCorpusUpload(await ingestionRequestId(decisionType,payload.idempotencyKey,'corpus-intake'));
             const storageGuardBytes = Math.min(storageGuard,corpusUploadStorageGuardBytes);
             const target = await intakeEnvironment(env,route,storageGuardBytes);

@@ -155,24 +155,40 @@ const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|failed|fa
 const polarityStopWords=new Set(['not','never','without','cannot','denied','deny','failed','fails','no','did','does','was','were','is','are','has','had','have']);
 const polarityTopicWords=(text:string)=>new Set([...words(text)].filter(word=>!polarityStopWords.has(word)));
 const clauseVerbOrNeg=/\b(?:is|was|are|were|be|been|did|does|do|has|had|have|can|could|may|might|must|shall|should|will|would|not|never|no|denied|deny|failed|fails|dismissed|rejected|granted|awarded|ordered|required|refund|refunded|reimburse|paid|pay|attend|attended|appeared|found|proved|established|violated|reduced|increased|authorized|approved)\b|n['’]t\b/i;
+const finiteClauseVerb=/\b(?:is|was|are|were|did|does|has|had|can|could|may|might|must|shall|should|will|would|denied|failed|dismissed|rejected|granted|awarded|ordered|required|sought|requested|refunded|reimbursed|paid|attended|appeared|found|proved|established|violated|reduced|increased|authorized|approved|owed)\b|n['’]t\b/i;
+const clauseSubjectStart=/^(?:the\s+|a\s+|an\s+|this\s+|that\s+|these\s+|those\s+|there\s+|it\s+|he\s+|she\s+|they\s+|tenant|landlord|owner|petitioner|respondent|appellant|applicant|board|judge|hearing\s+officer|alj|no\s+|none\s+|neither\s+)/i;
 type CurrencyMention={raw:string;cents:number;start:number;end:number};
-const currencyPattern=/(?:\b(?:USD|US\$)\s*|\$\s*)(?:(\d+(?:,\d{3})*(?:\.\d{1,2})?)|(\.\d{1,2}))\b|\b(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(USD|dollars?|cents?)\b/gi;
-function parseCurrencyToCents(rawNumber:string,unit?:string):number|null {
+const currencyScaleFactors:Record<string,number>={
+ hundred:100,thousand:1_000,k:1_000,million:1_000_000,m:1_000_000,mn:1_000_000,
+ billion:1_000_000_000,b:1_000_000_000,bn:1_000_000_000,trillion:1_000_000_000_000,t:1_000_000_000_000
+};
+const currencyPattern=
+ /(?:\b(?:USD|US\$)\s*|\$\s*)(?:(\d+(?:,\d{3})*(?:\.\d{1,6})?)|(\.\d{1,6}))(?:\s+(hundred|thousand|million|billion|trillion)\b|(k|m|mn|b|bn|t)\b)?(?!(?:\.\d|\d))|\b(\d+(?:,\d{3})*(?:\.\d{1,6})?)(?:\s+(hundred|thousand|million|billion|trillion)\b)?\s*(USD|dollars?|cents?)\b/gi;
+function parseCurrencyToCents(rawNumber:string,scale?:string,unit?:string):number|null {
  const clean=rawNumber.replace(/,/g,'');
- if(unit && /^cents?$/i.test(unit))return /^\d+$/.test(clean)?Number(clean):null;
- const match=/^(\d*)(?:\.(\d{1,2}))?$/.exec(clean);
+ const factor=scale ? currencyScaleFactors[scale.toLowerCase()] : 1;
+ if(!factor)return null;
+ if(unit && /^cents?$/i.test(unit)) {
+  if(scale || !/^\d+$/.test(clean))return null;
+  const cents=Number(clean);
+  return Number.isSafeInteger(cents)?cents:null;
+ }
+ const match=/^(\d*)(?:\.(\d{1,6}))?$/.exec(clean);
  if(!match || (!match[1] && !match[2]))return null;
+ const frac=match[2]??'';
+ if(!scale && frac.length>2)return null;
  const whole=match[1]?Number(match[1]):0;
- const cents=Number((match[2]??'').padEnd(2,'0'));
- if(!Number.isSafeInteger(whole)||!Number.isSafeInteger(cents))return null;
- return whole*100+cents;
+ const scaled=Math.round((whole+Number(`0.${frac||'0'}`))*factor*100);
+ return Number.isSafeInteger(scaled)?scaled:null;
 }
 function extractCurrencyMentions(text:string):CurrencyMention[] {
  const out:CurrencyMention[]=[];
  for(const match of text.matchAll(currencyPattern)) {
-  const rawNum=match[1]??match[2]??match[3];
+  const rawNum=match[1]??match[2]??match[5];
+  const scale=match[3]??match[4]??match[6];
+  const unit=match[7];
   if(!rawNum)continue;
-  const cents=parseCurrencyToCents(rawNum,match[4]);
+  const cents=parseCurrencyToCents(rawNum,scale,unit);
   if(cents===null)continue;
   const start=match.index??0;
   out.push({raw:match[0],cents,start,end:start+match[0].length});
@@ -203,7 +219,11 @@ const splitPolarityClauses=(text:string)=>{
      const idx=match.index??0;
      const left=part.slice(andCursor,idx).trim();
      const right=part.slice(idx+match[0].length).trim();
-     if(left && right && polarityTopicWords(left).size>=2 && clauseVerbOrNeg.test(left) && clauseVerbOrNeg.test(right)) {
+     // Only split coordinated clauses at "and" when the right side introduces its own
+     // independent subject and finite verb (so shared negations like "was not required to
+     // repair the premises and refund the filing fee" stay attached to both actions).
+     if(left && right && polarityTopicWords(left).size>=2 && finiteClauseVerb.test(left)
+       && clauseSubjectStart.test(right) && finiteClauseVerb.test(right)) {
       andParts.push(left);
       andCursor=idx+match[0].length;
      }
@@ -224,13 +244,28 @@ const polarityTopicTokens=(text:string)=>{
  return tokens;
 };
 const normalizeClauseText=(text:string)=>compact(text).toLowerCase().replace(/[.!?]+$/,'');
-const amountContextStopWords=new Set([
- ...stopWords,'board','judge','alj','hearing','officer','administrative','law','ordered','order','orders',
- 'awarded','award','awards','granted','grant','grants','found','finds','finding','findings',
- 'decision','case','petition','rent','monthly','per','month','months','year','years','total','amount','sum'
-]);
-const amountContextTokens=(segment:string)=>
- new Set((segment.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(word=>!amountContextStopWords.has(word)));
+const amountRoleStopWords=new Set([...stopWords,'monthly','per','month','months','year','years','total','amount','sum','dollars','dollar','cents','cent','usd']);
+const partyNounPattern=/\b(master\s+tenant|subtenant|tenant|landlord|owner|petitioner|respondent|appellant|applicant)\b/gi;
+const partyTransferPattern=/\b(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,40}\b(?:(?:shall|must|is\s+required\s+to|was\s+required\s+to|ordered\s+to|to)\s+)?(?:pay|paid|refund|refunded|reimburse|reimbursed|credit|credited|owe|owes|owed)\b[^.;,]{0,35}\b(?:to\s+)?(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
+function extractPartyDirection(segment:string):string|null {
+ const transfer=partyTransferPattern.exec(segment);
+ if(transfer && transfer[1] && transfer[2] && transfer[1].toLowerCase()!==transfer[2].toLowerCase()) {
+  return `${transfer[1].toLowerCase()}->${transfer[2].toLowerCase()}`;
+ }
+ const seen:string[]=[];
+ for(const match of segment.matchAll(partyNounPattern)) {
+  const role=match[1]!.toLowerCase().replace(/\s+/g,'_');
+  if(seen.at(-1)!==role)seen.push(role);
+ }
+ if(seen.length>=2 && seen[0]!==seen[1])return `${seen[0]}>${seen[1]}`;
+ return null;
+}
+const amountContextTokens=(segment:string)=>{
+ const tokens=new Set((segment.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(word=>!amountRoleStopWords.has(word)));
+ const dir=extractPartyDirection(segment);
+ if(dir)tokens.add(`party:${dir}`);
+ return tokens;
+};
 const amountPrepBefore=(text:string,start:number)=>
  /\b(from|to|by|of|for|at)\s+(?:the\s+|a\s+|an\s+)?$/i.exec(text.slice(Math.max(0,start-20),start))?.[1]?.toLowerCase()??null;
 function currencyMentionContexts(text:string,mentions:CurrencyMention[]) {
@@ -254,8 +289,19 @@ function currencyMentionContexts(text:string,mentions:CurrencyMention[]) {
    sepRe.lastIndex=0;
    if(firstSep && firstSep.index!==undefined)right=mention.end+firstSep.index;
   }
-  const segment=text.slice(left,right);
-  return {cents:mention.cents,tokens:amountContextTokens(segment),prep:amountPrepBefore(text,mention.start)};
+  let segment=text.slice(left,right);
+  // If a coordinated tail has no finite verb of its own (e.g. "The Board ordered a $100
+  // tenant refund and a $500 owner credit"), inherit the sentence's leading governing phrase.
+  if(left>sent.start && !finiteClauseVerb.test(segment)) {
+   const firstInSent=mentions.find(m=>m.start>=sent.start && m.start<=sent.end);
+   const lead=firstInSent ? text.slice(sent.start,firstInSent.start).trim() : '';
+   if(lead && finiteClauseVerb.test(lead))segment=`${lead} ${segment}`;
+  }
+  const prep=amountPrepBefore(text,mention.start);
+  const tokens=amountContextTokens(segment);
+  if(prep && (prep==='from' || prep==='to'))tokens.add(`prep:${prep}`);
+  const partyDir=extractPartyDirection(segment);
+  return {cents:mention.cents,tokens,prep,partyDir};
  });
 }
 const provisionCue=/\b(?:section|sec\.?|rule|rules|ordinance|ord\.?|subdivision|subd\.?|part|chapter|ch\.?|article|art\.?|code)\s*$|§\s*$/i;
@@ -352,8 +398,18 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
     const otherSources=sourceContexts.filter(src=>src.cents!==cm.cents);
     const sameBest=Math.max(0,...sameSources.map(scoreOverlap));
     const otherBest=Math.max(0,...otherSources.map(scoreOverlap));
-    if(cm.tokens.size>0 && (sameBest===0 || otherBest>sameBest)) {
+    // Require strictly positive, unambiguous (non-tied) association between the claimed amount
+    // and its governing action/parties; reject empty or tied associations so the caller falls
+    // back to quoting the original clause.
+    if(cm.tokens.size===0 || sameBest===0 || otherBest>=sameBest) {
      throw new AssistantEvidenceError('unmatched_number_or_provision');
+    }
+    if(cm.partyDir) {
+     const sameHasDir=sameSources.some(src=>src.partyDir===cm.partyDir);
+     const sameHasOtherDir=sameSources.some(src=>src.partyDir && src.partyDir!==cm.partyDir);
+     if(!sameHasDir && sameHasOtherDir) {
+      throw new AssistantEvidenceError('unmatched_number_or_provision');
+     }
     }
     if(cm.prep && (cm.prep==='from' || cm.prep==='to')) {
      const sameHasPrep=sameSources.some(src=>src.prep===cm.prep);

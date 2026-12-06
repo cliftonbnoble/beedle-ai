@@ -3,7 +3,7 @@ import { readVectorManifest, verifyVectorSource, vectorOutboxStatement } from ".
 import { sha256Bytes } from "../lib/digests";
 import { approveDocumentRevision } from "./approval";
 import { ingestDocumentSchema, ingestDocumentMetadataSchema, type FileType } from "@beedle/shared";
-import { RequestBodyTooLargeError, RequestValidationError, RequestConflictError } from "../lib/http";
+import { RequestBodyTooLargeError, RequestValidationError, RequestConflictError, markPreAdmissionError } from "../lib/http";
 import type { AuthoredSection, Env, ParsedDocument } from "../lib/types";
 import { parseDocument, parseMarkdownDocument } from "./parser";
 import { reviewSourceLink, sourceLink, storeSourceFile } from "./storage";
@@ -293,12 +293,20 @@ export async function ingestDocument(env: Env, input: unknown): Promise<PersistR
 }
 
 export async function ingestDocumentBytes(env: Env, input: unknown, bytes: Uint8Array, intake?: IntakeReservation): Promise<PersistResult> {
-  const parsedInput = ingestDocumentMetadataSchema.parse(input);
-  if(parsedInput.revisionOf&&!parsedInput.idempotencyKey)throw new RequestValidationError("Source revisions require an idempotency key");
-  if (bytes.byteLength > maxIngestSourceBytes) throw new RequestBodyTooLargeError(maxIngestSourceBytes);
-  const sourceFormat = detectSourceFormat(bytes, parsedInput.sourceFile.filename, parsedInput.fileType);
-  const sourceSha256 = await sha256Bytes(bytes);
-  if(intake&&!parsedInput.idempotencyKey)throw new RequestValidationError("Corpus intake requires an idempotency key");
+  let parsedInput: ReturnType<typeof ingestDocumentMetadataSchema.parse>;
+  let sourceFormat: ReturnType<typeof detectSourceFormat>;
+  let sourceSha256: string;
+  try {
+    parsedInput = ingestDocumentMetadataSchema.parse(input);
+    if(parsedInput.revisionOf&&!parsedInput.idempotencyKey)throw new RequestValidationError("Source revisions require an idempotency key");
+    if (bytes.byteLength > maxIngestSourceBytes) throw new RequestBodyTooLargeError(maxIngestSourceBytes);
+    sourceFormat = detectSourceFormat(bytes, parsedInput.sourceFile.filename, parsedInput.fileType);
+    sourceSha256 = await sha256Bytes(bytes);
+    if(intake&&!parsedInput.idempotencyKey)throw new RequestValidationError("Corpus intake requires an idempotency key");
+  } catch (error) {
+    markPreAdmissionError(error);
+    throw error;
+  }
   if(!parsedInput.idempotencyKey)return persistIngestion(env,parsedInput,bytes,sourceFormat,sourceSha256);
   const attempt=await beginIngestion(env,parsedInput,sourceSha256,intake);
   if(attempt.receipt.result_json)return parseIngestionReceiptResult(attempt.receipt.result_json,attempt.receipt);

@@ -131,6 +131,34 @@ test("H16 & M11 & Codex P2 #5/#6/#1: batch client requires pre_admission_rejecte
   assert.equal(postAdmissionRes.status, 400);
   const postBody = await postAdmissionRes.json();
   assert.equal(postBody.code, undefined, "post-admission 400 must NOT claim pre_admission_rejected so receipt key stays intact");
+
+  // Codex Fix 15 P2: whitespace-only Markdown fails source validation BEFORE receipt creation and MUST carry pre_admission_rejected
+  const { ingestDocumentBytes } = loadTs("src/services/ingest.ts");
+  const { memoryD1 } = await import("./helpers/d1-memory.mjs");
+  const { DB, sqlite } = memoryD1();
+  try {
+    const blankForm = new FormData();
+    blankForm.set("file", new File(["   \n\t  "], "blank.md", { type: "text/markdown" }), "blank.md");
+    blankForm.set("title", "Blank Decision");
+    blankForm.set("citation", "T240998");
+    blankForm.set("jurisdiction", "San Francisco");
+    const blankRes = await handleMultipartUpload(
+      new Request("https://upload.example.test/ingest/decision-upload", {
+        method: "POST",
+        headers: { "Idempotency-Key": "22222222-2222-4222-8222-222222222222" },
+        body: blankForm
+      }),
+      (payload, bytes) => ingestDocumentBytes({ DB }, { ...payload, performVectorUpsert: false }, bytes),
+      "decision_docx"
+    );
+    assert.equal(blankRes.status, 400);
+    const blankBody = await blankRes.json();
+    assert.equal(blankBody.code, "pre_admission_rejected", "whitespace-only Markdown rejection before reservation must carry pre_admission_rejected");
+    const receiptCount = sqlite.prepare("SELECT COUNT(*) as n FROM ingestion_requests").get().n;
+    assert.equal(receiptCount, 0, "no receipt may be created for whitespace-only Markdown rejection");
+  } finally {
+    sqlite.close();
+  }
 });
 
 test("H5 & Codex P2 #9 / Claude H5: parser recovers ORDER: and DOCX run-merged headings without splitting ORDERED/WORK ORDER/ORDINANCE/RULES", () => {

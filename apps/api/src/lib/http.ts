@@ -26,6 +26,16 @@ export class RequestConflictError extends Error {}
 export class RequestNotFoundError extends Error {}
 export class UnsupportedMediaTypeError extends Error {}
 
+// Tracks validation errors confirmed to have occurred strictly before an intake receipt
+// reservation is written, so the upload client can safely clear the slot without losing a receipt.
+const preAdmissionErrors = new WeakSet<object>();
+export function markPreAdmissionError(error: unknown): void {
+  if (error && typeof error === "object") preAdmissionErrors.add(error);
+}
+export function isPreAdmissionError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && preAdmissionErrors.has(error));
+}
+
 export class RequestQuotaError extends Error {
   constructor(message: string, readonly retryAfterSeconds: number) { super(message); }
 }

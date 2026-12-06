@@ -7,35 +7,33 @@ Copy and paste the prompt below directly into **Codex** in `/Users/cliftonnoble/
 ## Prompt
 
 ```text
-You are conducting the final adversarial Ship/No-Ship verification of branch `new-style` against local `main` (`17ed070`) in `/Users/cliftonnoble/Code/beedle-ai`.
+You are conducting the final Ship/No-Ship verification of branch `new-style` against local `main` (`17ed070`) in `/Users/cliftonnoble/Code/beedle-ai`.
 
-Your review at `b35b6ca` passed all 12 verification commands and verified our chunk-hydration bind limit (72 binds / 51-bind split), caption diversity cap, filler-only search policy, and upload gateway Back link, leaving **3 P1 blockers** and **3 P2 edge-case risks**. Every single one of those 6 findings has now been fixed with direct regression coverage in Fix 14.
+Your review at `7ec7b17` passed all 12 verification commands and verified all 6 Fix-14 checks (comma-less/elliptical polarity, currency parsing, remedy/beneficiary binding, verbatim multi-amount instruction, D1 read failures, and upload receipt preservation for the 2,301-paragraph file), leaving **3 P1s, 1 P2, and 1 P3**. Every single one of those 5 findings has now been fixed with direct regression tests in Fix 15.
 
 ### Hard Operational Constraints
 1. **Zero downtime & zero schema migrations**: No D1 DDL migrations, no FTS5 table rebuilds, and no offline re-ingestion/re-embedding of the 14,000+ corpus.
 2. **Untouched local user files**: `.gitignore` and `docs/engineering-handoff/` remain uncommitted/untouched.
 
-### What Changed Since `b35b6ca` (Fix 14)
-1. **P1 #1 & P2 #1 (Clause polarity without commas, elliptical contrasts, and verbatim multi-amount preservation)** — `apps/api/src/services/assistant-evidence.ts`:
-   - Extended `splitPolarityClauses` to split independent verb/negation clauses across comma-less `and` (`"...refund the tenant and the tenant did not attend..."`) and elliptical contrastive tails (`"...refund the tenant, but did not."`).
-   - Added exact normalized clause matching and included normalized currency/number tokens in `polarityTopicTokens` so `"The owner was not required to refund $200."` citing both `"The owner was required to refund $100."` and `"The owner was not required to refund $200."` passes, while `"The owner was not required to refund $100."` remains rejected (`possible_contradiction`).
-2. **P1 #2 (Full currency parsing & integer-cents normalization)** — `apps/api/src/services/assistant-evidence.ts`:
-   - Parsed `USD`, `US$`, `$`, leading-decimal `$.50`, `dollars`, and `cents` BEFORE plain numbers and normalized all monetary amounts to integer cents (`$2.5` ↔ `$2.50`, `$.50` ↔ `50 cents`).
-   - Added a hard guard rejecting any unmatched/malformed currency expression before plain-number fallback so `Rule 6.10` cannot authorize `USD 6.10` and `after 50 days` cannot authorize `$.50`.
-3. **P1 #3 (Swapped remedy/beneficiary amounts)** — `apps/api/src/services/assistant-evidence.ts`:
-   - Added `currencyMentionContexts` binding each claimed amount to its local remedy/beneficiary context tokens and directional prepositions (`from`/`to`) whenever evidence contains 2+ distinct monetary amounts, rejecting swapped figures (`$500 tenant refund and $100 owner credit` from `$100 tenant refund and $500 owner credit`) while keeping valid partial/full claims passing.
-4. **P2 #2 (Silent partial reads on failed `retrieval_search_chunks` read)** — `apps/api/src/services/search-fts.ts`:
-   - Restricted `fetchChunksByIds` `document_chunks`-only fallback strictly to `no such table: retrieval_search_chunks`; all other read errors now propagate in both the combined `UNION ALL` path and the `>98`-bind split-arm path instead of silently dropping active retrieval chunks.
-5. **P2 #3 (Post-admission 400 stamped `pre_admission_rejected`)** — `apps/api/src/routes/ingest.ts`:
-   - Tracked `enteredUpload` in `handleMultipartUpload` so `code: "pre_admission_rejected"` is only attached to failures before `upload()` is invoked. Post-reservation failures (such as a 2,301-paragraph Markdown upload exceeding the private intake indexing budget after receipt creation) no longer emit `pre_admission_rejected`, so the browser preserves `row.slot` and `Check receipt`.
+### What Changed Since `7ec7b17` (Fix 15)
+1. **P1 #1 (Shared negation across coordinated `and`)** — `apps/api/src/services/assistant-evidence.ts`:
+   - Restricted `and` clause splitting in `splitPolarityClauses` so a sentence only splits at `and` when the right side starts with an explicit independent subject (`clauseSubjectStart`) AND contains a finite clause verb (`finiteClauseVerb`). Shared governing negations (`"The landlord was not required to repair the premises and refund the tenant's filing fee."`) stay attached to both actions.
+2. **P1 #2 (Requested vs awarded amounts & payer/payee reversals)** — `apps/api/src/services/assistant-evidence.ts`:
+   - Kept governing action/actor words (`board`, `sought`, `awarded`, `ordered`, etc.) in `amountContextTokens` while inheriting the sentence's leading governing phrase ONLY for verb-less coordinated tails (`"The Board ordered a $100 tenant refund and a $500 owner credit"`).
+   - Extracted ordered payer→payee role signatures (`extractPartyDirection`) and required strictly positive, non-tied amount-to-action/party association (`cm.tokens.size === 0 || sameBest === 0 || otherBest >= sameBest`), rejecting both `"The tenant sought $500, but the Board awarded $100"` → `"The Board awarded $500"` and payer/payee reversals (`landlord shall pay tenant $100, and tenant shall pay landlord $500` → `landlord shall pay tenant $500`).
+3. **P1 #3 (Currency magnitude words)** — `apps/api/src/services/assistant-evidence.ts`:
+   - Extended `currencyPattern` and `parseCurrencyToCents` to parse full scale words and compact suffixes (`hundred`, `thousand`, `million`, `billion`, `trillion`, `k`, `m`/`mn`, `b`/`bn`, `t`) into exact integer cents, rejecting both inflation (`$1` → `$1 million`) and deflation (`$1 million` → `$1`).
+4. **P2 (Pre-reservation source validation vs post-reservation receipt recovery)** — `apps/api/src/lib/http.ts`, `apps/api/src/services/ingest.ts`, `apps/api/src/routes/ingest.ts`, `apps/api/src/corpus-upload-intake.ts`:
+   - Added `markPreAdmissionError` / `isPreAdmissionError` around all validation strictly preceding `beginIngestion(...)` (including `detectSourceFormat` on whitespace-only Markdown files), while leaving post-reservation errors (such as the 2,301-paragraph indexing-budget failure) unmarked so `row.slot` and `Check receipt` remain intact.
+5. **P3 (Exact SQLite table identifier for legacy fallback)** — `apps/api/src/services/search-fts.ts`:
+   - Anchored `isMissingRetrievalChunksTableError` so prefix-matching table names like `retrieval_search_chunks_archive` propagate instead of triggering legacy fallback.
 
 ### Exact Reproducers to Independently Verify
-1. **P1 #1**: Through both `validateAssistantQuoteClaims` and `parseAssistantClaims`, test `"The landlord was required to refund the tenant and the tenant did not attend the hearing."` AND `"The landlord was required to refund the tenant, but did not."` -> verify `"The landlord was not required to refund the tenant."` returns `possible_contradiction` and triggers fallback on the model path.
-2. **P1 #2**: Test `"Rule 6.10"` -> verify `"USD 6.10"`, `"US$ 6.10"`, and `"6.10 USD"` reject; test `"after 50 days"` -> verify `"$.50"` and `"50 cents"` reject; verify positive controls `"$2.5"` -> `"$2.50"` and `"$2.50"` -> `"$2.5"` both pass.
-3. **P1 #3**: Test `"The Board ordered a $100 tenant refund and a $500 owner credit."` -> verify `"The Board ordered a $500 tenant refund and a $100 owner credit."` AND `"The Board ordered a $500 tenant refund."` reject, while `"The Board ordered a $100 tenant refund and a $500 owner credit."` and `"The Board ordered a $500 owner credit."` pass.
-4. **P2 #1**: Test `"The owner was required to refund $100. The owner was not required to refund $200."` citing both sentences -> verify verbatim `"The owner was not required to refund $200."` passes, while `"The owner was not required to refund $100."` still returns `possible_contradiction`.
-5. **P2 #2**: Inject a transient D1 failure on `retrieval_search_chunks` in both the 35-parameter combined query and the 50-parameter split query -> verify `fetchChunksByIds` propagates the error instead of returning a silent partial result, while `no such table: retrieval_search_chunks` still falls back cleanly.
-6. **P2 #3**: Submit a 2,301-paragraph Markdown upload exceeding the private intake budget after receipt creation -> verify the 400 response does NOT include `code: "pre_admission_rejected"` and Chrome retains `row.slot` and `Check receipt`, while pre-admission 400/413/415 rejections still include `code: "pre_admission_rejected"` and clear `row.slot`.
+1. **P1 #1**: Given `"The landlord was not required to repair the premises and refund the tenant's filing fee."`, verify `"The landlord was required to refund the tenant's filing fee."` returns `possible_contradiction` on both validators and falls back on the model path — while keeping `"The landlord was required to refund the tenant and the tenant did not attend the hearing."` → `"not required"` rejected.
+2. **P1 #2**: Given `"The tenant sought $500, but the Board awarded $100."`, verify `"The Board awarded $500."` is rejected while `"The Board awarded $100."` passes; given `"The landlord shall pay the tenant $100, and the tenant shall pay the landlord $500."`, verify `"The landlord shall pay the tenant $500."` and `"The tenant shall pay the landlord $100."` are rejected while `"The landlord shall pay the tenant $100."` passes.
+3. **P1 #3**: Given `"The Board awarded the tenant a $1 refund."`, verify `"$1 million"`, `"$1 thousand"`, `"$1k"`, `"$1M"`, and `"1 million dollars"` are rejected; given `"$1 million"`, verify `"$1"` is rejected; verify `"$2.5"` ↔ `"$2.50"` and `"$.50"` ↔ `"50 cents"` still pass.
+4. **P2**: Submit a whitespace-only Markdown file through intake -> verify `400` WITH `code: "pre_admission_rejected"`, 0 receipt rows in `ingestion_requests`, and Chrome clears the slot; verify a 2,301-paragraph Markdown file still returns `400` WITHOUT `code: "pre_admission_rejected"` and preserves `Check receipt` (`200 retryable`).
+5. **P3**: Inject `"no such table: retrieval_search_chunks_archive"` in both the 35-parameter combined query and 50-parameter split query -> verify `fetchChunksByIds` propagates the error, while `"no such table: retrieval_search_chunks"` still falls back to `document_chunks`.
 
 ### Full 12-Command Verification Suite
 ```bash
@@ -55,7 +53,7 @@ NEXT_PUBLIC_APP_ENV=local pnpm --filter @beedle/web build
 
 ### Output Format
 1. **Verdict**: Clear **Ship** or **No-Ship** for merging `new-style` into `main`.
-2. **Status of All 6 Fixes (3 P1s + 3 P2s)**: Pass/fail table with exact observed behavior.
+2. **Status of All 5 Fixes (3 P1s + 1 P2 + 1 P3)**: Pass/fail table with exact observed behavior.
 3. **Any Remaining / New Issues** (if any).
 4. **Verification Command Results**.
 ```

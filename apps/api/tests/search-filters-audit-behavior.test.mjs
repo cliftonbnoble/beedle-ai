@@ -295,6 +295,34 @@ test("Codex re-review P1 #3: fetchChunksByIds binds IDs via json_each within D1 
     };
     const legacyRows = await fetchChunksByIds({ DB: legacyNoRetrievalTableD1 }, chunkIds, scope.where, scope.params);
     assert.deepEqual(legacyRows.map((row) => row.chunkId), ["doc-chunk-1"]);
+
+    // Codex Fix 15 P3: prefix-matched table name (retrieval_search_chunks_archive) must NOT trigger legacy fallback
+    const prefixTableErrorD1 = {
+      prepare(sql) {
+        if (sql.includes("retrieval_search_chunks")) {
+          return {
+            bind() {
+              return {
+                async all() {
+                  throw new Error("no such table: retrieval_search_chunks_archive");
+                }
+              };
+            }
+          };
+        }
+        return DB.prepare(sql);
+      }
+    };
+    await assert.rejects(
+      fetchChunksByIds({ DB: prefixTableErrorD1 }, chunkIds, scope.where, scope.params),
+      /retrieval_search_chunks_archive/,
+      "Combined query must not fall back on a different table sharing the retrieval_search_chunks prefix"
+    );
+    await assert.rejects(
+      fetchChunksByIds({ DB: prefixTableErrorD1 }, chunkIds, `WHERE ${widePredicates}`, wideParams),
+      /retrieval_search_chunks_archive/,
+      "Split query must not fall back on a different table sharing the retrieval_search_chunks prefix"
+    );
   } finally {
     sqlite.close();
   }

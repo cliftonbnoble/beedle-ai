@@ -737,7 +737,7 @@ export async function fetchScopedDocumentIds(
 
 function isMissingRetrievalChunksTableError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return /no such table:\s*retrieval_search_chunks/i.test(message);
+  return /no such table:\s*(?:main\.)?["'`[]?retrieval_search_chunks["'`\]]?(?![a-z0-9_])/i.test(message);
 }
 
 export async function fetchChunksByIds(
