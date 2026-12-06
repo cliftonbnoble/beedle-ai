@@ -179,6 +179,34 @@ export function judgeSearchTerms(authorName: string | null | undefined): string[
   );
 }
 
+export function judgeSqlMatchValues(
+  authorName: string | null | undefined,
+  options: { includeHonorifics?: boolean } = {}
+): string[] {
+  const canonical = canonicalizeJudgeName(authorName);
+  if (!canonical) return [];
+  const baseValues = new Set<string>([canonical]);
+  const unaccented = stripDiacritics(canonical);
+  if (unaccented) baseValues.add(unaccented);
+
+  // Drop middle initial(s) like "Deborah K. Lim" -> "Deborah Lim" so older documents
+  // without middle initials match the canonical judge filter.
+  const withoutMiddleInitial = normalizeWhitespace(canonical.replace(/\b[A-Z]\.?\s+/g, " "));
+  if (withoutMiddleInitial && withoutMiddleInitial.split(" ").length >= 2) {
+    baseValues.add(withoutMiddleInitial);
+    const unaccentedNoMiddle = stripDiacritics(withoutMiddleInitial);
+    if (unaccentedNoMiddle) baseValues.add(unaccentedNoMiddle);
+  }
+
+  const isCanonical = CANONICAL_JUDGE_NAMES.includes(canonical as (typeof CANONICAL_JUDGE_NAMES)[number]);
+  if (options.includeHonorifics && isCanonical) {
+    for (const value of Array.from(baseValues)) {
+      baseValues.add(`Judge ${value}`);
+    }
+  }
+  return Array.from(baseValues).filter(Boolean);
+}
+
 export function queryReferencesJudge(query: string): string[] {
   return extractCanonicalJudgeNamesFromText(query || "");
 }

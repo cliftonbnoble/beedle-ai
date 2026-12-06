@@ -1138,7 +1138,7 @@ export async function runSearchInternal(
       : /\b(?:rodent|rodents|rat|rats|mouse|mice)\b/.test(queryDerived.normalizedQuery) && requestedCodes.includes("G76")
         ? "rodent infestation"
         : "";
-  const relaxedLegacyPestParsed = legacyPestSeedQuery && !parsed.filters.indexCodeOperator
+  const relaxedLegacyPestParsed = legacyPestSeedQuery && useSoftIndexCodeScope
     ? { ...parsed, filters: { ...parsed.filters, indexCodes: [] } }
     : null;
   const relaxedLegacyPestScope = relaxedLegacyPestParsed
@@ -1597,10 +1597,14 @@ export async function runSearchInternal(
     decisionLayerMap.set(documentId, buildDecisionDisplayLayers(candidates, context));
   }
   const decisionLayerChunkCache = new Map<string, ChunkRow[]>();
+  const decisionLayerFallbackLimit = Math.min(
+    60,
+    Math.max(parsed.limit + parsed.offset + 10, searchSessionPolicy.candidatePageSize * 3)
+  );
   const authorityFallbackDocumentIds = Array.from(decisionLayerMap.entries())
     .filter(([, layers]) => !isConclusionsLikeSectionLabel(layers.primaryAuthorityPassage?.sectionLabel || ""))
     .map(([documentId]) => documentId)
-    .slice(0, parsed.limit + parsed.offset + 10);
+    .slice(0, decisionLayerFallbackLimit);
   if (authorityFallbackDocumentIds.length > 0) {
     const authorityFallbackRows = await fetchAuthorityChunksByDocumentIds(
       env,
@@ -1637,7 +1641,7 @@ export async function runSearchInternal(
   const missingSupportingFactDocumentIds = Array.from(decisionLayerMap.entries())
     .filter(([, layers]) => shouldRetrySupportingFactFallback(layers, context))
     .map(([documentId]) => documentId)
-    .slice(0, parsed.limit + parsed.offset + 10);
+    .slice(0, decisionLayerFallbackLimit);
   if (missingSupportingFactDocumentIds.length > 0) {
     const supportingFactFallbackRows = await fetchSupportingFactChunksByDocumentIds(
       env,
@@ -1679,8 +1683,8 @@ export async function runSearchInternal(
     }
   }
   const decisionFirstLayerAware = orderDecisionFirst(decisionFirst, context, decisionLayerMap);
-  const diversified = diversify(decisionFirstLayerAware, context, pageWindow * 2);
-  let guarded = applyLowSignalStructuralGuard(diversified, context, pageWindow);
+  const diversified = diversify(decisionFirstLayerAware, context, searchSessionPolicy.maxResults);
+  let guarded = applyLowSignalStructuralGuard(diversified, context, searchSessionPolicy.maxResults);
   // PROD-SEARCH-01 (zero-hit contract): bge cosines never reach zero, so a query matching NOTHING
   // lexically still collects vector "neighbors" — measured in production, gibberish scores 0.505 to
   // 0.528 against effectively random decisions, while genuine semantic-only matches measure 0.64+

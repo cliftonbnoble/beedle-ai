@@ -1465,11 +1465,11 @@ export function diversify<T extends { row: ChunkRow; diagnostics: RankingDiagnos
 }
 
 
-export function applyLowSignalStructuralGuard<T extends { row: ChunkRow; diagnostics: RankingDiagnostics }>(
-  rows: T[],
+export function applyLowSignalStructuralGuard(
+  rows: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }>,
   context: SearchContext,
   limit: number
-): T[] {
+) {
   const queryDerived = getQueryDerivedContext(context);
   if (queryDerived.structuralIntent || context.queryType === "citation_lookup") {
     return rows.slice(0, limit);
@@ -1477,8 +1477,8 @@ export function applyLowSignalStructuralGuard<T extends { row: ChunkRow; diagnos
 
   const maxLowSignalInTop = Math.max(1, Math.floor(limit / 5));
   let lowSignalCount = 0;
-  const preferred: T[] = [];
-  const overflow: T[] = [];
+  const preferred: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
+  const overflow: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
 
   for (const candidate of rows) {
     const lowSignal = isLowSignalStructuralChunkType(candidate.row.sectionLabel || "");
