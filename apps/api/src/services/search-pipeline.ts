@@ -398,6 +398,7 @@ export async function runSearchInternal(
         docFrequencies.size > 0
           ? ladderGroups
               .map((group, position) => ({ group, position, df: docFrequencies.get(group[0] ?? "") ?? 0 }))
+              .filter((entry) => entry.df > 0)
               .sort((a, b) => a.df - b.df || a.position - b.position)
           : null;
       for (const keepGroups of [4, 3, 2]) {
@@ -406,7 +407,7 @@ export async function runSearchInternal(
         // NL benchmark was tuned and eval-verified against — DF-reordering those tiers measurably
         // starved it of a judged doc.
         const relaxedFtsQuery =
-          keepGroups === 2 && rarityRankedGroups && ladderGroups.length > keepGroups
+          keepGroups === 2 && rarityRankedGroups && rarityRankedGroups.length >= keepGroups && ladderGroups.length > keepGroups
             ? andOfGroupsFtsQuery(
                 rarityRankedGroups
                   .slice(0, keepGroups)
@@ -450,6 +451,7 @@ export async function runSearchInternal(
       }
     }
   }
+  const phraseFtsRowCount = lexicalRows.length;
   if(!skipLexicalForVectorFirstIssueSearch && literalQuotedSpans.length===0) {
     const indexedRows=await indexedLexicalSearch(env,where,params,keywordTermsOverride?.length?keywordTermsOverride:[effectiveQuery],recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch});
     const seen=new Set(lexicalRows.map(row=>row.chunkId));
@@ -464,7 +466,7 @@ export async function runSearchInternal(
   const vectorSearchStartedAt = Date.now();
   const phraseFtsHasEnoughEvidence =
     phraseFtsEligible &&
-    lexicalRows.length >= Math.min(Math.max(parsed.limit, 8), 18) &&
+    phraseFtsRowCount >= Math.min(Math.max(parsed.limit, 8), 18) &&
     !activeStructuredKinds.length;
   // Quoted queries are literal intent: every result must actually contain the quoted spans, and the
   // literal FTS arm is the complete answer set for that. Vector neighbors are topical look-alikes
@@ -1402,7 +1404,8 @@ export async function runSearchInternal(
   if (literalSpanChunkTextByDocument.size > 0) {
     decisionScopeDocumentIds = decisionScopeDocumentIds.filter((documentId) => literalSpanChunkTextByDocument.has(documentId));
   }
-  if (!bypassScopedKeywordRecall && recallConfig.fallbackDocumentLimit > 0 && literalSpanChunkTextByDocument.size === 0) {
+  const useMergedOnlyDecisionScope = recallConfig.issueGuidedSearch || queryType === "keyword";
+  if (!useMergedOnlyDecisionScope && !bypassScopedKeywordRecall && recallConfig.fallbackDocumentLimit > 0 && literalSpanChunkTextByDocument.size === 0) {
     const fallbackFetchStartedAt = Date.now();
     const fallbackDocumentIds = await fetchScopedDocumentIds(env, where, params, recallConfig.fallbackDocumentLimit);
     for (const documentId of fallbackDocumentIds) {
@@ -1421,7 +1424,6 @@ export async function runSearchInternal(
   const decisionScopeDocumentIdSet = new Set(decisionScopeDocumentIds);
   const decisionScopeFetchStartedAt = Date.now();
   logStage("decision_scope_fetch_start", { decisionScopeDocumentCount });
-  const useMergedOnlyDecisionScope = recallConfig.issueGuidedSearch || queryType === "keyword";
   let decisionScopeRows = useMergedOnlyDecisionScope
     ? Array.from(merged.values()).filter((row) => decisionScopeDocumentIdSet.has(row.documentId))
     : await fetchChunksByDocumentIds(env, decisionScopeDocumentIds, where, params);

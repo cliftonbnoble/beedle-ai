@@ -36,6 +36,20 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
     normalizedQuery: queryDerived.normalizedRetrievalQuery,
     normalizedText: loweredSnippet
   });
+  const userLexical =
+    context.retrievalQuery === context.query
+      ? lexical
+      : lexicalScore(searchableText, context.query, {
+          normalizedGroups: queryDerived.normalizedPhraseConceptGroups,
+          normalizedQuery: queryDerived.normalizedQuery,
+          normalizedText: loweredSnippet
+        });
+  const effectiveLexical =
+    context.retrievalQuery === context.query
+      ? lexical
+      : userLexical > 0
+        ? Math.max(userLexical, 0.65 * userLexical + 0.35 * lexical)
+        : lexical * 0.85;
   const loweredQuery = queryDerived.normalizedQuery;
   const queryIntent = queryDerived.queryIntent;
   const issueTerms = queryDerived.normalizedIssueTerms;
@@ -284,7 +298,7 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
   }
 
   let rerank =
-    lexical * 0.42 +
+    effectiveLexical * 0.42 +
     calibratedVectorFusionScore(vectorScore) * 0.23 +
     exactPhraseBoost +
     citationBoost +
@@ -847,6 +861,10 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
       why.push("porch_context_missing_penalty");
     }
   }
+  const hasOtherCompetingConcept =
+    /\b(?:mold|mildew|eviction|evicted|unlawful detainer|harassment|retaliation|infestation|rodent|cockroach|bed bug|heat|heating|hot water|buyout|rent increase|security deposit|sublet|nuisance|noise|plumbing|sewage|electrical|roof)\b/.test(
+      loweredQuery
+    );
   if (queryDerived.windowsQuery) {
     const windowsCapitalImprovementDrift =
       /\bcapital improvement\b|\bnew windows\b|\bcertified\b|\bpassthrough\b|\bamortiz/.test(loweredSnippet) &&
@@ -854,12 +872,12 @@ export function scoreRow(row: ChunkRow, vectorScore: number, context: SearchCont
         loweredSnippet
       );
     if (hasWindowsContext(searchableText, normalizedTextContext)) {
-      rerank += conclusionsLikeChunk ? 0.2 : findingsLikeChunk ? 0.14 : 0.1;
+      rerank += hasOtherCompetingConcept ? 0.08 : conclusionsLikeChunk ? 0.2 : findingsLikeChunk ? 0.14 : 0.1;
       why.push("windows_context_boost");
-    } else if (windowsCapitalImprovementDrift) {
+    } else if (!hasOtherCompetingConcept && windowsCapitalImprovementDrift) {
       rerank -= 0.28;
       why.push("windows_capital_improvement_drift_penalty");
-    } else if (vectorScore > 0.16 || lexical > 0.12) {
+    } else if (!hasOtherCompetingConcept && (vectorScore > 0.16 || lexical > 0.12)) {
       rerank -= 0.18;
       why.push("windows_context_missing_penalty");
     }

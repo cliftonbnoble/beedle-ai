@@ -40,6 +40,14 @@ const NORMALIZED_VECTOR_SKIP_BROAD_ISSUE_TERMS = VECTOR_SKIP_BROAD_ISSUE_TERMS.m
 
 const NORMALIZED_VECTOR_FIRST_ISSUE_TERMS = VECTOR_FIRST_ISSUE_TERMS.map((term) => normalize(term));
 
+const COMPETING_LEGAL_TOPIC_PATTERN =
+  /\b(?:mold|mildew|eviction|evicted|unlawful detainer|harassment|retaliation|infestation|rodent|cockroach|bed bug|heat|heating|hot water|buyout|rent increase|security deposit|sublet|nuisance|noise|plumbing|sewage|electrical|roof|leak|leaking|habitability)\b/;
+
+function isCompoundWithOtherTopic(normalizedQuery: string, ownPattern: RegExp): boolean {
+  const withoutOwn = normalizedQuery.replace(ownPattern, " ");
+  return COMPETING_LEGAL_TOPIC_PATTERN.test(withoutOwn);
+}
+
 
 export function shouldSkipVectorSearch(
   query: string,
@@ -77,6 +85,10 @@ export function shouldSkipVectorSearch(
   // and, with lexical also skipped for the vector-first class, got neither.
   if (tokenCount <= 3 && NORMALIZED_VECTOR_FIRST_ISSUE_TERMS.some((term) => normalizedQuery.includes(term))) return false;
   if (tokenCount <= 2) return true;
+  if (meaningfulLexicalTokens(normalizedQuery).length >= 3 && COMPETING_LEGAL_TOPIC_PATTERN.test(normalizedQuery)) {
+    const distinctSignals = inferIssueTerms(query, normalizedQueryContext);
+    if (distinctSignals.length >= 2 || /\beviction\b|\bunlawful detainer\b/.test(normalizedQuery)) return false;
+  }
   if (inferIssueTerms(query, normalizedQueryContext).length > 0 && tokenCount <= 12) return true;
   if (tokenCount <= 3 && NORMALIZED_VECTOR_SKIP_BROAD_ISSUE_TERMS.some((term) => normalizedQuery.includes(term))) return true;
   if (tokenCount <= 3 && shouldUseSoftIndexCodeScope(query, filters)) return true;
@@ -259,55 +271,55 @@ export function expandQueryForRetrieval(query: string): string {
   if (isPackageSecurityQuery(q)) {
     add("package security", "package theft", "stolen packages", "package safety", "mail theft", "mailroom security");
   }
-  if (isDogQuery(q)) {
+  if (isDogQuery(q) && !isCompoundWithOtherTopic(q, /\bdogs?\b/g)) {
     add("dog", "dogs", "dog-free building", "no pets", "pet policy", "dog park", "service animal");
   }
-  if (isIntercomQuery(q)) {
+  if (isIntercomQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:intercom|door buzzer|entry system)\b/g)) {
     add("intercom", "broken intercom", "door buzzer", "entry system", "security gate", "buzz in");
   }
-  if (isGarageSpaceQuery(q)) {
+  if (isGarageSpaceQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:garage|parking|carport|tandem)\b/g)) {
     add("garage space", "parking space", "garage parking", "carport parking", "tandem space", "parking housing service");
   }
-  if (isCommonAreasQuery(q)) {
+  if (isCommonAreasQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:common areas?|janitorial)\b/g)) {
     add("common areas", "common area", "janitorial service", "unclean common areas", "clean common areas", "common-area cleanliness");
   }
-  if (isStairsQuery(q)) {
+  if (isStairsQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:stairs?|handrail|stairwell)\b/g)) {
     add("stairs", "loose stairs", "handrail", "back stairs", "stairwell", "fall hazard");
   }
-  if (isPorchQuery(q)) {
+  if (isPorchQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:porch|landing)\b/g)) {
     add("porch", "front porch", "back porch", "landing", "storage room", "porch door");
   }
-  if (isWindowsQuery(q)) {
+  if (isWindowsQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:windows?|window sash|window latch)\b/g)) {
     add("windows", "window", "inoperable windows", "broken windows", "window latch", "window sash", "operable windows");
   }
-  if (isCollegeQuery(q)) {
+  if (isCollegeQuery(q) && !isCompoundWithOtherTopic(q, /\bcollege\b/g)) {
     add("college", "attend college", "student housing", "school breaks", "temporary absence", "return to live in the unit");
   }
-  if (isSelfEmployedQuery(q)) {
+  if (isSelfEmployedQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:self employed|self-employed|schedule c|1099)\b/g)) {
     add("self employed", "self-employed", "1099", "schedule c", "tax returns", "principal residence");
   }
   if (isAdjudicatedQuery(q)) {
     add("adjudicated", "adjudicate", "already decided", "previously decided", "precluded", "state court");
   }
-  if (isSocialMediaQuery(q)) {
+  if (isSocialMediaQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:social media|facebook|instagram|nextdoor)\b/g)) {
     add("social media", "facebook", "instagram", "nextdoor", "facebook marketplace", "posted on social media");
   }
-  if (isCaregiverQuery(q)) {
+  if (isCaregiverQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:caregiver|caregiving|caretaker)\b/g)) {
     add("caregiver", "caregiving", "primary caregiver", "care for", "return to live in the unit", "principal residence");
   }
   if (isPoopQuery(q)) {
     add("poop", "feces", "faeces", "dog waste", "animal waste", "human feces", "sewage");
   }
-  if (isMootQuery(q)) {
+  if (isMootQuery(q) && !isCompoundWithOtherTopic(q, /\bmoot\b/g)) {
     add("moot", "rendered moot", "null and void", "rescinded", "administratively dismissed", "withdrawn");
   }
-  if (isRemoteWorkQuery(q)) {
+  if (isRemoteWorkQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:remote work|work from home|working from home|telework|telecommut\w*)\b/g)) {
     add("remote work", "work from home", "working from home", "unable to work from home", "construction noise", "utility outage");
   }
-  if (isDivorceQuery(q)) {
+  if (isDivorceQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:divorce|divorced|separated|separation)\b/g)) {
     add("divorce", "divorced", "separated", "separation", "spouse moved out", "marital issues", "live separately");
   }
-  if (isCoLivingQuery(q)) {
+  if (isCoLivingQuery(q) && !isCompoundWithOtherTopic(q, /\b(?:co-living|coliving)\b/g)) {
     add("co-living", "coliving", "separate tenancy", "separate rental agreements", "individual room", "separately rented", "common areas");
   }
 
@@ -317,61 +329,62 @@ export function expandQueryForRetrieval(query: string): string {
 
 
 export function chooseVectorQuery(originalQuery: string): string {
+  const normalized = normalize(originalQuery);
   if (isCameraPrivacyQuery(originalQuery)) {
     return "camera privacy security camera surveillance invasion of privacy video monitoring";
   }
   if (isPackageSecurityQuery(originalQuery)) {
     return "package security package theft stolen packages mail theft mailroom security delivery security secure package delivery";
   }
-  if (isDogQuery(originalQuery)) {
+  if (isDogQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\bdogs?\b/g)) {
     return "dog dogs dog-free building no pets pet policy service animal emotional support animal dog park housing service";
   }
-  if (isIntercomQuery(originalQuery)) {
+  if (isIntercomQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:intercom|door buzzer|entry system)\b/g)) {
     return "intercom broken intercom door buzzer entry system security gate housing service";
   }
-  if (isGarageSpaceQuery(originalQuery)) {
+  if (isGarageSpaceQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:garage|parking|carport|tandem)\b/g)) {
     return "garage space parking space garage parking carport parking tandem space housing service";
   }
-  if (isCommonAreasQuery(originalQuery)) {
+  if (isCommonAreasQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:common areas?|janitorial)\b/g)) {
     return "common areas common area janitorial service clean common areas housing service";
   }
-  if (isStairsQuery(originalQuery)) {
+  if (isStairsQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:stairs?|handrail|stairwell)\b/g)) {
     return "stairs loose stairs handrail back stairs stairwell fall hazard housing service";
   }
-  if (isPorchQuery(originalQuery)) {
+  if (isPorchQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:porch|landing)\b/g)) {
     return "porch front porch back porch landing porch door storage room housing service hazard leak";
   }
-  if (isWindowsQuery(originalQuery)) {
+  if (isWindowsQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:windows?|window sash|window latch)\b/g)) {
     return "windows inoperable windows broken windows window latch window sash operable windows housing service draft leak";
   }
-  if (isCollegeQuery(originalQuery)) {
+  if (isCollegeQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\bcollege\b/g)) {
     return "college attend college student housing school breaks temporary absence return to live in the unit permanent residence";
   }
-  if (isSelfEmployedQuery(originalQuery)) {
+  if (isSelfEmployedQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:self employed|self-employed|schedule c|1099)\b/g)) {
     return "self employed self-employed 1099 schedule c tax returns principal residence address";
   }
   if (isAdjudicatedQuery(originalQuery)) {
     return "adjudicated adjudicate already decided previously decided precluded preclusion state court";
   }
-  if (isSocialMediaQuery(originalQuery)) {
+  if (isSocialMediaQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:social media|facebook|instagram|nextdoor)\b/g)) {
     return "social media facebook instagram nextdoor facebook marketplace posted online residency occupancy roommate search";
   }
-  if (isCaregiverQuery(originalQuery)) {
+  if (isCaregiverQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:caregiver|caregiving|caretaker)\b/g)) {
     return "caregiver caregiving primary caregiver care for principal residence return to live in the unit family assistance";
   }
   if (isPoopQuery(originalQuery)) {
     return "poop feces faeces dog waste animal waste human feces sewage sanitation contamination";
   }
-  if (isMootQuery(originalQuery)) {
+  if (isMootQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\bmoot\b/g)) {
     return "moot rendered moot null and void rescinded administratively dismissed withdrawn";
   }
-  if (isRemoteWorkQuery(originalQuery)) {
+  if (isRemoteWorkQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:remote work|work from home|working from home|telework|telecommut\w*)\b/g)) {
     return "remote work work from home working from home unable to work from home construction noise utility outage peaceful enjoyment";
   }
-  if (isDivorceQuery(originalQuery)) {
+  if (isDivorceQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:divorce|divorced|separated|separation)\b/g)) {
     return "divorce divorced separated separation spouse moved out marital issues live separately residence occupancy";
   }
-  if (isCoLivingQuery(originalQuery)) {
+  if (isCoLivingQuery(originalQuery) && !isCompoundWithOtherTopic(normalized, /\b(?:co-living|coliving)\b/g)) {
     return "co-living separate tenancy individual room separate rental agreements common areas shared kitchen";
   }
   return String(originalQuery || "").trim();
