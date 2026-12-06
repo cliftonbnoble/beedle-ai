@@ -735,6 +735,11 @@ export async function fetchScopedDocumentIds(
   }
 }
 
+function isMissingRetrievalChunksTableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /no such table:\s*retrieval_search_chunks/i.test(message);
+}
+
 export async function fetchChunksByIds(
   env: Env,
   chunkIds: string[],
@@ -807,33 +812,34 @@ export async function fetchChunksByIds(
      AND rs.active = 1`;
   // If a very wide filter scope would push the double-bound UNION ALL close to D1's 100-bind
   // limit, execute each arm separately so active retrieval_search_chunks are never dropped.
+  // Only fall back to document_chunks alone when the legacy schema lacks retrieval_search_chunks;
+  // propagate all other read errors instead of returning a silently incomplete partial result.
   if (params.length * 2 + 2 > 98) {
-    try {
-      const [docRows, retRows] = await Promise.all([
-        env.DB.prepare(documentArmSql).bind(idsJson, ...params).all<ChunkRow>(),
-        env.DB.prepare(retrievalArmSql).bind(idsJson, ...params).all<ChunkRow>().catch(() => ({ results: [] as ChunkRow[] }))
-      ]);
-      return [...(docRows.results ?? []), ...(retRows.results ?? [])];
-    } catch (error) {
-      if (isRetryableSearchError(error)) return [];
-      throw error;
-    }
+    const [docRows, retRows] = await Promise.all([
+      env.DB.prepare(documentArmSql).bind(idsJson, ...params).all<ChunkRow>(),
+      env.DB.prepare(retrievalArmSql)
+        .bind(idsJson, ...params)
+        .all<ChunkRow>()
+        .catch((error: unknown) => {
+          if (isMissingRetrievalChunksTableError(error)) return { results: [] as ChunkRow[] };
+          throw error;
+        })
+    ]);
+    return [...(docRows.results ?? []), ...(retRows.results ?? [])];
   }
   try {
     const rows = await env.DB.prepare(`${documentArmSql}\n\n     UNION ALL\n\n     ${retrievalArmSql}`)
       .bind(idsJson, ...params, idsJson, ...params)
       .all<ChunkRow>();
     return rows.results ?? [];
-  } catch {
-    try {
-      const rows = await env.DB.prepare(documentArmSql)
-        .bind(idsJson, ...params)
-        .all<ChunkRow>();
-      return rows.results ?? [];
-    } catch (error) {
-      if (isRetryableSearchError(error)) return [];
+  } catch (error) {
+    if (!isMissingRetrievalChunksTableError(error)) {
       throw error;
     }
+    const rows = await env.DB.prepare(documentArmSql)
+      .bind(idsJson, ...params)
+      .all<ChunkRow>();
+    return rows.results ?? [];
   }
 }
 

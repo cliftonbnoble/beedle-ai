@@ -154,21 +154,110 @@ const words=(text:string)=>new Set((text.toLowerCase().match(/[a-z]{3,}/g)||[]).
 const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|failed|fails)\b|\bno\b(?!\.?\s*(?:\d|#|[ltm]\d{3,}))|n['’]t\b/i.test(text);
 const polarityStopWords=new Set(['not','never','without','cannot','denied','deny','failed','fails','no','did','does','was','were','is','are','has','had','have']);
 const polarityTopicWords=(text:string)=>new Set([...words(text)].filter(word=>!polarityStopWords.has(word)));
+const clauseVerbOrNeg=/\b(?:is|was|are|were|be|been|did|does|do|has|had|have|can|could|may|might|must|shall|should|will|would|not|never|no|denied|deny|failed|fails|dismissed|rejected|granted|awarded|ordered|required|refund|refunded|reimburse|paid|pay|attend|attended|appeared|found|proved|established|violated|reduced|increased|authorized|approved)\b|n['’]t\b/i;
+type CurrencyMention={raw:string;cents:number;start:number;end:number};
+const currencyPattern=/(?:\b(?:USD|US\$)\s*|\$\s*)(?:(\d+(?:,\d{3})*(?:\.\d{1,2})?)|(\.\d{1,2}))\b|\b(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(USD|dollars?|cents?)\b/gi;
+function parseCurrencyToCents(rawNumber:string,unit?:string):number|null {
+ const clean=rawNumber.replace(/,/g,'');
+ if(unit && /^cents?$/i.test(unit))return /^\d+$/.test(clean)?Number(clean):null;
+ const match=/^(\d*)(?:\.(\d{1,2}))?$/.exec(clean);
+ if(!match || (!match[1] && !match[2]))return null;
+ const whole=match[1]?Number(match[1]):0;
+ const cents=Number((match[2]??'').padEnd(2,'0'));
+ if(!Number.isSafeInteger(whole)||!Number.isSafeInteger(cents))return null;
+ return whole*100+cents;
+}
+function extractCurrencyMentions(text:string):CurrencyMention[] {
+ const out:CurrencyMention[]=[];
+ for(const match of text.matchAll(currencyPattern)) {
+  const rawNum=match[1]??match[2]??match[3];
+  if(!rawNum)continue;
+  const cents=parseCurrencyToCents(rawNum,match[4]);
+  if(cents===null)continue;
+  const start=match.index??0;
+  out.push({raw:match[0],cents,start,end:start+match[0].length});
+ }
+ return out;
+}
 const splitPolarityClauses=(text:string)=>{
  const sents=completeAssistantSentences(/[.!?]["”’)]*$/.test(text)?text:`${text}.`).map(span=>span.text);
  const out:string[]=[];
  for(const sent of (sents.length?sents:[text])) {
-  const parts=sent.split(/;\s+|\s*,\s+(?:but|however|while|whereas|although|and)\s+/i).map(part=>part.trim()).filter(Boolean);
-  if(parts.length>1 && parts.every(part=>polarityTopicWords(part).size>=3))out.push(...parts);
-  else out.push(sent);
+  for(const semi of sent.split(/;\s+/).map(part=>part.trim()).filter(Boolean)) {
+   const contrastParts:string[]=[];
+   let cursor=0;
+   for(const match of semi.matchAll(/\s*,?\s+\b(?:but|however|while|whereas|although)\b\s+/gi)) {
+    const idx=match.index??0;
+    const left=semi.slice(cursor,idx).trim();
+    const right=semi.slice(idx+match[0].length).trim();
+    if(left && right && !/\bnot\s+only\b[^,;]{0,40}$/i.test(left) && polarityTopicWords(left).size>=2 && clauseVerbOrNeg.test(right)) {
+     contrastParts.push(left);
+     cursor=idx+match[0].length;
+    }
+   }
+   contrastParts.push(semi.slice(cursor).trim());
+   for(const part of contrastParts.filter(Boolean)) {
+    let andCursor=0;
+    const andParts:string[]=[];
+    for(const match of part.matchAll(/\s*,?\s+\band\b\s+/gi)) {
+     const idx=match.index??0;
+     const left=part.slice(andCursor,idx).trim();
+     const right=part.slice(idx+match[0].length).trim();
+     if(left && right && polarityTopicWords(left).size>=2 && clauseVerbOrNeg.test(left) && clauseVerbOrNeg.test(right)) {
+      andParts.push(left);
+      andCursor=idx+match[0].length;
+     }
+    }
+    andParts.push(part.slice(andCursor).trim());
+    out.push(...andParts.filter(Boolean));
+   }
+  }
  }
  return out.length?out:[text];
 };
-const currencyPattern=/(?:\$\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\b|\b(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s+dollars?\b)/gi;
-const normalizeCurrency=(raw:string)=>{
- const clean=raw.replace(/,/g,'');
- return /^\d+\.0+$/.test(clean) ? clean.replace(/\.0+$/,'') : clean;
+const polarityTopicTokens=(text:string)=>{
+ const tokens=polarityTopicWords(text);
+ for(const mention of extractCurrencyMentions(text))tokens.add(`cur:${mention.cents}`);
+ for(const num of text.match(/\b\d+(?:,\d{3})*(?:\.\d+)*(?:\([a-z0-9]+\))*/gi)||[]) {
+  tokens.add(`num:${num.toLowerCase().replace(/,/g,'')}`);
+ }
+ return tokens;
 };
+const normalizeClauseText=(text:string)=>compact(text).toLowerCase().replace(/[.!?]+$/,'');
+const amountContextStopWords=new Set([
+ ...stopWords,'board','judge','alj','hearing','officer','administrative','law','ordered','order','orders',
+ 'awarded','award','awards','granted','grant','grants','found','finds','finding','findings',
+ 'decision','case','petition','rent','monthly','per','month','months','year','years','total','amount','sum'
+]);
+const amountContextTokens=(segment:string)=>
+ new Set((segment.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(word=>!amountContextStopWords.has(word)));
+const amountPrepBefore=(text:string,start:number)=>
+ /\b(from|to|by|of|for|at)\s+(?:the\s+|a\s+|an\s+)?$/i.exec(text.slice(Math.max(0,start-20),start))?.[1]?.toLowerCase()??null;
+function currencyMentionContexts(text:string,mentions:CurrencyMention[]) {
+ const sepRe=/[;,]|(?:\s+\b(?:and|or|but|while|whereas)\b\s+)/gi;
+ const sentenceSpans=completeAssistantSentences(/[.!?]["”’)]*$/.test(text)?text:`${text}.`);
+ return mentions.map((mention,index)=>{
+  const sent=sentenceSpans.find(span=>mention.start>=span.start && mention.start<=span.end) ?? {start:0,end:text.length};
+  let left=sent.start;
+  let right=sent.end;
+  const prev=mentions[index-1];
+  if(prev && prev.end>=sent.start) {
+   const between=text.slice(prev.end,mention.start);
+   let lastSepEnd=-1;
+   for(const m of between.matchAll(sepRe))lastSepEnd=(m.index??0)+m[0].length;
+   if(lastSepEnd>=0)left=prev.end+lastSepEnd;
+  }
+  const next=mentions[index+1];
+  if(next && next.start<=sent.end) {
+   const between=text.slice(mention.end,next.start);
+   const firstSep=sepRe.exec(between);
+   sepRe.lastIndex=0;
+   if(firstSep && firstSep.index!==undefined)right=mention.end+firstSep.index;
+  }
+  const segment=text.slice(left,right);
+  return {cents:mention.cents,tokens:amountContextTokens(segment),prep:amountPrepBefore(text,mention.start)};
+ });
+}
 const provisionCue=/\b(?:section|sec\.?|rule|rules|ordinance|ord\.?|subdivision|subd\.?|part|chapter|ch\.?|article|art\.?|code)\s*$|§\s*$/i;
 const decisionGeneralizations = [
  /\b(?:all|every|most|many|few|no)\s+(?:(?:of\s+)?the\s+)?(?:published\s+|similar\s+)?(?:cases?|decisions?|rulings?|petitions?)\b/i,
@@ -213,10 +302,16 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   const quoteClauses=spans.flatMap(span=>splitPolarityClauses(span.quote));
   const claimClauses=splitPolarityClauses(claim.text);
   for(const claimClause of claimClauses) {
-   const claimTopic=polarityTopicWords(claimClause);
+   const normalizedClaimClause=normalizeClauseText(claimClause);
+   const exactQuoteClause=quoteClauses.find(qc=>normalizeClauseText(qc)===normalizedClaimClause);
    const claimNeg=negative(claimClause);
+   if(exactQuoteClause) {
+    if(negative(exactQuoteClause)!==claimNeg)throw new AssistantEvidenceError('possible_contradiction');
+    continue;
+   }
+   const claimTopic=polarityTopicTokens(claimClause);
    const scored=quoteClauses.map(qc=>{
-    const qt=polarityTopicWords(qc);
+    const qt=polarityTopicTokens(qc);
     let overlap=0;
     for(const w of claimTopic)if(qt.has(w))overlap++;
     return {overlap,neg:negative(qc)};
@@ -238,14 +333,37 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
    throw new AssistantEvidenceError('provision_not_in_quotes');
   }
   const metadata=decisions.filter(decision=>spans.some(span=>span.documentId===decision.documentId)).map(decision=>`${decision.title} ${decision.citation}`).join(' ');
-  const sourceCurrencies=new Set<string>();
-  for(const match of quotes.matchAll(currencyPattern)) {
-   const amount=match[1] ?? match[2];
-   if(amount)sourceCurrencies.add(normalizeCurrency(amount));
+  const sourceCurrencyMentions=spans.flatMap(span=>extractCurrencyMentions(span.quote).map(mention=>({...mention,quote:span.quote})));
+  const sourceCurrencySet=new Set(sourceCurrencyMentions.map(mention=>mention.cents));
+  const claimCurrencyMentions=extractCurrencyMentions(claim.text);
+  for(const mention of claimCurrencyMentions) {
+   if(!sourceCurrencySet.has(mention.cents))throw new AssistantEvidenceError('unmatched_number_or_provision');
   }
-  for(const match of claim.text.matchAll(currencyPattern)) {
-   const amount=match[1] ?? match[2];
-   if(!amount || !sourceCurrencies.has(normalizeCurrency(amount)))throw new AssistantEvidenceError('unmatched_number_or_provision');
+  if(sourceCurrencySet.size>=2 && claimCurrencyMentions.length>0) {
+   const sourceContexts=spans.flatMap(span=>currencyMentionContexts(span.quote,extractCurrencyMentions(span.quote)));
+   const claimContexts=currencyMentionContexts(claim.text,claimCurrencyMentions);
+   for(const cm of claimContexts) {
+    const scoreOverlap=(src:{tokens:Set<string>})=>{
+     let count=0;
+     for(const token of cm.tokens)if(src.tokens.has(token))count++;
+     return count;
+    };
+    const sameSources=sourceContexts.filter(src=>src.cents===cm.cents);
+    const otherSources=sourceContexts.filter(src=>src.cents!==cm.cents);
+    const sameBest=Math.max(0,...sameSources.map(scoreOverlap));
+    const otherBest=Math.max(0,...otherSources.map(scoreOverlap));
+    if(cm.tokens.size>0 && (sameBest===0 || otherBest>sameBest)) {
+     throw new AssistantEvidenceError('unmatched_number_or_provision');
+    }
+    if(cm.prep && (cm.prep==='from' || cm.prep==='to')) {
+     const sameHasPrep=sameSources.some(src=>src.prep===cm.prep);
+     const sameHasOpposite=sameSources.some(src=>src.prep && src.prep!==cm.prep);
+     const otherHasPrep=otherSources.some(src=>src.prep===cm.prep);
+     if(!sameHasPrep && sameHasOpposite && otherHasPrep) {
+      throw new AssistantEvidenceError('unmatched_number_or_provision');
+     }
+    }
+   }
   }
   const numberPattern=/\b\d+(?:,\d{3})*(?:\.\d+)*(?:\([a-z0-9]+\))*/gi;
   const sourceNumbers=new Set<string>();
@@ -260,9 +378,13 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   for(const match of claim.text.matchAll(numberPattern)) {
    const raw=match[0];
    const start=match.index ?? 0;
+   const end=start+raw.length;
+   if(claimCurrencyMentions.some(mention=>start>=mention.start && end<=mention.end))continue;
    const before=claim.text.slice(Math.max(0,start-24),start);
-   const after=claim.text.slice(start+raw.length,start+raw.length+12);
-   if(/\$\s*$/.test(before) || /^\s+dollars?\b/i.test(after))continue;
+   const after=claim.text.slice(end,end+14);
+   if(/(?:\$|\bUSD\b|\bUS\$)\s*\.?$/i.test(before) || /^\s*(?:USD|dollars?|cents?)\b/i.test(after)) {
+    throw new AssistantEvidenceError('unmatched_number_or_provision');
+   }
    const normalized=raw.toLowerCase().replace(/,/g,'');
    const isProvision=provisionCue.test(before);
    const matched=sourceNumbers.has(normalized)

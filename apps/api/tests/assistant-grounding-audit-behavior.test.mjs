@@ -291,23 +291,162 @@ test("Codex re-review P1 #1 & #2: legal provisions cannot become currency and un
   );
 
   // Single compound sentence with opposing clause polarities must also reject obligation flip
-  const compoundQuote = "The landlord was required to refund the tenant, and the tenant did not attend the hearing.";
-  const compoundRows = [makeDecision("pol2", compoundQuote, "T220003")];
-  const compoundEvidence = assistantEvidence(compoundRows);
+  for (const compoundQuote of [
+    "The landlord was required to refund the tenant, and the tenant did not attend the hearing.",
+    "The landlord was required to refund the tenant and the tenant did not attend the hearing.",
+    "The landlord was required to refund the tenant, but did not."
+  ]) {
+    const compoundRows = [makeDecision("pol2", compoundQuote, "T220003")];
+    const compoundEvidence = assistantEvidence(compoundRows);
+    const compoundChoices = assistantQuoteChoices(compoundEvidence);
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({
+            claims: [
+              {
+                text: "The landlord was not required to refund the tenant.",
+                evidence: [{ quoteId: compoundChoices[0].quoteId }]
+              }
+            ]
+          }),
+          compoundChoices,
+          compoundEvidence,
+          compoundRows
+        ),
+      /possible_contradiction/,
+      `must reject reversed obligation for "${compoundQuote}"`
+    );
+  }
+
+  // Codex final-review P1 #2: USD / US$ / leading-decimal $.50 cannot come from provisions/counts; $2.5 <-> $2.50 passes both ways
+  const ruleBareQuote = "The Board awarded the tenant a refund under Rule 6.10.";
+  const ruleBareRows = [makeDecision("cur1", ruleBareQuote, "T220004")];
+  const ruleBareEv = assistantEvidence(ruleBareRows);
+  const ruleBareChoices = assistantQuoteChoices(ruleBareEv);
+  for (const badCurrencyClaim of [
+    "The Board awarded the tenant a refund of USD 6.10.",
+    "The Board awarded the tenant a refund of US$ 6.10.",
+    "The Board awarded the tenant a refund of 6.10 USD."
+  ]) {
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({ claims: [{ text: badCurrencyClaim, evidence: [{ quoteId: ruleBareChoices[0].quoteId }] }] }),
+          ruleBareChoices,
+          ruleBareEv,
+          ruleBareRows
+        ),
+      /unmatched_number_or_provision/,
+      `must reject "${badCurrencyClaim}"`
+    );
+  }
+
+  const daysQuote = "The Board ordered the landlord to refund the tenant after 50 days.";
+  const daysRows = [makeDecision("cur2", daysQuote, "T220005")];
+  const daysEv = assistantEvidence(daysRows);
+  const daysChoices = assistantQuoteChoices(daysEv);
+  for (const badCentsClaim of [
+    "The Board ordered the landlord to refund the tenant $.50.",
+    "The Board ordered the landlord to refund the tenant 50 cents."
+  ]) {
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({ claims: [{ text: badCentsClaim, evidence: [{ quoteId: daysChoices[0].quoteId }] }] }),
+          daysChoices,
+          daysEv,
+          daysRows
+        ),
+      /unmatched_number_or_provision/,
+      `must reject "${badCentsClaim}"`
+    );
+  }
+
+  // Positive control: $2.5 <-> $2.50 both directions
+  for (const [srcAmt, clmAmt] of [
+    ["$2.50", "$2.5"],
+    ["$2.5", "$2.50"]
+  ]) {
+    const q = `The Board awarded a daily rent reduction of ${srcAmt}.`;
+    const r = [makeDecision("cur3", q, "T220006")];
+    const ev = assistantEvidence(r);
+    const parsed = parseAssistantClaims(
+      JSON.stringify({ claims: [{ text: `The Board awarded a daily rent reduction of ${clmAmt}.`, evidence: [{ sourceId: "S1", quote: q }] }] }),
+      ev,
+      r
+    );
+    assert.equal(parsed.length, 1, `${srcAmt} -> ${clmAmt} must pass`);
+  }
+
+  // Codex final-review P1 #3: swapped genuine amounts between two remedies must be rejected
+  const twoAmtQuote = "The Board ordered a $100 tenant refund and a $500 owner credit.";
+  const twoAmtRows = [makeDecision("amt1", twoAmtQuote, "T220007")];
+  const twoAmtEv = assistantEvidence(twoAmtRows);
+  const twoAmtChoices = assistantQuoteChoices(twoAmtEv);
+  for (const swappedClaim of [
+    "The Board ordered a $500 tenant refund and a $100 owner credit.",
+    "The Board ordered a $500 tenant refund."
+  ]) {
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({ claims: [{ text: swappedClaim, evidence: [{ quoteId: twoAmtChoices[0].quoteId }] }] }),
+          twoAmtChoices,
+          twoAmtEv,
+          twoAmtRows
+        ),
+      /unmatched_number_or_provision/,
+      `must reject swapped remedy amount: "${swappedClaim}"`
+    );
+  }
+  assert.equal(
+    validateAssistantQuoteClaims(
+      JSON.stringify({ claims: [{ text: "The Board ordered a $500 owner credit.", evidence: [{ quoteId: twoAmtChoices[0].quoteId }] }] }),
+      twoAmtChoices,
+      twoAmtEv,
+      twoAmtRows
+    ).claims.length,
+    1
+  );
+
+  // Codex final-review P2 #1: verbatim negative sentence citing both $100/$200 sentences must pass while flipped $100 still rejects
+  const dualPolarity = "The owner was required to refund $100. The owner was not required to refund $200.";
+  const dualRows = [makeDecision("dp1", dualPolarity, "T220008")];
+  const dualEv = assistantEvidence(dualRows);
+  const dualChoices = assistantQuoteChoices(dualEv);
+  assert.equal(dualChoices.length, 2);
+  const verbatimValid = validateAssistantQuoteClaims(
+    JSON.stringify({
+      claims: [
+        {
+          text: "The owner was not required to refund $200.",
+          evidence: [{ quoteId: dualChoices[0].quoteId }, { quoteId: dualChoices[1].quoteId }]
+        }
+      ]
+    }),
+    dualChoices,
+    dualEv,
+    dualRows
+  );
+  assert.equal(verbatimValid.claims.length, 1, "verbatim $200 negative instruction citing both sentences must pass");
+
   assert.throws(
     () =>
-      parseAssistantClaims(
+      validateAssistantQuoteClaims(
         JSON.stringify({
           claims: [
             {
-              text: "The landlord was not required to refund the tenant.",
-              evidence: [{ sourceId: "S1", quote: compoundQuote }]
+              text: "The owner was not required to refund $100.",
+              evidence: [{ quoteId: dualChoices[0].quoteId }, { quoteId: dualChoices[1].quoteId }]
             }
           ]
         }),
-        compoundEvidence,
-        compoundRows
+        dualChoices,
+        dualEv,
+        dualRows
       ),
-    /possible_contradiction/
+    /possible_contradiction/,
+    "negated $100 counterexample must still be rejected"
   );
 });

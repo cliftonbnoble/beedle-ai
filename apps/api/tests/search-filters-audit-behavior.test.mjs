@@ -247,6 +247,54 @@ test("Codex re-review P1 #3: fetchChunksByIds binds IDs via json_each within D1 
       ["doc-chunk-1", "ret-only-chunk-1"],
       "Split-arm fallback must return both document_chunks and active retrieval_search_chunks"
     );
+
+    // Codex final-review P2 #2: non-schema retrieval read failures must propagate instead of returning silent partial results
+    const failingRetrievalD1 = {
+      prepare(sql) {
+        if (sql.includes("retrieval_search_chunks")) {
+          return {
+            bind() {
+              return {
+                async all() {
+                  throw new Error("D1_ERROR: transient retrieval read timeout");
+                }
+              };
+            }
+          };
+        }
+        return DB.prepare(sql);
+      }
+    };
+    await assert.rejects(
+      fetchChunksByIds({ DB: failingRetrievalD1 }, chunkIds, scope.where, scope.params),
+      /transient retrieval read timeout/,
+      "Combined-query retrieval failure must propagate instead of silently dropping active retrieval chunks"
+    );
+    await assert.rejects(
+      fetchChunksByIds({ DB: failingRetrievalD1 }, chunkIds, `WHERE ${widePredicates}`, wideParams),
+      /transient retrieval read timeout/,
+      "Split-arm retrieval failure must propagate instead of silently dropping active retrieval chunks"
+    );
+
+    // Legacy schema without retrieval_search_chunks still falls back to document_chunks cleanly
+    const legacyNoRetrievalTableD1 = {
+      prepare(sql) {
+        if (sql.includes("retrieval_search_chunks")) {
+          return {
+            bind() {
+              return {
+                async all() {
+                  throw new Error("no such table: retrieval_search_chunks");
+                }
+              };
+            }
+          };
+        }
+        return DB.prepare(sql);
+      }
+    };
+    const legacyRows = await fetchChunksByIds({ DB: legacyNoRetrievalTableD1 }, chunkIds, scope.where, scope.params);
+    assert.deepEqual(legacyRows.map((row) => row.chunkId), ["doc-chunk-1"]);
   } finally {
     sqlite.close();
   }

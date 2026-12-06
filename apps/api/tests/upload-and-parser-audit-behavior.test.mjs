@@ -96,8 +96,10 @@ test("H16 & M11 & Codex P2 #5/#6/#1: batch client requires pre_admission_rejecte
   assert.match(corpusUploadBatchClient, /hasIncomplete/);
   assert.doesNotThrow(() => new Function(`(${corpusUploadBatchClient})`));
 
-  // Verify handleMultipartUpload stamps code: "pre_admission_rejected" on real pre-admission 400 validation errors
+  // Verify handleMultipartUpload stamps code: "pre_admission_rejected" ONLY before upload() admission,
+  // and does NOT stamp it when a RequestValidationError occurs after admission/receipt creation (Codex P2 #3).
   const { handleMultipartUpload } = loadTs("src/routes/ingest.ts");
+  const { RequestValidationError } = loadTs("src/lib/http.ts");
   const badForm = new FormData();
   const res = await handleMultipartUpload(
     new Request("https://upload.example.test/ingest/decision-upload", { method: "POST", body: badForm }),
@@ -109,6 +111,26 @@ test("H16 & M11 & Codex P2 #5/#6/#1: batch client requires pre_admission_rejecte
   assert.equal(res.status, 400);
   const body = await res.json();
   assert.equal(body.code, "pre_admission_rejected");
+
+  const admittedForm = new FormData();
+  admittedForm.set("file", new File(["# Order\n\nBody"], "decision.md", { type: "text/markdown" }), "decision.md");
+  admittedForm.set("title", "Large Decision");
+  admittedForm.set("citation", "T240999");
+  admittedForm.set("jurisdiction", "San Francisco");
+  const postAdmissionRes = await handleMultipartUpload(
+    new Request("https://upload.example.test/ingest/decision-upload", {
+      method: "POST",
+      headers: { "Idempotency-Key": "11111111-1111-4111-8111-111111111111" },
+      body: admittedForm
+    }),
+    async () => {
+      throw new RequestValidationError("The upload exceeds the private intake indexing budget");
+    },
+    "decision_docx"
+  );
+  assert.equal(postAdmissionRes.status, 400);
+  const postBody = await postAdmissionRes.json();
+  assert.equal(postBody.code, undefined, "post-admission 400 must NOT claim pre_admission_rejected so receipt key stays intact");
 });
 
 test("H5 & Codex P2 #9 / Claude H5: parser recovers ORDER: and DOCX run-merged headings without splitting ORDERED/WORK ORDER/ORDINANCE/RULES", () => {

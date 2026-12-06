@@ -51,6 +51,7 @@ export async function handleMultipartUpload(
   forcedType?: "decision_docx" | "law_pdf",
   maxFileBytes = maxIngestUploadBytes,
 ): Promise<Response> {
+  let enteredUpload = false;
   try {
     const maxMultipartEnvelopeBytes = maxFileBytes + 1024 * 1024;
     const contentLength = Number(request.headers.get("content-length") || "0");
@@ -94,16 +95,18 @@ export async function handleMultipartUpload(
       return json({ error: `Upload is too large. Maximum file size is ${maxFileBytes} bytes.`, code: "pre_admission_rejected" }, { status: 413 });
     }
 
+    enteredUpload = true;
     const result = await upload(payload, new Uint8Array(fileBuffer));
     return json(result, { status: 201 });
   } catch (error) {
     if(error instanceof IngestionInProgress)return json(ingestionStatus(error.receipt),{status:202,headers:{"retry-after":"3","location":`/ingest/requests/${error.receipt.request_id}`}});
     const response = toErrorResponse(error);
     if (
-      error instanceof RequestValidationError ||
-      error instanceof RequestBodyTooLargeError ||
-      error instanceof UnsupportedMediaTypeError ||
-      (error instanceof Error && error.name === "ZodError")
+      !enteredUpload &&
+      (error instanceof RequestValidationError ||
+        error instanceof RequestBodyTooLargeError ||
+        error instanceof UnsupportedMediaTypeError ||
+        (error instanceof Error && error.name === "ZodError"))
     ) {
       const body = (await response.json()) as Record<string, unknown>;
       return json({ ...body, code: "pre_admission_rejected" }, { status: response.status, headers: response.headers });
