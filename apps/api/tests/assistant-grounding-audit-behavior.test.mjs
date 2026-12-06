@@ -450,7 +450,8 @@ test("Codex re-review P1 #1 & #2: legal provisions cannot become currency and un
     "negated $100 counterexample must still be rejected"
   );
 
-  // Codex Fix 15 P1 #1: shared governing negation across coordinated VP ("...and refund...") must not flip
+  // Codex Fix 15 P1 #1 & Fix 16 P1 #1: shared negation across coordinated VP stays attached,
+  // while independent subject + finite verb ("counsel", "Smith", "the witness") splits cleanly
   const sharedNegQuote = "The landlord was not required to repair the premises and refund the tenant's filing fee.";
   const sharedNegRows = [makeDecision("sn1", sharedNegQuote, "T220009")];
   const sharedNegEv = assistantEvidence(sharedNegRows);
@@ -472,6 +473,92 @@ test("Codex re-review P1 #1 & #2: legal provisions cannot become currency and un
       ),
     /possible_contradiction/,
     "shared governing negation across coordinated 'and refund' must reject positive claim"
+  );
+
+  for (const subjectName of ["counsel", "Smith", "Mr. Smith", "the witness"]) {
+    const witnessQuote = `The landlord was required to refund the tenant and ${subjectName} did not attend the hearing.`;
+    const witnessRows = [makeDecision("wn1", witnessQuote, "T220014")];
+    const witnessEv = assistantEvidence(witnessRows);
+    const witnessChoices = assistantQuoteChoices(witnessEv);
+    assert.throws(
+      () =>
+        validateAssistantQuoteClaims(
+          JSON.stringify({
+            claims: [
+              {
+                text: "The landlord was not required to refund the tenant.",
+                evidence: [{ quoteId: witnessChoices[0].quoteId }]
+              }
+            ]
+          }),
+          witnessChoices,
+          witnessEv,
+          witnessRows
+        ),
+      /possible_contradiction/,
+      `must reject obligation reversal when independent subject "${subjectName}" has negation`
+    );
+  }
+
+  // Codex Fix 16 P1 #2: single-amount order must reject payer/payee reversal while keeping correct direction
+  const singlePayerQuote = "The landlord shall pay the tenant $100.";
+  const singlePayerRows = [makeDecision("sp1", singlePayerQuote, "T220015")];
+  const singlePayerEv = assistantEvidence(singlePayerRows);
+  const singlePayerChoices = assistantQuoteChoices(singlePayerEv);
+  assert.throws(
+    () =>
+      validateAssistantQuoteClaims(
+        JSON.stringify({
+          claims: [{ text: "The tenant shall pay the landlord $100.", evidence: [{ quoteId: singlePayerChoices[0].quoteId }] }]
+        }),
+        singlePayerChoices,
+        singlePayerEv,
+        singlePayerRows
+      ),
+    /unmatched_number_or_provision/,
+    "single-amount transfer must reject reversed payer and payee"
+  );
+  assert.equal(
+    validateAssistantQuoteClaims(
+      JSON.stringify({
+        claims: [{ text: "The landlord shall pay the tenant $100.", evidence: [{ quoteId: singlePayerChoices[0].quoteId }] }]
+      }),
+      singlePayerChoices,
+      singlePayerEv,
+      singlePayerRows
+    ).claims.length,
+    1
+  );
+
+  // Codex Fix 16 P2: coordinated payment order omitting repeated verb must preserve second payment's explicit parties
+  const coordPayQuote = "The Board ordered the owner to pay the tenant $100 and the tenant to pay the owner $500.";
+  const coordPayRows = [makeDecision("cp1", coordPayQuote, "T220016")];
+  const coordPayEv = assistantEvidence(coordPayRows);
+  const coordPayChoices = assistantQuoteChoices(coordPayEv);
+  assert.equal(
+    validateAssistantQuoteClaims(
+      JSON.stringify({
+        claims: [{ text: "The tenant must pay the owner $500.", evidence: [{ quoteId: coordPayChoices[0].quoteId }] }]
+      }),
+      coordPayChoices,
+      coordPayEv,
+      coordPayRows
+    ).claims.length,
+    1,
+    "correct second payment in verb-sharing order must pass"
+  );
+  assert.throws(
+    () =>
+      validateAssistantQuoteClaims(
+        JSON.stringify({
+          claims: [{ text: "The owner must pay the tenant $500.", evidence: [{ quoteId: coordPayChoices[0].quoteId }] }]
+        }),
+        coordPayChoices,
+        coordPayEv,
+        coordPayRows
+      ),
+    /unmatched_number_or_provision/,
+    "swapped payer/payee on second payment must still be rejected"
   );
 
   // Codex Fix 15 P1 #2: requested amount cannot become awarded amount; payer/payee reversal must reject
@@ -540,7 +627,10 @@ test("Codex re-review P1 #1 & #2: legal provisions cannot become currency and un
     "The Board awarded the tenant a $1 thousand refund.",
     "The Board awarded the tenant a $1k refund.",
     "The Board awarded the tenant a $1M refund.",
-    "The Board awarded the tenant a 1 million dollars refund."
+    "The Board awarded the tenant a 1M USD refund.",
+    "The Board awarded the tenant a 1 million dollars refund.",
+    "The Board awarded the tenant a one million dollar refund.",
+    "The Board awarded the tenant a million-dollar refund."
   ]) {
     assert.throws(
       () =>
@@ -552,6 +642,24 @@ test("Codex re-review P1 #1 & #2: legal provisions cannot become currency and un
         ),
       /unmatched_number_or_provision/,
       `must reject magnitude inflation "${inflated}"`
+    );
+  }
+  // Positive control: $1.5 million <-> $1,500,000 both ways
+  for (const [srcAmt, clmAmt] of [
+    ["$1.5 million", "$1,500,000"],
+    ["$1,500,000", "$1.5 million"]
+  ]) {
+    const q = `The Board awarded the tenant a ${srcAmt} refund.`;
+    const r = [makeDecision("sc3", q, "T220017")];
+    const ev = assistantEvidence(r);
+    assert.equal(
+      parseAssistantClaims(
+        JSON.stringify({ claims: [{ text: `The Board awarded the tenant a ${clmAmt} refund.`, evidence: [{ sourceId: "S1", quote: q }] }] }),
+        ev,
+        r
+      ).length,
+      1,
+      `${srcAmt} -> ${clmAmt} must pass`
     );
   }
   const millionQuote = "The Board awarded the tenant a $1 million refund.";

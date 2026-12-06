@@ -156,14 +156,51 @@ const polarityStopWords=new Set(['not','never','without','cannot','denied','deny
 const polarityTopicWords=(text:string)=>new Set([...words(text)].filter(word=>!polarityStopWords.has(word)));
 const clauseVerbOrNeg=/\b(?:is|was|are|were|be|been|did|does|do|has|had|have|can|could|may|might|must|shall|should|will|would|not|never|no|denied|deny|failed|fails|dismissed|rejected|granted|awarded|ordered|required|refund|refunded|reimburse|paid|pay|attend|attended|appeared|found|proved|established|violated|reduced|increased|authorized|approved)\b|n['’]t\b/i;
 const finiteClauseVerb=/\b(?:is|was|are|were|did|does|has|had|can|could|may|might|must|shall|should|will|would|denied|failed|dismissed|rejected|granted|awarded|ordered|required|sought|requested|refunded|reimbursed|paid|attended|appeared|found|proved|established|violated|reduced|increased|authorized|approved|owed)\b|n['’]t\b/i;
-const clauseSubjectStart=/^(?:the\s+|a\s+|an\s+|this\s+|that\s+|these\s+|those\s+|there\s+|it\s+|he\s+|she\s+|they\s+|tenant|landlord|owner|petitioner|respondent|appellant|applicant|board|judge|hearing\s+officer|alj|no\s+|none\s+|neither\s+)/i;
+const nonSubjectClauseStart=/^(?:to|not|never|also|then|thereby|refund|repair|pay|reimburse|credit|provide|maintain|restore|reduce|increase|grant|deny|dismiss)\b/i;
 type CurrencyMention={raw:string;cents:number;start:number;end:number};
 const currencyScaleFactors:Record<string,number>={
  hundred:100,thousand:1_000,k:1_000,million:1_000_000,m:1_000_000,mn:1_000_000,
  billion:1_000_000_000,b:1_000_000_000,bn:1_000_000_000,trillion:1_000_000_000_000,t:1_000_000_000_000
 };
 const currencyPattern=
- /(?:\b(?:USD|US\$)\s*|\$\s*)(?:(\d+(?:,\d{3})*(?:\.\d{1,6})?)|(\.\d{1,6}))(?:\s+(hundred|thousand|million|billion|trillion)\b|(k|m|mn|b|bn|t)\b)?(?!(?:\.\d|\d))|\b(\d+(?:,\d{3})*(?:\.\d{1,6})?)(?:\s+(hundred|thousand|million|billion|trillion)\b)?\s*(USD|dollars?|cents?)\b/gi;
+ /(?:\b(?:USD|US\$)\s*|\$\s*)(?:(\d+(?:,\d{3})*(?:\.\d{1,6})?)|(\.\d{1,6}))(?:\s+(hundred|thousand|million|billion|trillion)\b|(k|m|mn|b|bn|t)\b)?(?!(?:\.\d|\d))|\b(\d+(?:,\d{3})*(?:\.\d{1,6})?)(?:\s+(hundred|thousand|million|billion|trillion)\b|(k|m|mn|b|bn|t)\b)?\s*(USD|dollars?|cents?)\b/gi;
+const spelledSmallWords:Record<string,number>={
+ zero:0,a:1,an:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,
+ ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,
+ twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90
+};
+const spelledScaleWords:Record<string,number>={
+ hundred:100,thousand:1_000,million:1_000_000,billion:1_000_000_000,trillion:1_000_000_000_000
+};
+const spelledNumberWord='(?:a|an|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|half|quarter|several|multiple)';
+const spelledCurrencyPattern=new RegExp(
+ `\\b(${spelledNumberWord}(?:[\\s-]+(?:and[\\s-]+)?${spelledNumberWord})*)[\\s-]+(?:US\\s+)?(dollars?|cents?|bucks?)\\b`,
+ 'gi'
+);
+function parseSpelledCurrencyToCents(phrase:string,unit:string):number|null {
+ const tokens=phrase.toLowerCase().replace(/-/g,' ').split(/\s+/).filter(w=>w && w!=='and');
+ if(!tokens.length)return null;
+ // Reject lone article ("a dollar") only if it is purely "a"/"an" with no scale/number unless exact;
+ // actually "a dollar" = 100 cents, "a million dollar" = 100_000_000 cents!
+ let total=0;
+ let current=0;
+ for(const tok of tokens) {
+  if(tok in spelledSmallWords) {
+   current+=spelledSmallWords[tok]!;
+  } else if(tok==='hundred') {
+   current=(current||1)*100;
+  } else if(tok in spelledScaleWords) {
+   total+=(current||1)*spelledScaleWords[tok]!;
+   current=0;
+  } else {
+   return null;
+  }
+ }
+ const value=total+current;
+ if(!Number.isSafeInteger(value)||value<0)return null;
+ const cents=/^cents?$/i.test(unit) ? value : value*100;
+ return Number.isSafeInteger(cents)?cents:null;
+}
 function parseCurrencyToCents(rawNumber:string,scale?:string,unit?:string):number|null {
  const clean=rawNumber.replace(/,/g,'');
  const factor=scale ? currencyScaleFactors[scale.toLowerCase()] : 1;
@@ -181,19 +218,29 @@ function parseCurrencyToCents(rawNumber:string,scale?:string,unit?:string):numbe
  const scaled=Math.round((whole+Number(`0.${frac||'0'}`))*factor*100);
  return Number.isSafeInteger(scaled)?scaled:null;
 }
-function extractCurrencyMentions(text:string):CurrencyMention[] {
- const out:CurrencyMention[]=[];
+function extractCurrencyMentions(text:string):{mentions:CurrencyMention[];unparsed:string[]} {
+ const mentions:CurrencyMention[]=[];
+ const unparsed:string[]=[];
  for(const match of text.matchAll(currencyPattern)) {
   const rawNum=match[1]??match[2]??match[5];
-  const scale=match[3]??match[4]??match[6];
-  const unit=match[7];
+  const scale=match[3]??match[4]??match[6]??match[7];
+  const unit=match[8];
   if(!rawNum)continue;
   const cents=parseCurrencyToCents(rawNum,scale,unit);
-  if(cents===null)continue;
+  if(cents===null){unparsed.push(match[0]);continue;}
   const start=match.index??0;
-  out.push({raw:match[0],cents,start,end:start+match[0].length});
+  mentions.push({raw:match[0],cents,start,end:start+match[0].length});
  }
- return out;
+ for(const match of text.matchAll(spelledCurrencyPattern)) {
+  const start=match.index??0;
+  const end=start+match[0].length;
+  if(mentions.some(m=>start<m.end && end>m.start))continue;
+  const cents=parseSpelledCurrencyToCents(match[1]!,match[2]!);
+  if(cents===null){unparsed.push(match[0]);continue;}
+  mentions.push({raw:match[0],cents,start,end});
+ }
+ mentions.sort((a,b)=>a.start-b.start);
+ return {mentions,unparsed};
 }
 const splitPolarityClauses=(text:string)=>{
  const sents=completeAssistantSentences(/[.!?]["”’)]*$/.test(text)?text:`${text}.`).map(span=>span.text);
@@ -219,11 +266,13 @@ const splitPolarityClauses=(text:string)=>{
      const idx=match.index??0;
      const left=part.slice(andCursor,idx).trim();
      const right=part.slice(idx+match[0].length).trim();
-     // Only split coordinated clauses at "and" when the right side introduces its own
-     // independent subject and finite verb (so shared negations like "was not required to
-     // repair the premises and refund the filing fee" stay attached to both actions).
+     // Split at "and" when the right side carries an explicit subject phrase before its
+     // first finite verb (covering pronouns, roles, "counsel", and proper witness names)
+     // while keeping coordinated VPs ("not required to repair ... and refund ...") intact.
+     const firstFinite=finiteClauseVerb.exec(right);
+     const subjectPrefix=firstFinite ? right.slice(0,firstFinite.index).trim() : '';
      if(left && right && polarityTopicWords(left).size>=2 && finiteClauseVerb.test(left)
-       && clauseSubjectStart.test(right) && finiteClauseVerb.test(right)) {
+       && firstFinite && firstFinite.index>0 && /[a-z]/i.test(subjectPrefix) && !nonSubjectClauseStart.test(subjectPrefix)) {
       andParts.push(left);
       andCursor=idx+match[0].length;
      }
@@ -237,7 +286,7 @@ const splitPolarityClauses=(text:string)=>{
 };
 const polarityTopicTokens=(text:string)=>{
  const tokens=polarityTopicWords(text);
- for(const mention of extractCurrencyMentions(text))tokens.add(`cur:${mention.cents}`);
+ for(const mention of extractCurrencyMentions(text).mentions)tokens.add(`cur:${mention.cents}`);
  for(const num of text.match(/\b\d+(?:,\d{3})*(?:\.\d+)*(?:\([a-z0-9]+\))*/gi)||[]) {
   tokens.add(`num:${num.toLowerCase().replace(/,/g,'')}`);
  }
@@ -246,12 +295,32 @@ const polarityTopicTokens=(text:string)=>{
 const normalizeClauseText=(text:string)=>compact(text).toLowerCase().replace(/[.!?]+$/,'');
 const amountRoleStopWords=new Set([...stopWords,'monthly','per','month','months','year','years','total','amount','sum','dollars','dollar','cents','cent','usd']);
 const partyNounPattern=/\b(master\s+tenant|subtenant|tenant|landlord|owner|petitioner|respondent|appellant|applicant)\b/gi;
-const partyTransferPattern=/\b(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,40}\b(?:(?:shall|must|is\s+required\s+to|was\s+required\s+to|ordered\s+to|to)\s+)?(?:pay|paid|refund|refunded|reimburse|reimbursed|credit|credited|owe|owes|owed)\b[^.;,]{0,35}\b(?:to\s+)?(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
-function extractPartyDirection(segment:string):string|null {
- const transfer=partyTransferPattern.exec(segment);
- if(transfer && transfer[1] && transfer[2] && transfer[1].toLowerCase()!==transfer[2].toLowerCase()) {
-  return `${transfer[1].toLowerCase()}->${transfer[2].toLowerCase()}`;
+const activePartyTransferPattern=/\b(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,40}\b(?:(?:shall|must|is\s+required\s+to|was\s+required\s+to|ordered\s+to|to)\s+)?(?:pay|paid|refund|refunded|reimburse|reimbursed|credit|credited|owe|owes|owed|return|returned)\b[^.;,]{0,35}\b(?:to\s+)?(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
+const passivePartyTransferPattern=/\b(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,30}\b(?:(?:is|was|are|were)\s+)?(?:awarded|owed|due|refunded|reimbursed|paid|credited)\b[^.;,]{0,35}\b(?:from|by)\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
+const prepToByTransferPattern=/\b(?:refund|payment|reimbursement|credit)\b[^.;,]{0,25}\bto\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,25}\b(?:from|by)\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
+const prepByToTransferPattern=/\b(?:refund|payment|reimbursement|credit)\b[^.;,]{0,25}\b(?:from|by)\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,25}\bto\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
+function extractExplicitTransferDirection(segment:string):string|null {
+ const passive=passivePartyTransferPattern.exec(segment);
+ if(passive && passive[1] && passive[2] && passive[1].toLowerCase()!==passive[2].toLowerCase()) {
+  return `${passive[2].toLowerCase()}->${passive[1].toLowerCase()}`;
  }
+ const toBy=prepToByTransferPattern.exec(segment);
+ if(toBy && toBy[1] && toBy[2] && toBy[1].toLowerCase()!==toBy[2].toLowerCase()) {
+  return `${toBy[2].toLowerCase()}->${toBy[1].toLowerCase()}`;
+ }
+ const byTo=prepByToTransferPattern.exec(segment);
+ if(byTo && byTo[1] && byTo[2] && byTo[1].toLowerCase()!==byTo[2].toLowerCase()) {
+  return `${byTo[1].toLowerCase()}->${byTo[2].toLowerCase()}`;
+ }
+ const active=activePartyTransferPattern.exec(segment);
+ if(active && active[1] && active[2] && active[1].toLowerCase()!==active[2].toLowerCase()) {
+  return `${active[1].toLowerCase()}->${active[2].toLowerCase()}`;
+ }
+ return null;
+}
+function extractPartyDirection(segment:string):string|null {
+ const explicit=extractExplicitTransferDirection(segment);
+ if(explicit)return explicit;
  const seen:string[]=[];
  for(const match of segment.matchAll(partyNounPattern)) {
   const role=match[1]!.toLowerCase().replace(/\s+/g,'_');
@@ -291,11 +360,17 @@ function currencyMentionContexts(text:string,mentions:CurrencyMention[]) {
   }
   let segment=text.slice(left,right);
   // If a coordinated tail has no finite verb of its own (e.g. "The Board ordered a $100
-  // tenant refund and a $500 owner credit"), inherit the sentence's leading governing phrase.
+  // tenant refund and a $500 owner credit" or "...ordered the owner to pay the tenant $100
+  // and the tenant to pay the owner $500"), inherit ONLY the governing subject+verb
+  // ("The Board ordered") without copying the first payment's payer/payee over the second.
   if(left>sent.start && !finiteClauseVerb.test(segment)) {
    const firstInSent=mentions.find(m=>m.start>=sent.start && m.start<=sent.end);
-   const lead=firstInSent ? text.slice(sent.start,firstInSent.start).trim() : '';
-   if(lead && finiteClauseVerb.test(lead))segment=`${lead} ${segment}`;
+   const beforeFirst=firstInSent ? text.slice(sent.start,firstInSent.start).trim() : '';
+   const govMatch=/^([^.;,]{0,60}?\b(?:ordered|awarded|granted|directed|required|found|held|ruled))\b/i.exec(beforeFirst);
+   const lead=govMatch
+    ? govMatch[1]!.trim()
+    : (!extractPartyDirection(beforeFirst) && finiteClauseVerb.test(beforeFirst) ? beforeFirst : '');
+   if(lead)segment=`${lead} ${segment}`;
   }
   const prep=amountPrepBefore(text,mention.start);
   const tokens=amountContextTokens(segment);
@@ -379,14 +454,36 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
    throw new AssistantEvidenceError('provision_not_in_quotes');
   }
   const metadata=decisions.filter(decision=>spans.some(span=>span.documentId===decision.documentId)).map(decision=>`${decision.title} ${decision.citation}`).join(' ');
-  const sourceCurrencyMentions=spans.flatMap(span=>extractCurrencyMentions(span.quote).map(mention=>({...mention,quote:span.quote})));
+  const sourceCurrencyMentions=spans.flatMap(span=>extractCurrencyMentions(span.quote).mentions.map(mention=>({...mention,quote:span.quote})));
   const sourceCurrencySet=new Set(sourceCurrencyMentions.map(mention=>mention.cents));
-  const claimCurrencyMentions=extractCurrencyMentions(claim.text);
+  const claimCurrencyResult=extractCurrencyMentions(claim.text);
+  const claimCurrencyMentions=claimCurrencyResult.mentions;
+  const loweredQuotes=quotes.toLowerCase();
+  for(const rawUnparsed of claimCurrencyResult.unparsed) {
+   if(!loweredQuotes.includes(rawUnparsed.toLowerCase()))throw new AssistantEvidenceError('unmatched_number_or_provision');
+  }
   for(const mention of claimCurrencyMentions) {
    if(!sourceCurrencySet.has(mention.cents))throw new AssistantEvidenceError('unmatched_number_or_provision');
   }
+  const sourceContexts=spans.flatMap(span=>currencyMentionContexts(span.quote,extractCurrencyMentions(span.quote).mentions));
+  // Enforce payer->payee transfer direction on EVERY claimed transfer (including single-amount
+  // and non-monetary transfer claims) so "landlord shall pay tenant $100" can never flip to
+  // "tenant shall pay landlord $100".
+  const sourceTransferDirs=new Set<string>();
+  for(const qc of quoteClauses) {
+   const dir=extractExplicitTransferDirection(qc);
+   if(dir)sourceTransferDirs.add(dir);
+  }
+  for(const sc of sourceContexts) {
+   if(sc.partyDir && sc.partyDir.includes('->'))sourceTransferDirs.add(sc.partyDir);
+  }
+  for(const cc of claimClauses) {
+   const claimDir=extractExplicitTransferDirection(cc);
+   if(claimDir && !sourceTransferDirs.has(claimDir)) {
+    throw new AssistantEvidenceError('unmatched_number_or_provision');
+   }
+  }
   if(sourceCurrencySet.size>=2 && claimCurrencyMentions.length>0) {
-   const sourceContexts=spans.flatMap(span=>currencyMentionContexts(span.quote,extractCurrencyMentions(span.quote)));
    const claimContexts=currencyMentionContexts(claim.text,claimCurrencyMentions);
    for(const cm of claimContexts) {
     const scoreOverlap=(src:{tokens:Set<string>})=>{
