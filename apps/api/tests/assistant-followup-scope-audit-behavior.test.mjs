@@ -40,13 +40,16 @@ test("C6: cardinal quantities (2 cases, 3 examples, 5 decisions) run standalone 
     assert.equal(afterPrior.resolution, "standalone", `after prior: ${question}`);
   }
 
-  // Genuine ordinals and numbered case references still resolve cleanly
+  // Genuine ordinals, numbered case references, and standalone numeric selections still resolve cleanly
   assert.equal(resolveAssistantRetrieval("What about the 2nd case?", filters, scopeKey, previous).resolution, "ordinal");
   assert.deepEqual(resolveAssistantRetrieval("What about case 2?", filters, scopeKey, previous).filters.documentIds, ["doc-b"]);
   assert.deepEqual(resolveAssistantRetrieval("What about #3?", filters, scopeKey, previous).filters.documentIds, ["doc-c"]);
+  assert.deepEqual(resolveAssistantRetrieval("2", filters, scopeKey, previous).filters.documentIds, ["doc-b"]);
+  assert.deepEqual(resolveAssistantRetrieval("What about 2?", filters, scopeKey, previous).filters.documentIds, ["doc-b"]);
+  assert.deepEqual(resolveAssistantRetrieval("What about 3?", filters, scopeKey, previous).filters.documentIds, ["doc-c"]);
 });
 
-test("H11: standalone legal questions containing it/its/them are not hijacked as pronoun follow-ups", async () => {
+test("H11: standalone legal questions containing it/its/them are not hijacked while short contextual follow-ups keep active case", async () => {
   const { filters, scopeKey, previous } = await makeContext(["doc-a"]);
 
   for (const question of [
@@ -62,10 +65,17 @@ test("H11: standalone legal questions containing it/its/them are not hijacked as
     assert.equal(afterPrior.resolution, "standalone", `after prior: ${question}`);
   }
 
-  // Genuine short contextual follow-ups still resolve cleanly
-  const pronounFollowup = resolveAssistantRetrieval("What did it hold?", filters, scopeKey, previous);
-  assert.equal(pronounFollowup.resolution, "pronoun");
-  assert.deepEqual(pronounFollowup.filters.documentIds, ["doc-a"]);
+  // Genuine short contextual follow-ups still resolve cleanly to the active decision
+  for (const followup of [
+    "What did it hold?",
+    "Is it valid?",
+    "Did the landlord ever fix it?",
+    "Did the tenant pay it?"
+  ]) {
+    const resolved = resolveAssistantRetrieval(followup, filters, scopeKey, previous);
+    assert.equal(resolved.resolution, "pronoun", `follow-up: ${followup}`);
+    assert.deepEqual(resolved.filters.documentIds, ["doc-a"], `docId for follow-up: ${followup}`);
+  }
 
   const compareThem = resolveAssistantRetrieval("Compare them", filters, scopeKey, {
     ...previous,

@@ -132,7 +132,7 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
     const clarify = (message: string): AssistantRetrievalPlan => ({ ...base, query: '', queryTruncated: false, resolution: 'clarification', clarification: message });
     const ordinal = question.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\s+(?:cases?|decisions?|examples?|one)\b/i)
         || question.match(/\b(?:case|decision|example)\s*(?:number\s*)?#?\s*([1-8])\b/i)
-        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\s*[?.!]*$/i)
+        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?)\s*[?.!]*$/i)
         || question.match(/^(?:(?:what|how)\s+about\s+)?(?:#|number\s*)([1-8])\s*[?.!]*$/i);
     const ordinalWords = question.match(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\b/gi) || [];
     const caseNumbers = [...question.matchAll(/\b(?:case|decision|example)\s*(?:number\s*)?#?\s*([1-8])\b/gi)].map(match => match[1]);
@@ -148,8 +148,9 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
         /\b(?:what happens (?:if|when)|if|when)\s+(?:a|an|the)?\s*(?:landlords?|owners?|tenants?|petitioners?|respondents?|property managers?|subtenants?|occupants?|residents?|buildings?|units?|leases?)\b/i.test(question)
         || /^(?:can|could|may|must|should|does|do|when (?:can|do|does|is)|how (?:does|do|can))\s+(?:a|an)\s+(?:landlords?|owners?|tenants?|subtenants?|occupants?|property managers?)\b/i.test(question);
     const impersonalIt =
-        /\b(?:is|was|would|does|can|if|when)\s+it\s+(?:legal|lawful|possible|permissible|necessary|required|reasonable|appropriate|true|allowed|fair|valid|not|wasn['’]t|isn['’]t|takes?|means?)\b/i.test(question)
-        || /\b(?:fix|repair|remediate|clean|replace|remove|restore|cure|remedy|report|ignore|pay|withhold|pass|sign|renew|terminate|cancel|evict|disclose|deliver|serve|file|mail|post)\s+it\b/i.test(question);
+        /\b(?:is|was|would|does|can)\s+it\s+(?:legal|lawful|possible|permissible|necessary|required|reasonable|appropriate|true|allowed|fair|valid)\s+to\b/i.test(question)
+        || /\b(?:how long does it take|what does it (?:take|mean))\b/i.test(question)
+        || (/\b(?:a|an)\s+[a-z]{3,}\b[\s\S]*\b(?:fix|repair|remediate|clean|replace|remove|restore|cure|remedy|report|ignore|pay|withhold|pass|sign|renew|terminate|cancel|evict|disclose|deliver|serve|file|mail|post)\s+it\b/i.test(question));
     const pluralNounBeforeThem = /\b(?:tenants|landlords|owners|petitioners|respondents|occupants|residents|subtenants|neighbors|guests|children|pets|repairs|leaks|windows|pipes|notices|fees|costs|expenses|increases|reductions|passthroughs|violations|conditions|services|utilities|units|rooms|locks|rats|mice|roaches|pests|packages|rules|ordinances|clauses|charges|deposits|improvements)\b[\s\S]*\bthem\b/i.test(question);
     const explicitSingularDeictic = /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question);
     const contextualItFollowup =

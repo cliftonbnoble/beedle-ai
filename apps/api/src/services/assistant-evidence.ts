@@ -151,7 +151,7 @@ export function assistantEvidence(decisions:AssistantDecision[], onePerChunk=tru
 }
 const stopWords=new Set(['the','and','for','that','this','with','from','was','were','are','has','had','have','which','their','there','these','those']);
 const words=(text:string)=>new Set((text.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(word=>!stopWords.has(word)));
-const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|dismissed|dismiss|rejected|reject|failed|fails)\b|\bno\b(?!\.?\s*(?:\d|#|[ltm]\d{3,}))|n['’]t\b/i.test(text);
+const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|failed|fails)\b|\bno\b(?!\.?\s*(?:\d|#|[ltm]\d{3,}))|n['’]t\b/i.test(text);
 const decisionGeneralizations = [
  /\b(?:all|every|most|many|few|no)\s+(?:(?:of\s+)?the\s+)?(?:published\s+|similar\s+)?(?:cases?|decisions?|rulings?|petitions?)\b/i,
  /(?:%|\bper\s?cent|\bpercentage|\bmajority|\bminority)\s+of\s+(?:the\s+)?(?:cases|decisions|rulings|petitions)\b/i,
@@ -192,8 +192,7 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
    const sentenceWords=words(sentence),overlap=[...sentenceWords].filter(word=>sourceWords.has(word)).length;
    if(overlap<Math.min(3,sentenceWords.size)||overlap/Math.max(sentenceWords.size,1)<0.35)throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
-  const claimNeg=negative(claim.text);
-  if(claimNeg!==negative(quotes) && !spans.some(span=>negative(span.quote)===claimNeg))throw new AssistantEvidenceError('possible_contradiction');
+  if(negative(claim.text)!==negative(quotes))throw new AssistantEvidenceError('possible_contradiction');
   const provisions=extractCitations(claim.text).filter(citation=>citation.canonical);
   const sourceProvisions=extractCitations(quotes);
   if(provisions.some(citation=>!sourceProvisions.some(source=>source.context===citation.context && source.canonical===citation.canonical && source.part===citation.part))) {
@@ -226,12 +225,6 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   if(outcomes.size) {
    const supported=new Set(spans.flatMap(span => [...assistantAdjudicatedOutcomes(span.quote,isAssistantOrderSection(span.sectionLabel))]));
    if(/\brent reduction\b/i.test(claim.text) && supported.has('red'))supported.add('gra');
-   if(['den','dis','rej'].some(code=>supported.has(code))) {
-    for(const code of ['den','dis','rej'])supported.add(code);
-   }
-   if(['gra','awa','app','aut'].some(code=>supported.has(code))) {
-    for(const code of ['gra','awa','app','aut'])supported.add(code);
-   }
    if([...outcomes].some(outcome=>!supported.has(outcome)))throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
   return {id:`C${index+1}`,text:claim.text,status:'unverified' as const,flags:['semantic_support_unverified'],evidence:spans};

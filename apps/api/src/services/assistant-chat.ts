@@ -1,7 +1,7 @@
 import { assistantRefundSearchQuery, asksFocusedRefundOrder, asksUnlawfulIncreaseRefund } from './assistant-refund';
 import { assistantTimingClaims, assistantTimingIssue } from './assistant-timing';
 import { asksMixedExpenseCertification, mixedExpenseFinding } from './assistant-expense-findings';
-import { assistantComparisonSide, assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
+import { assistantComparisonTopic, asksAssistantDispositionComparison, completeAssistantComparison, positiveRentExampleMatcher } from './assistant-comparison';
 import { asksConstructionExtensionRuling, asksConstructionExtensionConsiderations, constructionExtensionConsiderations } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
 import { prepareAssistantFilters, assistantScopeKey, assistantRefundAntecedent, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
@@ -397,13 +397,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     resolvedRequest:{query:plan.query,resolution:plan.resolution,referenceDocumentIds:preservedIds??[],unrepresentedDocumentIds:unrepresented},
     openRouter:context.openRouter});
   const positiveExample=!plan.filters.documentIds?.length && positiveRentExampleMatcher(question);
-  const llmHasGroundedPositiveExamples =
-    Boolean(positiveExample) &&
-    llm.claims.length > 0 &&
-    llm.claims.every((claim) => claim.status === "unverified") &&
-    llm.claims.some((claim) => assistantComparisonSide(claim.text) === "favorable") &&
-    !llm.claims.some((claim) => assistantComparisonSide(claim.text) === "unfavorable");
-  if(!noticeUnit && !timingIssue && !mixedExpenses && !extensionConsiderations && !refundOrder && (asksAssistantDispositionComparison(question) || (positiveExample && !llmHasGroundedPositiveExamples))) {
+  if(!noticeUnit && !timingIssue && !mixedExpenses && !extensionConsiderations && !refundOrder && (asksAssistantDispositionComparison(question) || positiveExample)) {
     const onTopic=positiveExample || assistantComparisonPassageMatches(question,plan.subjectQuery,Boolean(plan.filters.documentIds?.length));
     const {claims,missing}=completeAssistantComparison(llm.claims,decisions,onTopic,positiveExample ? ['favorable'] : undefined);
     const unavailable=positiveExample && missing.length ? 'The retrieved passages did not establish a rent reduction for the requested issue.'
