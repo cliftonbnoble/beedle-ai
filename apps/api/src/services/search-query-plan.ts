@@ -128,16 +128,16 @@ export function expandQueryForRetrieval(query: string): string {
   const hasOmiAcronym = containsWholeWord(q, "omi");
   const hasAweAcronym = containsWholeWord(q, "awe");
 
-  if (/\b(?:heat|heating|heater|boiler|radiator\b)/.test(q)) {
+  if (/\b(?:heat|heating|heater|boiler|radiator)\b/.test(q)) {
     add("heat", "heating", "heater", "boiler", "radiator", "hot water");
   }
-  if (/\b(?:cool|cooling|ventilation|air\b)/.test(q)) {
+  if (/\b(?:cool|cooling|ventilation|air)\b/.test(q)) {
     add("cooling", "ventilation", "air flow", "air circulation", "overheating", "temperature control");
   }
-  if (/\b(?:notice|service|served|mail\b)/.test(q)) {
+  if (/\b(?:notice|service|served|mail)\b/.test(q)) {
     add("notice", "service", "served", "mailing", "posting", "repair request", "work order", "written notice");
   }
-  if (/\b(?:repair|maintenance|condition|habitability\b)/.test(q)) {
+  if (/\b(?:repair|maintenance|condition|habitability)\b/.test(q)) {
     add("repair", "maintenance", "habitability", "condition", "defect");
   }
   if (/\bbuyout\b/.test(q)) {
@@ -236,7 +236,7 @@ export function expandQueryForRetrieval(query: string): string {
   if (/\brent reduction\b/.test(q)) {
     add("rent reduction", "decrease in services", "reduction in housing services", "corresponding rent reduction");
   }
-  if (/\b(?:harassment|retaliation\b)/.test(q)) {
+  if (/\b(?:harassment|retaliation)\b/.test(q)) {
     add("harassment", "retaliation", "tenant harassment", "landlord conduct", "37.10b", "wrongful endeavor");
   }
   if (isSection8UnlawfulDetainerQuery(q)) {

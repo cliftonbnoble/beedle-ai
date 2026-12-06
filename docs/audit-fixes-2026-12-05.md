@@ -6,6 +6,7 @@ Tracks each zero-downtime audit fix implemented, verified, and committed on bran
 |---|---|---|---|
 | **C1** | Fixed | Strip `STOPWORD_TOKENS` from partitioned search discovery and browse FTS queries; use BM25 co-occurrence discovery (`preferred`) for multi-term and quoted public searches; return empty on stopword-only queries. | `apps/api/src/services/search-partitions.ts`, `apps/api/src/services/search-browse.ts` |
 | **C2** | Fixed | Enforce whole-word alias boundaries in `judges.ts` (`canonicalizeJudgeName` & `extractCanonicalJudgeNamesFromText`) so words like `"limit"`, `"limitations"`, `"preliminary"`, and `"name"` no longer match Judge Lim or Judge Nam. | `apps/api/src/services/judges.ts` |
+| **H4** | Fixed | Fixed 50+ regexes with misplaced trailing `\b` inside `(?:...)` groups and ungrouped alternations across search services (stopping `rat` from matching `"rate"`/`"rather"`/`"rationale"`, `mold` from matching `"molding"`, and `condition` from matching `"conditional"`). | `apps/api/src/services/search-query-analysis.ts`, `search-query-classification.ts`, `search-evidence-policy.ts`, `search-query-plan.ts`, `search-fts.ts`, `search-pipeline.ts` |
 
 ## Verification Details
 
@@ -18,3 +19,8 @@ Tracks each zero-downtime audit fix implemented, verified, and committed on bran
 - **Root cause**: `extractCanonicalJudgeNamesFromText` and `canonicalizeJudgeName` used bare `.includes(alias)` on short surnames (`"lim"`, `"nam"`), matching `"limit"`, `"limitations"`, `"preliminary"`, `"name"`, `"named"`, `"unanimous"`, etc.
 - **Fix**: Replaced substring matching with space-delimited whole-word boundary matching (`containsWholeJudgeAlias`) on normalized lookup keys.
 - **Tests**: Added `apps/api/tests/judges-behavior.test.mjs`.
+
+### H4 — Misplaced Trailing `\b` Word Boundaries in Search Regexes
+- **Root cause**: Over 50 alternation regexes used `/\b(?:a|b|c\b)/` instead of `/\b(?:a|b|c)\b/`, leaving every branch except the last unanchored on the right (`rat` matched `"rate"`/`"rather"`/`"rationale"`, `mold` matched `"molding"`, `condition` matched `"conditional"`).
+- **Fix**: Moved `\b` outside all non-capturing alternation groups and grouped ungrouped `\b...\|...\b` regexes across all `search-*.ts` modules.
+- **Tests**: Added `apps/api/tests/search-regex-boundaries-behavior.test.mjs` enforcing both behavioral checks and a static invariant across all `search-*.ts` files.

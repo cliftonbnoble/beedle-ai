@@ -293,7 +293,7 @@ test("search scoring uses per-search derived query context in hot row scoring", 
   assert.match(src, /const phraseHints = lockoutScopePhraseHints\(query, normalizedQueryContext\)/);
   assert.match(src, /habitabilityScopePhraseHints\(query, \{ normalizedQuery \}\)/);
   assert.match(searchQueryAnalysisSrc, /lockBoxQuery: isLockBoxQuery\(context\.query, normalizedQueryContext\)/);
-  assert.match(searchQueryAnalysisSrc, /harassmentRetaliationQuery: \/\\b\(\?:harassment\|retaliation\\b\)\/\.test\(normalizedQuery\)/);
+  assert.match(searchQueryAnalysisSrc, /harassmentRetaliationQuery: \/\\b\(\?:harassment\|retaliation\)\\b\/\.test\(normalizedQuery\)/);
   assert.match(searchQueryAnalysisSrc, /wrongfulEvictionQuery: hasWrongfulEvictionPhrase\(normalizedQuery, \{ normalizedText: normalizedQuery \}\)/);
   assert.match(searchQueryAnalysisSrc, /wrongfulEvictionIssueQuery: isWrongfulEvictionIssueSearch\(context\.query, normalizedQueryContext\)/);
   assert.match(searchQueryAnalysisSrc, /coolingIssueQuery: isCoolingIssueQuery\(context\.query, normalizedQueryContext\)/);
