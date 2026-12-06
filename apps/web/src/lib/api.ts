@@ -78,6 +78,9 @@ async function fetchJson(path: string, init?: RequestInit, base=apiBase) {
     credentials: "include",
     ...init
   });
+  if (response.type === "opaqueredirect" || (init?.redirect === "manual" && response.status === 0)) {
+    throw new ApiError(403, "Operator access required");
+  }
   if (!response.ok) {
     const body = await response.text();
     console.error(`API request failed (HTTP ${response.status})`);

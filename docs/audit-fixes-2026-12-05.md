@@ -74,3 +74,19 @@ Tracks each zero-downtime audit fix implemented, verified, and committed on bran
   - `apps/api/src/services/case-assistant.ts`: Passed the full `index_codes` array into search filters and emitted rules/ordinance overlap reasons only when the user actually supplied rules/ordinance filters (`M12`).
   - `apps/web/src/app/case-assistant/page.tsx`, `assistant-answer.tsx`, `apps/web/src/lib/api.ts`: Preserved `#paragraphAnchor` on protected decision links, rendered actual `sectionLabel` + `matchedPassage` fallback + unique keys on citation cards, handled multi-paragraph claims cleanly in `AssistantAnswer`, and added a 55 s `AbortController` timeout safeguard on `runAssistantChat` (`M10`). Note: `assistant-live-store.ts` intentionally keeps `status === 'unavailable'` after quota failures until explicit retry, per existing `assistant-live-store.test.mjs` contract.
 - **Tests**: Added `apps/api/tests/assistant-grounding-audit-behavior.test.mjs` and verified across all `assistant-*.test.mjs`, `case-assistant.test.mjs`, `test:web`, `typecheck`, and `lint`.
+
+## Fix 10 — Uploads, Intake, Auth Recovery & Forward-Only Parser Hardening (`C7`, `H15`, `H16`, `H17`, `M11`, `H5`)
+- **What changed**:
+  - `apps/api/src/corpus-upload-gateway.ts`: Scoped the `UPLOADS_ENABLED !== 'true'` pause check to new uploads (`POST /ingest/decision-upload` and `GET /ingest/upload-key`) so operators can still inspect, download, approve, and export existing private drafts while uploads are paused (`C7`); wired `dashboardHrefForGateway` and `GET /dashboard` redirect so `"Back to Beedle AI"` resolves cleanly without 404ing (`H15`).
+  - `apps/api/src/corpus-upload-page.ts`: Accepted `backHref` and added `readJsonSafe` so non-JSON 502/503 proxy pages never surface raw `SyntaxError` messages (`H15`, `M11`).
+  - `apps/api/src/corpus-upload-batch-client.ts`: Released `row.slot = null` and reset row state to `'queued'` on `400`/`413`/`415`/`422` validation rejections so operators can edit metadata inline and resubmit (`H16`); marked required fields with `required`, added `readJsonSafe`, and passed `hasIncomplete` to `announce(...)` at batch completion (`M11`).
+  - `apps/api/src/corpus-upload-intake.ts`: Verified partition storage capacity via `intakeEnvironment` (memoized per shard) inside `GET /ingest/upload-key` so full shards are not allocated (`M11`).
+  - `apps/web/src/lib/api.ts`: Detected opaque redirects (`response.type === "opaqueredirect"` or `status === 0` under `redirect: "manual"`) in `fetchJson` and classified them as `ApiError(403, "Operator access required")` so Cloudflare Access session expiry triggers the session recovery flow (`H17`).
+  - `apps/api/src/services/parser.ts`: Anchored `expandEmbeddedHeadings` to whole-word + standalone heading boundaries with single-word continuation guards (forward-only for newly ingested/reprocessed documents; zero schema/corpus downtime) so words/phrases like `ORDERED`, `WORK ORDER`, `RENT STABILIZATION ORDINANCE`, and `RULES AND REGULATIONS` are never split (`H5`).
+- **Tests**: Added `apps/api/tests/upload-and-parser-audit-behavior.test.mjs`.
+
+## Deferred Offline/Schema Items (Explicitly Not Changed Here)
+Per the zero-downtime constraint (no D1 schema migrations and no offline re-ingestion/re-embedding of the 14,000+ corpus):
+- Full FTS5 Porter-stemmer table rebuild (`H3` full stemming — mitigated immediately with zero-downtime legal/domain morphological expansion in Fix 6).
+- Retroactive re-chunking/re-embedding of existing 14,000+ decisions (`H5` retroactive cleanup / `H6` chunking & embedding quality — forward-only parser hardening landed in Fix 10).
+- Schema/index DDL changes (`M4` / `M2` full corpus re-tokenization).

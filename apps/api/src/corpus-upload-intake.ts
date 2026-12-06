@@ -64,11 +64,25 @@ export async function handleCorpusUploadIntake(request: Request, env: Env, stora
     if (request.method === 'GET' && path === '/ingest/upload-key') {
         try {
             const targets = intakeTargets(env);
+            const storageGuardBytes = Math.min(storageGuard, corpusUploadStorageGuardBytes);
+            const partitionCapacity = new Map<number, boolean>();
             for (let attempt = 0; targets.size && attempt < 1024; attempt++) {
                 const key = crypto.randomUUID();
                 const route = await routeCorpusUpload(await ingestionRequestId(decisionType,key,'corpus-intake'));
-                if (targets.has(route.partitionIndex))
+                if (!targets.has(route.partitionIndex)) continue;
+                let hasCapacity = partitionCapacity.get(route.partitionIndex);
+                if (hasCapacity === undefined) {
+                    try {
+                        await intakeEnvironment(env, route, storageGuardBytes);
+                        hasCapacity = true;
+                    } catch {
+                        hasCapacity = false;
+                    }
+                    partitionCapacity.set(route.partitionIndex, hasCapacity);
+                }
+                if (hasCapacity)
                     return json({ key, requestId: route.requestId }, { headers: { 'cache-control': 'private, no-store' } });
+                if (partitionCapacity.size >= targets.size && [...partitionCapacity.values()].every(ok => !ok)) break;
             }
             throw new ServiceUnavailableError('An upload slot is unavailable');
         } catch (error) {

@@ -14,6 +14,9 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabl
     function fetchLocal(path, options = {}) {
         return fetch(path, { ...options, redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
     }
+    async function readJsonSafe(response) {
+        try { return await response.json(); } catch { return {}; }
+    }
     function addText(parent, tag, text) {
         const element = document.createElement(tag);
         element.textContent = text;
@@ -54,7 +57,7 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabl
             reviewStatus.textContent = 'Saving review approval…';
             try {
                 const response = await fetchLocal(path + '/approval', confirmation());
-                const result = await response.json();
+                const result = await readJsonSafe(response);
                 if (!response.ok || result.reviewSha256 !== draft.reviewSha256 || !result.approval)
                     throw new Error(result.error || 'Approval could not be verified. Reload to check its status.');
                 approved();
@@ -68,7 +71,7 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabl
             reviewStatus.textContent = 'Preparing the isolated candidate and checking private search…';
             try {
                 const response = await fetchLocal(path + '/publication-preview', confirmation());
-                const result = await response.json();
+                const result = await readJsonSafe(response);
                 if (response.status === 422 && Array.isArray(result.blockers)) {
                     reviewStatus.textContent = 'Candidate is blocked. ' + result.blockers.join(' ');
                     return;
@@ -89,14 +92,14 @@ const uploadClient = String.raw`function(uploadEnabled, maxBytes, approvalsEnabl
         try {
             const response = await fetchLocal('/ingest/requests/' + requestId + '/draft');
             if (response.status === 409) {
-                const pending = await response.json();
+                const pending = await readJsonSafe(response);
                 status(pending.state === 'processing' ? 'This upload is still processing. Refresh to check again.'
                     : 'The upload has no completed draft. Use the original upload tab to check or retry it.', true);
                 return;
             }
             if (response.status === 404) { status('No draft exists for this receipt.', true); return; }
             if (!response.ok) throw new Error('The draft is unavailable. Refresh to try again.');
-            const draft = await response.json();
+            const draft = await readJsonSafe(response);
             if (draft.requestId !== requestId || draft.publication !== 'private_draft')
                 throw new Error('The draft identity could not be verified.');
 
@@ -191,12 +194,17 @@ const pageStyles = `
     @media(max-width:44rem){.panes,.upload-details{grid-template-columns:1fr}.paper-content{height:23rem}nav{font-size:.9rem}}
 `;
 
-export function corpusUploadPage(enabled: boolean, approvalsEnabled = false): Response {
+function escapeAttr(value: string) {
+    return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
+}
+
+export function corpusUploadPage(enabled: boolean, approvalsEnabled = false, backHref = '/dashboard'): Response {
     const nonce = crypto.randomUUID();
+    const safeBackHref = escapeAttr(/^https?:\/\/|^\//.test(backHref) ? backHref : '/dashboard');
     return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Private document intake · Beedle</title><style nonce="${nonce}">${pageStyles}</style></head>
-<body><header><nav aria-label="Private intake"><a href="/dashboard">Back to Beedle AI</a><a href="/ingest/upload">Upload queue</a></nav></header>
+<body><header><nav aria-label="Private intake"><a href="${safeBackHref}">Back to Beedle AI</a><a href="/ingest/upload">Upload queue</a></nav></header>
 <main><noscript><p>Turn on JavaScript to use private document intake.</p></noscript>
 <section id="upload" class="card upload" hidden aria-labelledby="upload-title">
     <h1 id="upload-title">Upload decisions</h1><p class="subtle">Add the details for each file, then send the queue. Drafts stay private until a separate publication is approved.</p>

@@ -117,11 +117,25 @@ function splitLongParagraph(text: string): string[] {
   return out.filter(Boolean);
 }
 
+const SINGLE_WORD_HEADING_CONTINUATION =
+  "(?!\\s+(?:OF|AND|TO|FOR|BY|IN|ON|FROM|WITH|UNDER|SECTION|SEC\\.?|NO\\.?|NUMBER|REGULATIONS?)\\b)";
+
 function expandEmbeddedHeadings(text: string): string[] {
   let working = String(text || "");
   for (const heading of EMBEDDED_HEADING_SPLITS) {
-    const pattern = new RegExp(`\\s*${escapeRegex(heading)}\\s*`, "g");
-    working = working.replace(pattern, `\n\n${heading}\n\n`);
+    const isSingleWord = !heading.includes(" ");
+    // Match only whole-word headings at the start of text, after a newline, or after
+    // sentence-ending punctuation so mid-word ("ORDERED") and mid-phrase ("WORK ORDER",
+    // "RENT STABILIZATION ORDINANCE", "RULES AND REGULATIONS") occurrences stay intact.
+    const trailingGuard = isSingleWord ? SINGLE_WORD_HEADING_CONTINUATION : "";
+    const pattern = new RegExp(
+      `(^|\\n|[.;:)\\]]\\s+)(${escapeRegex(heading)})(?![A-Za-z0-9])${trailingGuard}(?:\\s+|$)`,
+      "g"
+    );
+    working = working.replace(pattern, (_match, prefix: string, matchedHeading: string) => {
+      const trimmedPrefix = prefix.replace(/[ \t]+$/g, "");
+      return `${trimmedPrefix}\n\n${matchedHeading}\n\n`;
+    });
   }
   return working
     .split(/\n{2,}/)

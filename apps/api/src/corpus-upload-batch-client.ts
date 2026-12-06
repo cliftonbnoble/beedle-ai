@@ -55,6 +55,7 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             input.type = key === 'decisionDate' ? 'date' : 'text';
             input.value = row[key];
             input.maxLength = size;
+            input.required = key !== 'decisionDate';
             input.disabled = busy || Boolean(row.slot);
             input.addEventListener('input', () => {
                 row[key] = input.value;
@@ -115,6 +116,9 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
     function read(path, options) {
         return fetchLocal(path, { signal: AbortSignal.timeout(15000), ...options });
     }
+    async function readJsonSafe(response) {
+        try { return await response.json(); } catch { return null; }
+    }
     async function addFiles(selected) {
         if (selected.length > limit) {
             announce('Choose up to 10 files at a time.', true);
@@ -167,8 +171,8 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             return true;
         }
         if (!reply.ok) throw new Error('Receipt unavailable');
-        const receipt = await reply.json();
-        if (receipt.requestId !== row.slot.requestId) throw new Error('Receipt identity mismatch');
+        const receipt = await readJsonSafe(reply);
+        if (!receipt || receipt.requestId !== row.slot.requestId) throw new Error('Receipt identity mismatch');
         if (receipt.state === 'complete' && matchedResult(row, receipt.result)) {
             complete(row, receipt.result);
         } else if (receipt.state === 'processing') {
@@ -190,8 +194,9 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
         } else {
             const allocation = await read('/ingest/upload-key');
             if (!allocation.ok) throw new Error('Upload slot unavailable');
-            const { key, requestId } = await allocation.json();
-            if (!keyShape.test(key) || !digestShape.test(requestId)) throw new Error('Invalid upload identity');
+            const allocated = await readJsonSafe(allocation);
+            const { key, requestId } = allocated || {};
+            if (!keyShape.test(key || '') || !digestShape.test(requestId || '')) throw new Error('Invalid upload identity');
             row.slot = { key, requestId };
             save();
         }
@@ -216,15 +221,20 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
                 change(row, 'retryable', 'Intake is busy. Use Upload ready files to retry.');
                 return;
             }
-            const result = await response.json();
-            if (response.status === 201 && matchedResult(row, result)) {
+            const result = await readJsonSafe(response);
+            if (response.status === 201 && result && matchedResult(row, result)) {
                 complete(row, result);
-            } else if (response.status === 202 && result.requestId === row.slot.requestId) {
+            } else if (response.status === 202 && result && result.requestId === row.slot.requestId) {
                 change(row, 'pending', 'Processing. Check this receipt again shortly.');
             } else if (response.status === 409) {
                 change(row, 'conflict', 'The upload conflicts with this receipt. Check the original upload.');
             } else if ([400, 413, 415, 422].includes(response.status)) {
-                change(row, 'rejected', typeof result.error === 'string' ? result.error.slice(0, 300) : 'The file or details were rejected.');
+                // Validation rejected before committing a draft: release the slot so the operator
+                // can edit the metadata fields inline and resubmit with a fresh upload key.
+                row.slot = null;
+                change(row, 'queued', typeof result?.error === 'string'
+                    ? result.error.slice(0, 300)
+                    : 'The file or details were rejected. Edit the fields and retry.');
             } else {
                 throw new Error('Upload outcome uncertain');
             }
@@ -269,8 +279,9 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             }
             const completeCount = items.filter(row => row.state === 'complete').length;
             const extractionCount = items.filter(row => row.needsExtraction).length;
+            const hasIncomplete = completeCount < items.length;
             announce(completeCount + ' of ' + items.length + ' private drafts saved.' +
-                (extractionCount ? ' ' + extractionCount + ' need manual extraction review.' : ''));
+                (extractionCount ? ' ' + extractionCount + ' need manual extraction review.' : ''), hasIncomplete);
         });
     });
     render();
