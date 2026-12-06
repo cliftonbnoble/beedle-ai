@@ -253,8 +253,7 @@ function SearchPageInner() {
         if (!top) return null;
         return { documentId, top, rows: sorted };
       })
-      .filter((row): row is { documentId: string; top: SearchResponse["results"][number]; rows: SearchResponse["results"] } => Boolean(row))
-      .sort((a, b) => b.top.score - a.top.score);
+      .filter((row): row is { documentId: string; top: SearchResponse["results"][number]; rows: SearchResponse["results"] } => Boolean(row));
   }, [aggregatedResults]);
   const canRequestDeeperResults = Boolean(response?.hasMore && response.nextCursor);
 

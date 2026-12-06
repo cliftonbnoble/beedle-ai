@@ -1501,6 +1501,7 @@ export async function runSearchInternal(
   }
   decisionScopeChunkCount = decisionScopeMerged.size;
 
+  const preScoredByChunkId = new Map(scored.map((item) => [item.row.chunkId, item.diagnostics]));
   const decisionScopeBuildStartedAt = Date.now();
   logStage("decision_scope_build_start", { decisionScopeChunkCount });
   let decisionScoped = buildDecisionScopedCandidates(
@@ -1508,7 +1509,8 @@ export async function runSearchInternal(
     vectorScores,
     context,
     decisionScopeDocumentIds,
-    explicitJudgeFilters
+    explicitJudgeFilters,
+    { preScoredByChunkId }
   );
   const usedCombinedFilterZeroHitRecovery = decisionScoped.length === 0 && recallConfig.hasCombinedStructuredFilters;
   if (usedCombinedFilterZeroHitRecovery) {
@@ -1518,7 +1520,7 @@ export async function runSearchInternal(
       context,
       decisionScopeDocumentIds,
       explicitJudgeFilters,
-      { relaxedCombinedFilterRecovery: true }
+      { relaxedCombinedFilterRecovery: true, preScoredByChunkId }
     );
   }
 
@@ -1709,7 +1711,7 @@ export async function runSearchInternal(
   // Every passage used in a result must come from the same still-current revision.
   // A switch during the multiple retrieval queries drops that document for this request.
   const changedDocuments = new Set(decisionScopeRows.filter(row => row.documentRevision !== eligible.get(row.documentId)?.revision || row.retrievalRevision !== eligible.get(row.documentId)?.retrievalRevision).map(row => row.documentId));
-  const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics }) => {
+  const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics, documentScore }) => {
     const layers = decisionLayerMap.get(row.documentId);
     const primaryAuthorityPassage = layers?.primaryAuthorityPassage;
     return {
@@ -1738,7 +1740,7 @@ export async function runSearchInternal(
       retrievalReason: diagnostics.why.slice(0, 4),
       matchedPassage: toSearchResultPassage({ row, diagnostics }, context),
       ...layers,
-      score: diagnostics.rerankScore,
+      score: documentScore ?? diagnostics.rerankScore,
       lexicalScore: diagnostics.lexicalScore,
       vectorScore: diagnostics.vectorScore,
       ...(includeDiagnostics ? { diagnostics } : {})

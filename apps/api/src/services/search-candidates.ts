@@ -1052,9 +1052,14 @@ export function orderDecisionFirst(
     .sort((a, b) => {
       const diff = b.docScore - a.docScore;
       if (diff !== 0) return diff;
+      const dateDiff = String(b.rows[0]?.row.decisionDate || "").localeCompare(String(a.rows[0]?.row.decisionDate || ""));
+      if (dateDiff !== 0) return dateDiff;
       return a.documentId.localeCompare(b.documentId);
     })
-    .flatMap((group) => group.rows);
+    .flatMap((group) => {
+      const documentScore = Math.max(0, Number(group.docScore.toFixed(6)));
+      return group.rows.map((item) => ({ ...item, documentScore }));
+    });
 }
 
 
@@ -1232,9 +1237,10 @@ export function buildDecisionScopedCandidates(
   context: SearchContext,
   decisionScopeDocumentIds: string[],
   explicitJudgeFilters: string[],
-  options?: { relaxedCombinedFilterRecovery?: boolean }
+  options?: { relaxedCombinedFilterRecovery?: boolean; preScoredByChunkId?: ReadonlyMap<string, RankingDiagnostics> }
 ) {
   const relaxedCombinedFilterRecovery = Boolean(options?.relaxedCombinedFilterRecovery);
+  const preScoredByChunkId = options?.preScoredByChunkId;
   const queryDerived = getQueryDerivedContext(context);
   const section8UdDocumentSupportIds = queryDerived.section8UdQuery
     ? buildSection8UdDocumentSupportSet(rows, context)
@@ -1242,13 +1248,16 @@ export function buildDecisionScopedCandidates(
 
   const decisionScopeDocumentIdSet = new Set(decisionScopeDocumentIds);
   const base = rows
+    .filter((row) => decisionScopeDocumentIdSet.has(row.documentId))
+    .filter((row) => rowMatchesQueryGuard(row, context.query, context))
+    .filter((row) => chunkTypeMatchesFilter(row.sectionLabel, context.filters.chunkType))
     .map((row) => {
-      const diagnostics = scoreRow(row, vectorScores.get(row.chunkId) ?? 0, context);
+      const cached = preScoredByChunkId?.get(row.chunkId);
+      const diagnostics = cached
+        ? { ...cached, why: [...cached.why] }
+        : scoreRow(row, vectorScores.get(row.chunkId) ?? 0, context);
       return { row, diagnostics };
-    })
-    .filter(({ row }) => decisionScopeDocumentIdSet.has(row.documentId))
-    .filter(({ row }) => rowMatchesQueryGuard(row, context.query, context))
-    .filter(({ row }) => chunkTypeMatchesFilter(row.sectionLabel, context.filters.chunkType));
+    });
 
   if (!relaxedCombinedFilterRecovery) {
     const strict = base
@@ -1405,7 +1414,7 @@ export function buildDecisionScopedCandidates(
 }
 
 
-export function diversify(rows: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }>, context: SearchContext, limit: number) {
+export function diversify<T extends { row: ChunkRow; diagnostics: RankingDiagnostics }>(rows: T[], context: SearchContext, limit: number): T[] {
   const maxPerDocument =
     context.filters.documentId
       ? Math.max(3, limit)
@@ -1422,7 +1431,7 @@ export function diversify(rows: Array<{ row: ChunkRow; diagnostics: RankingDiagn
   const perDoc = new Map<string, number>();
   const seenAnchors = new Set<string>();
   const selectedAnchorOrdinalsByDoc = new Map<string, number[]>();
-  const out: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }> = [];
+  const out: T[] = [];
 
   for (const candidate of rows) {
     const anchorIdentity=JSON.stringify([candidate.row.documentId,candidate.row.citationAnchor||candidate.row.chunkId]);
@@ -1456,11 +1465,11 @@ export function diversify(rows: Array<{ row: ChunkRow; diagnostics: RankingDiagn
 }
 
 
-export function applyLowSignalStructuralGuard(
-  rows: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }>,
+export function applyLowSignalStructuralGuard<T extends { row: ChunkRow; diagnostics: RankingDiagnostics }>(
+  rows: T[],
   context: SearchContext,
   limit: number
-) {
+): T[] {
   const queryDerived = getQueryDerivedContext(context);
   if (queryDerived.structuralIntent || context.queryType === "citation_lookup") {
     return rows.slice(0, limit);
@@ -1468,8 +1477,8 @@ export function applyLowSignalStructuralGuard(
 
   const maxLowSignalInTop = Math.max(1, Math.floor(limit / 5));
   let lowSignalCount = 0;
-  const preferred: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }> = [];
-  const overflow: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }> = [];
+  const preferred: T[] = [];
+  const overflow: T[] = [];
 
   for (const candidate of rows) {
     const lowSignal = isLowSignalStructuralChunkType(candidate.row.sectionLabel || "");

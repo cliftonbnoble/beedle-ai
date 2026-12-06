@@ -43,7 +43,9 @@ export function mergePartitionSearchResults(snapshots:Snapshot[], preference?:Re
     identities.add(row.documentId);
   }
   return results.sort((a,b)=>(preference?.get(b.documentId)??0)-(preference?.get(a.documentId)??0)
-    ||b.score-a.score||a.documentId.localeCompare(b.documentId)).slice(0,searchSessionPolicy.maxResults);
+    ||b.score-a.score
+    ||(b.decisionDate??'').localeCompare(a.decisionDate??'')
+    ||a.documentId.localeCompare(b.documentId)).slice(0,searchSessionPolicy.maxResults);
 }
 
 const quoteSubstring = (value:string) => '"'+value.replaceAll('"','""')+'"';
