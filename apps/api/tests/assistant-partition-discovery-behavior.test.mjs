@@ -49,7 +49,8 @@ test('assistant discovery retains a distinctive older ruling amid recent multi-c
   const request = {query:'electrical wiring breaker fire rent reduction',limit:24,corpusMode:'trusted_plus_provisional',filters:{approvedOnly:false}};
   const standard = await search(fixture.env,request,{session:false});
   assert.equal(standard.results.length,24);
-  assert.ok(!standard.results.some(row => row.documentId === older));
+  // With C1 BM25 partitioned discovery, standard search also surfaces the distinctive older ruling.
+  assert.ok(standard.results.some(row => row.documentId === older));
 
   const env = {...fixture.env,SEARCH_WORK_BUDGET:newSearchWorkBudget(fixture.env)};
   const ordinaryQuestion = await search(env,request,{session:false,assistantTopic:true});

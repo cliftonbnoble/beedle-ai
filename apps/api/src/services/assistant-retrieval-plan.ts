@@ -130,9 +130,10 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
     const subject = previous?.subjectQuery || historySubject;
     const base = { subjectQuery: subject, filters, scopeChanged, preserveReferences: false };
     const clarify = (message: string): AssistantRetrievalPlan => ({ ...base, query: '', queryTruncated: false, resolution: 'clarification', clarification: message });
-    const ordinal = question.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?)\s+(?:cases?|decisions?|examples?|one)\b/i)
+    const ordinal = question.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\s+(?:cases?|decisions?|examples?|one)\b/i)
         || question.match(/\b(?:case|decision|example)\s*(?:number\s*)?#?\s*([1-8])\b/i)
-        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?)\s*[?.!]*$/i);
+        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\s*[?.!]*$/i)
+        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:#|number\s*)([1-8])\s*[?.!]*$/i);
     const ordinalWords = question.match(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\b/gi) || [];
     const caseNumbers = [...question.matchAll(/\b(?:case|decision|example)\s*(?:number\s*)?#?\s*([1-8])\b/gi)].map(match => match[1]);
     const ordinalNames = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth'];
@@ -143,9 +144,28 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
     const unitFollowup = assistantUnitScheduleFollowup(question);
     const refundFollowup = (assistantRefundNonpaymentFollowup(question) && (assistantAsksForRefund(question) || assistantRefundAntecedent(previousQuestion,subject)))
         || (/\b(?:this|that) (?:rent )?increase\b/i.test(question) && assistantAsksForRefund(question));
-    const singular = unitFollowup || refundFollowup || /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question)
-        || (!explicitTopic && /\b(?:it|its)\b/i.test(question) && question.split(/\s+/).length <= 14);
-    const plural = /\b(?:them|both cases|both decisions|these cases|those cases|these decisions|those decisions)\b/i.test(question);
+    const standaloneHypothetical =
+        /\b(?:what happens (?:if|when)|if|when)\s+(?:a|an|the)?\s*(?:landlords?|owners?|tenants?|petitioners?|respondents?|property managers?|subtenants?|occupants?|residents?|buildings?|units?|leases?)\b/i.test(question)
+        || /^(?:can|could|may|must|should|does|do|when (?:can|do|does|is)|how (?:does|do|can))\s+(?:a|an)\s+(?:landlords?|owners?|tenants?|subtenants?|occupants?|property managers?)\b/i.test(question);
+    const impersonalIt =
+        /\b(?:is|was|would|does|can|if|when)\s+it\s+(?:legal|lawful|possible|permissible|necessary|required|reasonable|appropriate|true|allowed|fair|valid|not|wasn['’]t|isn['’]t|takes?|means?)\b/i.test(question)
+        || /\b(?:fix|repair|remediate|clean|replace|remove|restore|cure|remedy|report|ignore|pay|withhold|pass|sign|renew|terminate|cancel|evict|disclose|deliver|serve|file|mail|post)\s+it\b/i.test(question);
+    const pluralNounBeforeThem = /\b(?:tenants|landlords|owners|petitioners|respondents|occupants|residents|subtenants|neighbors|guests|children|pets|repairs|leaks|windows|pipes|notices|fees|costs|expenses|increases|reductions|passthroughs|violations|conditions|services|utilities|units|rooms|locks|rats|mice|roaches|pests|packages|rules|ordinances|clauses|charges|deposits|improvements)\b[\s\S]*\bthem\b/i.test(question);
+    const explicitSingularDeictic = /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question);
+    const contextualItFollowup =
+        !explicitTopic
+        && !standaloneHypothetical
+        && !impersonalIt
+        && /\b(?:it|its)\b/i.test(question)
+        && question.split(/\s+/).length <= 12;
+    const singular = unitFollowup || refundFollowup || explicitSingularDeictic || contextualItFollowup;
+    const explicitPluralDeictic = /\b(?:both cases|both decisions|these cases|those cases|these decisions|those decisions)\b/i.test(question);
+    const contextualThemFollowup =
+        !explicitTopic
+        && !standaloneHypothetical
+        && !pluralNounBeforeThem
+        && /\bthem\b/i.test(question);
+    const plural = explicitPluralDeictic || contextualThemFollowup;
     const generic = /^(?:why|how so|tell me more|more detail|continue|what happened next)[?.!\s]*$/i.test(question.trim());
     const more = (!explicitTopic || asciiLower(explicitTopic) === asciiLower(subject))
         && /\b(?:more|other|additional|another)\s+(?:cases?|decisions?|examples?)\b/i.test(question);

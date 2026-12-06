@@ -56,3 +56,10 @@ Tracks each zero-downtime audit fix implemented, verified, and committed on bran
   - `apps/api/src/services/search-candidates.ts`: Kept `applyLowSignalStructuralGuard` signature compatible with `retrieval-search-queryability-gate.test.mjs` while preserving `documentScore`.
   - Updated `apps/api/tests/fixtures/search-boundary-parity.json` to reflect the verified `C4/H1/H10/M5` ranking, word-boundary snippet, and series-SQL fixes.
 - **Tests**: Added `apps/api/tests/search-filters-audit-behavior.test.mjs`.
+
+## Fix 8 — Assistant Follow-Up Ordinal & Pronoun Resolution (`C6`, `H11`)
+- **What changed**:
+  - `apps/api/src/services/assistant-retrieval-plan.ts`:
+    - Required explicit ordinal suffixes (`1st`–`8th`) or ordinal words (`first`–`eighth`, `last`) before `case`/`decision`/`example`/`one`, keeping bare digits only for `case 2`/`decision #3`/`#2`, so cardinal quantity queries like `Show me 2 cases about mold` or `Give me 3 examples` run as standalone searches (`C6`).
+    - Distinguished standalone hypothetical/general questions and in-sentence antecedents (`When tenants report mold, how does the Board compensate them?`, `What happens if a landlord ignores a leak and refuses to fix it?`, `Can a landlord pass through a bond if it wasn't on the lease?`) from genuine contextual follow-ups (`What did it hold?`, `Compare them`, `this decision`), preventing unrelated turns from being blocked or pinned to prior decisions (`H11`).
+- **Tests**: Added `apps/api/tests/assistant-followup-scope-audit-behavior.test.mjs` and verified across all 20 `assistant-*.test.mjs` suites.

@@ -237,7 +237,7 @@ export function finishAssistantExcerpt(chunk:string,snippet:string) {
 
 function alignAssistantExcerpt(chunk:string,snippet:string) {
     const text=chunk.replace(/\s+/g,' ').trim();
-    const excerpt=snippet.replace(/\s+/g,' ').trim();
+    const excerpt=snippet.replace(/^…+|…+$/g,'').replace(/\s+/g,' ').trim();
     const start=text.indexOf(excerpt);
     if(!excerpt || start<0 || text.indexOf(excerpt,start+1)>=0)return undefined;
     const sentences=completeAssistantSentences(text).filter(sentence => sentence.end>start && sentence.start<start+excerpt.length);
