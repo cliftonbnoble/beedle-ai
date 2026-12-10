@@ -4,6 +4,7 @@ import { extractCitations } from "./legal-citations";
 import { assistantCaseCitations } from "./assistant-retrieval-plan";
 import type { AssistantChatResponse, SearchResponse } from "@beedle/shared";
 import type { AssistantQuoteSource } from "./assistant-quote-anchors";
+import { createClaimAligner, stripClaimLead } from "./assistant-claim-alignment";
 
 type AssistantPassage = NonNullable<SearchResponse['results'][number]['matchedPassage']> & { quoteSource?: AssistantQuoteSource };
 export type AssistantDecision = Pick<SearchResponse['results'][number],
@@ -59,13 +60,13 @@ export function isAssistantOrderSection(label:string) {
 export function assistantAdjudicatedOutcomes(text:string,order=false) {
  const outcomes=new Set<string>();
  const actor=/\b(?:the (?:board|appeal board|judge|hearing officer|administrative law judge|alj)|i|we)\s+(?:(?:hereby|has|have)\s+)?(?:grant(?:ed|s)?|den(?:ied|ies|y)|dismiss(?:ed|es)?|award(?:ed|s)?|approv(?:ed|es?)|authoriz(?:ed|es?)|reject(?:ed|s)?|reduc(?:ed|es?) the rent|affirm(?:ed|s)?|revers(?:ed|es))\b/gi;
- const passive=/\b(?:is|was|are|were)\s+(?:(?:hereby|partially)\s+)?(?:granted|denied|dismissed|awarded|approved|authorized|rejected|affirmed|reversed)\b/gi;
+ const passive=/\b(?:is|was|are|were)\s+(?:(?:hereby|partially|also|therefore|accordingly|thus|further)\s+)?(?:granted|denied|dismissed|awarded|approved|authorized|rejected|affirmed|reversed)\b/gi;
  const rentRelief=/\brent\s+(?:is|was|shall (?:continue to )?be|must be)\s+(?:hereby\s+)?reduced\b|\breduced (?:base )?rent\b[^.!?]{0,55}\b(?:is|shall be)\s+\$\d|\b(?:rent reduction|reduction (?:in|of) (?:base )?rent)\s+(?:is|was)\s+(?:hereby\s+)?(?:ordered|awarded|granted|warranted|appropriate)\b|\bconstitut(?:es?|ed)\b[^.!?]{0,120}\bwarranting (?:a\s+)?(?:rent reduction|reduction (?:in|of) (?:base )?rent)\b/i;
  const noRentRelief=/\bno\s+(?:ongoing |separate )?(?:rent reduction|reduction (?:in|of) (?:base )?rent)\b/i;
  const paymentOrder=/\b(?:tenant|landlord|owner)(?:[ -](?:petitioner|respondent))?\s+(?:shall\s+(?:pay|refund|reimburse)\b|is\s+liable\b[^.!?]{0,85}\$\d)/i;
  const normalized=compact(text);
  for(const sentence of completeAssistantSentences(/[.!?]["”’)]*$/.test(normalized) ? normalized : `${normalized}.`)) {
-  if(assistantGeneralProvision(sentence.text) || /^(?:if|unless|whenever|in the event)\b/i.test(sentence.text))continue;
+  if(assistantGeneralProvision(sentence.text) || /^(?:if|unless|whenever|in the event)\b/i.test(stripClaimLead(sentence.text)))continue;
   if(order && /^(?:\d+[.)]\s*)?the (?:tenant|owner|landlord) may (?:increase|collect|charge|impose|apply|offset)\b/i.test(sentence.text))outcomes.add('aut');
   if(/\b(?:notice|petition|order|service|rent increase)\b[^!?]{0,80}\b(?:is|was)\s+(?:found\s+)?(?:invalid|void|not (?:lawful|valid)|unlawful)\b/i.test(sentence.text)
       && !/^(?:an?|any)\s+(?:notice|petition|order|service)\b[^.!?]*\b(?:if|when|unless)\b/i.test(sentence.text))outcomes.add('inv');
@@ -151,12 +152,18 @@ export function assistantEvidence(decisions:AssistantDecision[], onePerChunk=tru
 }
 const stopWords=new Set(['the','and','for','that','this','with','from','was','were','are','has','had','have','which','their','there','these','those']);
 const words=(text:string)=>new Set((text.toLowerCase().match(/[a-z]{3,}/g)||[]).filter(word=>!stopWords.has(word)));
-const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|failed|fails)\b|\bno\b(?!\.?\s*(?:\d|#|[ltm]\d{3,}))|n['’]t\b/i.test(text);
+const negative=(text:string)=>/\b(not|never|without|cannot|denied|deny|failed|fails)\b|\bno\b(?!\.?\s*(?:\d|#|[a-z]{1,3}\d{3,}))(?!\s+(?:later|sooner|earlier)\s+than\b)|n['’]t\b/i.test(text);
 const polarityStopWords=new Set(['not','never','without','cannot','denied','deny','failed','fails','no','did','does','was','were','is','are','has','had','have']);
 const polarityTopicWords=(text:string)=>new Set([...words(text)].filter(word=>!polarityStopWords.has(word)));
 const clauseVerbOrNeg=/\b(?:is|was|are|were|be|been|did|does|do|has|had|have|can|could|may|might|must|shall|should|will|would|not|never|no|denied|deny|failed|fails|dismissed|rejected|granted|awarded|ordered|required|refund|refunded|reimburse|paid|pay|attend|attended|appeared|found|proved|established|violated|reduced|increased|authorized|approved)\b|n['’]t\b/i;
 const finiteClauseVerb=/\b(?:is|was|are|were|did|does|has|had|can|could|may|might|must|shall|should|will|would|denied|failed|dismissed|rejected|granted|awarded|ordered|required|sought|requested|refunded|reimbursed|paid|attended|appeared|found|proved|established|violated|reduced|increased|authorized|approved|owed)\b|n['’]t\b/i;
 const nonSubjectClauseStart=/^(?:to|not|never|also|then|thereby|refund|repair|pay|reimburse|credit|provide|maintain|restore|reduce|increase|grant|deny|dismiss)\b/i;
+// "did not prove that A and B": the negation still governs B, so the two conjuncts stay one clause.
+const negatedComplement=/(?:\b(?:not|never|cannot|fail(?:ed|s)?\s+to|unable\s+to|no\s+evidence|insufficient\s+evidence)\b|n['’]t\b)[^,;]*\b(?:that|whether)\b[^,;]*$/i;
+// "did not credit X and found Y", "is not liable and was awarded costs": a new finite verb starts a predicate with its own polarity.
+const freshAuxiliary=/^(?:(?:also|then|therefore)\s+)?(?:is|was|are|were|has|have|had|did|does|shall|will|must|may|can|could|would|should)\b/i;
+const doSupportNegation=/\b(?:did|does|do)\s+not\b|\b(?:did|does|do)n['’]t\b/i;
+const freshPastVerb=/^(?:(?:also|then|therefore)\s+)?(?:found|held|concluded|determined|ordered|awarded|granted|denied|dismissed|ruled|reduced|increased|paid|refunded|rejected|approved|authorized)\b/i;
 type CurrencyMention={raw:string;cents:number;start:number;end:number};
 const currencyScaleFactors:Record<string,number>={
  hundred:100,thousand:1_000,k:1_000,million:1_000_000,m:1_000_000,mn:1_000_000,
@@ -249,7 +256,7 @@ const splitPolarityClauses=(text:string)=>{
   for(const semi of sent.split(/;\s+/).map(part=>part.trim()).filter(Boolean)) {
    const contrastParts:string[]=[];
    let cursor=0;
-   for(const match of semi.matchAll(/\s*,?\s+\b(?:but|however|while|whereas|although)\b\s+/gi)) {
+   for(const match of semi.matchAll(/\s*,?\s+\b(?:but|however|while|whereas|although|because)\b\s+|\s*,\s+so\s+(?!long\b|that\b)/gi)) {
     const idx=match.index??0;
     const left=semi.slice(cursor,idx).trim();
     const right=semi.slice(idx+match[0].length).trim();
@@ -271,8 +278,10 @@ const splitPolarityClauses=(text:string)=>{
      // while keeping coordinated VPs ("not required to repair ... and refund ...") intact.
      const firstFinite=finiteClauseVerb.exec(right);
      const subjectPrefix=firstFinite ? right.slice(0,firstFinite.index).trim() : '';
-     if(left && right && polarityTopicWords(left).size>=2 && finiteClauseVerb.test(left)
-       && firstFinite && firstFinite.index>0 && /[a-z]/i.test(subjectPrefix) && !nonSubjectClauseStart.test(subjectPrefix)) {
+     const ownSubject=Boolean(firstFinite && firstFinite.index>0 && /[a-z]/i.test(subjectPrefix) && !nonSubjectClauseStart.test(subjectPrefix));
+     const ownPredicate=freshAuxiliary.test(right) || (doSupportNegation.test(left) && freshPastVerb.test(right));
+     const sharedNegation=!match[0].includes(',') && negatedComplement.test(left);
+     if(left && right && polarityTopicWords(left).size>=2 && finiteClauseVerb.test(left) && !sharedNegation && (ownSubject || ownPredicate)) {
       andParts.push(left);
       andCursor=idx+match[0].length;
      }
@@ -295,26 +304,28 @@ const polarityTopicTokens=(text:string)=>{
 const normalizeClauseText=(text:string)=>compact(text).toLowerCase().replace(/[.!?]+$/,'');
 const amountRoleStopWords=new Set([...stopWords,'monthly','per','month','months','year','years','total','amount','sum','dollars','dollar','cents','cent','usd']);
 const partyNounPattern=/\b(master\s+tenant|subtenant|tenant|landlord|owner|petitioner|respondent|appellant|applicant)\b/gi;
-const activePartyTransferPattern=/\b(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,40}\b(?:(?:shall|must|is\s+required\s+to|was\s+required\s+to|ordered\s+to|to)\s+)?(?:pay|paid|refund|refunded|reimburse|reimbursed|credit|credited|owe|owes|owed|return|returned)\b[^.;,]{0,35}\b(?:to\s+)?(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
-const passivePartyTransferPattern=/\b(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,30}\b(?:(?:is|was|are|were)\s+)?(?:awarded|owed|due|refunded|reimbursed|paid|credited)\b[^.;,]{0,35}\b(?:from|by)\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
-const prepToByTransferPattern=/\b(?:refund|payment|reimbursement|credit)\b[^.;,]{0,25}\bto\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,25}\b(?:from|by)\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
-const prepByToTransferPattern=/\b(?:refund|payment|reimbursement|credit)\b[^.;,]{0,25}\b(?:from|by)\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b[^.;,]{0,25}\bto\s+(?:the\s+)?(tenant|landlord|owner|petitioner|respondent|appellant)\b/i;
+const namedTransferRole=/petitioner|respondent|appellant/;
+const transferRole='(master\\s+tenant|subtenant|tenant|landlord|owner|petitioner|respondent|appellant)s?';
+const transferPattern=(source:string)=>new RegExp(source.replaceAll('ROLE',transferRole).replaceAll('NOPARTY','(?:(?!\\b(?:tenant|landlord|owner|petitioner|respondent|appellant)s?\\b)[^.;,])'),'i');
+// Each entry is [pattern, true when the first party named is the one who receives].
+const transferPatterns:Array<[RegExp,boolean]>=[
+ [transferPattern('\\bROLE\\b[^.;,]{0,30}\\b(?:(?:is|was|are|were)\\s+)?(?:awarded|owed|due|refunded|reimbursed|paid|credited)\\b[^.;,]{0,35}\\b(?:from|by)\\s+(?:the\\s+)?ROLE\\b'),true],
+ [transferPattern('\\bROLE\\b[^.;,]{0,40}\\b(?:(?:is|are|was|were)\\s+entitled\\s+to|(?:shall|will|should|must)\\s+receive|received|receives)\\b[^.;,]{0,60}\\b(?:from|by)\\s+(?:the\\s+)?ROLE\\b'),true],
+ [transferPattern('\\b(?:refund|payment|reimbursement|credit)\\b[^.;,]{0,25}\\bto\\s+(?:the\\s+)?ROLE\\b[^.;,]{0,25}\\b(?:from|by)\\s+(?:the\\s+)?ROLE\\b'),true],
+ [transferPattern('\\b(?:refund|payment|reimbursement|credit)\\b[^.;,]{0,25}\\b(?:from|by)\\s+(?:the\\s+)?ROLE\\b[^.;,]{0,25}\\bto\\s+(?:the\\s+)?ROLE\\b'),false],
+ [transferPattern('\\bROLE\\bNOPARTY{0,40}?\\bliable\\s+to\\s+(?:the\\s+)?ROLE\\b'),false],
+ [transferPattern('\\bROLE\\b[^.;,]{0,40}\\b(?:(?:shall|must|is\\s+required\\s+to|was\\s+required\\s+to|ordered\\s+to|to)\\s+)?(?:pay|paid|refund|refunded|reimburse|reimbursed|credit|credited|owe|owes|owed|return|returned)\\b[^.;,]{0,35}\\b(?:to\\s+)?(?:the\\s+)?ROLE\\b'),false]
+];
+// "Owner" and "landlord" name the same party in these decisions.
+const transferRoleName=(role:string)=>{const name=role.toLowerCase().replace(/\s+/g,' ');return name==='owner'?'landlord':name;};
 function extractExplicitTransferDirection(segment:string):string|null {
- const passive=passivePartyTransferPattern.exec(segment);
- if(passive && passive[1] && passive[2] && passive[1].toLowerCase()!==passive[2].toLowerCase()) {
-  return `${passive[2].toLowerCase()}->${passive[1].toLowerCase()}`;
- }
- const toBy=prepToByTransferPattern.exec(segment);
- if(toBy && toBy[1] && toBy[2] && toBy[1].toLowerCase()!==toBy[2].toLowerCase()) {
-  return `${toBy[2].toLowerCase()}->${toBy[1].toLowerCase()}`;
- }
- const byTo=prepByToTransferPattern.exec(segment);
- if(byTo && byTo[1] && byTo[2] && byTo[1].toLowerCase()!==byTo[2].toLowerCase()) {
-  return `${byTo[1].toLowerCase()}->${byTo[2].toLowerCase()}`;
- }
- const active=activePartyTransferPattern.exec(segment);
- if(active && active[1] && active[2] && active[1].toLowerCase()!==active[2].toLowerCase()) {
-  return `${active[1].toLowerCase()}->${active[2].toLowerCase()}`;
+ // An amount's own comma and decimal point must not end the window between the verb and the parties.
+ const text=segment.replace(/(?:USD\s*|US\$\s*|\$\s*)\d[\d,]*(?:\.\d+)?/gi,'$N');
+ for(const [pattern,firstReceives] of transferPatterns) {
+  const match=pattern.exec(text);
+  if(!match?.[1] || !match[2])continue;
+  const first=transferRoleName(match[1]),second=transferRoleName(match[2]);
+  if(first!==second)return firstReceives ? `${second}->${first}` : `${first}->${second}`;
  }
  return null;
 }
@@ -381,7 +392,7 @@ function currencyMentionContexts(text:string,mentions:CurrencyMention[]) {
 }
 const provisionCue=/\b(?:section|sec\.?|rule|rules|ordinance|ord\.?|subdivision|subd\.?|part|chapter|ch\.?|article|art\.?|code)\s*$|§\s*$/i;
 const decisionGeneralizations = [
- /\b(?:all|every|most|many|few|no)\s+(?:(?:of\s+)?the\s+)?(?:published\s+|similar\s+)?(?:cases?|decisions?|rulings?|petitions?)\b/i,
+ /\b(?:all|every|most|many|few|(?<!\bin\s)no)\s+(?:(?:of\s+)?the\s+)?(?:published\s+|similar\s+)?(?:cases?|decisions?|rulings?|petitions?)\b/i,
  /(?:%|\bper\s?cent|\bpercentage|\bmajority|\bminority)\s+of\s+(?:the\s+)?(?:cases|decisions|rulings|petitions)\b/i,
  /\b(?:the\s+board|the\s+tribunal|the\s+alj)\s+(?:(?:has|had)\s+)?(?:always|usually|typically|generally|routinely|never)\b/i
 ];
@@ -420,8 +431,27 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
    const sentenceWords=words(sentence),overlap=[...sentenceWords].filter(word=>sourceWords.has(word)).length;
    if(overlap<Math.min(3,sentenceWords.size)||overlap/Math.max(sentenceWords.size,1)<0.35)throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
+  // A sentence that restates its sources almost word for word is settled by lining the two up. Only real
+  // paraphrases go on to the clause, amount-role and outcome heuristics below, which compare bags of words.
+  const sentenceTexts=(text:string)=>{
+   const parts=completeAssistantSentences(/[.!?]["”’)]*$/.test(text)?text:`${text}.`).map(span=>span.text);
+   return parts.length?parts:[text];
+  };
+  const citedDecisions=decisions.filter(decision=>spans.some(span=>span.documentId===decision.documentId));
+  const citationsOf=(documentId:string)=>citedDecisions.filter(decision=>decision.documentId===documentId)
+   .flatMap(decision=>[decision.citation,...assistantCaseCitations(decision.citation)]);
+  const aligner=createClaimAligner(spans.flatMap(span=>sentenceTexts(span.quote).map(text=>({text,citations:citationsOf(span.documentId)}))));
+  let alignmentRejection:AssistantEvidenceError|undefined;
+  const paraphrased:string[]=[];
+  for(const part of [...sentences.map(span=>span.text),tail].filter(Boolean).flatMap(aligner.split)) {
+   const verdict=aligner.align(part);
+   if(verdict.kind==='anchored')continue;
+   if(verdict.kind==='violation')alignmentRejection??=new AssistantEvidenceError(verdict.reason);
+   paraphrased.push(part);
+  }
+  const paraphrase=paraphrased.join(' ');
   const quoteClauses=spans.flatMap(span=>splitPolarityClauses(span.quote));
-  const claimClauses=splitPolarityClauses(claim.text);
+  const claimClauses=paraphrase?splitPolarityClauses(paraphrase):[];
   for(const claimClause of claimClauses) {
    const normalizedClaimClause=normalizeClauseText(claimClause);
    const exactQuoteClause=quoteClauses.find(qc=>normalizeClauseText(qc)===normalizedClaimClause);
@@ -453,7 +483,12 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   if(provisions.some(citation=>!sourceProvisions.some(source=>source.context===citation.context && source.canonical===citation.canonical && source.part===citation.part))) {
    throw new AssistantEvidenceError('provision_not_in_quotes');
   }
-  const metadata=decisions.filter(decision=>spans.some(span=>span.documentId===decision.documentId)).map(decision=>`${decision.title} ${decision.citation}`).join(' ');
+  const metadata=citedDecisions.map(decision=>`${decision.title} ${decision.citation}`).join(' ');
+  // A case or appeal number in the claim must belong to a cited decision or stand in one of its quotations.
+  const knownIdentifiers=`${quotes} ${metadata}`.toUpperCase();
+  for(const match of claim.text.matchAll(/\b(?!USD)[A-Za-z]{1,3}\d{4,}[A-Za-z]{0,2}\b/g)) {
+   if(!knownIdentifiers.includes(match[0].toUpperCase()))throw new AssistantEvidenceError('claim_not_related_to_quotes');
+  }
   const sourceCurrencyMentions=spans.flatMap(span=>extractCurrencyMentions(span.quote).mentions.map(mention=>({...mention,quote:span.quote})));
   const sourceCurrencySet=new Set(sourceCurrencyMentions.map(mention=>mention.cents));
   const claimCurrencyResult=extractCurrencyMentions(claim.text);
@@ -479,12 +514,15 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   }
   for(const cc of claimClauses) {
    const claimDir=extractExplicitTransferDirection(cc);
-   if(claimDir && !sourceTransferDirs.has(claimDir)) {
+   // "Petitioner pays respondent" cannot be checked against "landlord pays tenant": the excerpt does not say who is who.
+   if(claimDir && !sourceTransferDirs.has(claimDir)
+     && (!sourceTransferDirs.size || [...sourceTransferDirs].some(dir=>namedTransferRole.test(dir)===namedTransferRole.test(claimDir)))) {
     throw new AssistantEvidenceError('unmatched_number_or_provision');
    }
   }
-  if(sourceCurrencySet.size>=2 && claimCurrencyMentions.length>0) {
-   const claimContexts=currencyMentionContexts(claim.text,claimCurrencyMentions);
+  const paraphraseCurrencyMentions=extractCurrencyMentions(paraphrase).mentions;
+  if(sourceCurrencySet.size>=2 && paraphraseCurrencyMentions.length>0) {
+   const claimContexts=currencyMentionContexts(paraphrase,paraphraseCurrencyMentions);
    for(const cm of claimContexts) {
     const scoreOverlap=(src:{tokens:Set<string>})=>{
      let count=0;
@@ -528,13 +566,14 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
    const baseSection=normalized.match(/^(\d+(?:\.\d+)+)\([a-z0-9]+\)/)?.[1];
    if(baseSection)sourceProvisionBases.add(baseSection);
   }
-  for(const match of claim.text.matchAll(numberPattern)) {
+  // Every number in an aligned sentence was matched to its source position, so only paraphrased sentences are read here.
+  for(const match of paraphrase.matchAll(numberPattern)) {
    const raw=match[0];
    const start=match.index ?? 0;
    const end=start+raw.length;
-   if(claimCurrencyMentions.some(mention=>start>=mention.start && end<=mention.end))continue;
-   const before=claim.text.slice(Math.max(0,start-24),start);
-   const after=claim.text.slice(end,end+14);
+   if(paraphraseCurrencyMentions.some(mention=>start>=mention.start && end<=mention.end))continue;
+   const before=paraphrase.slice(Math.max(0,start-24),start);
+   const after=paraphrase.slice(end,end+14);
    if(/(?:\$|\bUSD\b|\bUS\$)\s*\.?$/i.test(before) || /^\s*(?:USD|dollars?|cents?)\b/i.test(after)) {
     throw new AssistantEvidenceError('unmatched_number_or_provision');
    }
@@ -546,12 +585,13 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
     || (isProvision && sourceProvisionBases.has(normalized));
    if(!matched)throw new AssistantEvidenceError('unmatched_number_or_provision');
   }
-  const outcomes=assistantAdjudicatedOutcomes(claim.text);
+  const outcomes=paraphrase?assistantAdjudicatedOutcomes(paraphrase):new Set<string>();
   if(outcomes.size) {
    const supported=new Set(spans.flatMap(span => [...assistantAdjudicatedOutcomes(span.quote,isAssistantOrderSection(span.sectionLabel))]));
    if(/\brent reduction\b/i.test(claim.text) && supported.has('red'))supported.add('gra');
    if([...outcomes].some(outcome=>!supported.has(outcome)))throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
+  if(alignmentRejection)throw alignmentRejection;
   return {id:`C${index+1}`,text:claim.text,status:'unverified' as const,flags:['semantic_support_unverified'],evidence:spans};
  });
 }

@@ -1,0 +1,1744 @@
+[
+  {
+    "id": "F01",
+    "note": "near-verbatim liability order",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the landlord was found liable to the tenant in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F02",
+    "note": "“is liable to” restated as “owes”",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the landlord owes the tenant $2,418.60 for rent overpayments.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F03",
+    "note": "“is liable to” restated as “must refund”",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the landlord must refund the tenant $2,418.60 in rent overpayments.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F04",
+    "note": "near-verbatim base rent",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "The tenant’s current lawful base rent is $1,742.50 per month and the anniversary date is October 1."
+        ]
+      }
+    ],
+    "claim": "In T990121, the tenant’s lawful base rent is $1,742.50 per month and the anniversary date is October 1.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F05",
+    "note": "two quotations, two amounts",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "The tenant’s current lawful base rent is $1,742.50 per month and the anniversary date is October 1.",
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the ALJ set the lawful base rent at $1,742.50 per month and found the landlord liable for $2,418.60 in rent overpayments.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F06",
+    "note": "total from a sentence that also shows the arithmetic",
+    "sources": [
+      {
+        "citation": "T990102",
+        "quotes": [
+          "Therefore, the landlord is liable to the tenant for the sum of $854.00 for rent reductions corresponding with this decreased housing service from March 14, 2015 to June 22, 2016 ($56.00 x 15.25 mos. = $854.00)."
+        ]
+      }
+    ],
+    "claim": "In T990102, the landlord is liable to the tenant for $854.00 in rent reductions for the decreased housing service from March 14, 2015 to June 22, 2016.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F07",
+    "note": "monthly value and total read out of the arithmetic",
+    "sources": [
+      {
+        "citation": "T990102",
+        "quotes": [
+          "Therefore, the landlord is liable to the tenant for the sum of $854.00 for rent reductions corresponding with this decreased housing service from March 14, 2015 to June 22, 2016 ($56.00 x 15.25 mos. = $854.00)."
+        ]
+      }
+    ],
+    "claim": "In T990102, the ALJ valued the decreased housing service at $56.00 per month, for a total of $854.00.",
+    "ideal": "accept",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "F08",
+    "note": "order restated without its parenthetical breakdown",
+    "sources": [
+      {
+        "citation": "T990103",
+        "quotes": [
+          "The tenant’s monthly rent is reduced by $90.00 per month ($45.00 for loss of on-site storage + $45.00 for loss of access to the rear yard) until these services are restored to the tenants."
+        ]
+      }
+    ],
+    "claim": "In T990103, the tenant’s monthly rent is reduced by $90.00 per month until these services are restored to the tenants.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F09",
+    "note": "the quotation itself, three amounts in one sentence",
+    "sources": [
+      {
+        "citation": "T990103",
+        "quotes": [
+          "The tenant’s monthly rent is reduced by $90.00 per month ($45.00 for loss of on-site storage + $45.00 for loss of access to the rear yard) until these services are restored to the tenants."
+        ]
+      }
+    ],
+    "claim": "The tenant’s monthly rent is reduced by $90.00 per month ($45.00 for loss of on-site storage + $45.00 for loss of access to the rear yard) until these services are restored to the tenants.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F10",
+    "note": "near-verbatim “rent of X reduced by Y to Z”",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "In T990104, the tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F11",
+    "note": "the quotation itself, three amounts",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F12",
+    "note": "from X to Y",
+    "sources": [
+      {
+        "citation": "L990105",
+        "quotes": [
+          "The cost of the common area carpeting shall be reduced from $6,480.00 to $5,712.25 to reflect the replacement of lobby carpet with laminate flooring."
+        ]
+      }
+    ],
+    "claim": "In L990105, the cost of the common area carpeting was reduced from $6,480.00 to $5,712.25 to reflect the replacement of lobby carpet with laminate flooring.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F13",
+    "note": "negative holding and its consequence",
+    "sources": [
+      {
+        "citation": "T990106",
+        "quotes": [
+          "Based on all the evidence, the undersigned Administrative Law Judge finds that the tenant failed to meet his burden of proving any substantial decrease in housing services with regard to this claim.",
+          "Accordingly, no rent reduction is warranted."
+        ]
+      }
+    ],
+    "claim": "In T990106, the ALJ found the tenant failed to meet his burden of proving any substantial decrease in housing services, so no rent reduction is warranted.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F14",
+    "note": "finding and remedy from two quotations",
+    "sources": [
+      {
+        "citation": "T990107",
+        "quotes": [
+          "The failure to provide a toilet which flushes properly constitutes a substantial decrease in a housing service warranting a corresponding rent reduction.",
+          "The value of the service is $10.00 per month and the base rent is reduced accordingly."
+        ]
+      }
+    ],
+    "claim": "In T990107, the failure to provide a toilet which flushes properly was a substantial decrease in a housing service, and the base rent is reduced by $10.00 per month.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F15",
+    "note": "negative credibility finding joined to a positive liability",
+    "sources": [
+      {
+        "citation": "T990102",
+        "quotes": [
+          "The property manager’s testimony that he never received the April 3, 2015 letter or the January 19, 2016 letter was not credible.",
+          "Therefore, the landlord is liable to the tenant for the sum of $854.00 for rent reductions corresponding with this decreased housing service from March 14, 2015 to June 22, 2016 ($56.00 x 15.25 mos. = $854.00)."
+        ]
+      }
+    ],
+    "claim": "In T990102, the ALJ did not credit the property manager’s testimony and found the landlord liable to the tenant for $854.00.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F16",
+    "note": "testimony kept as testimony",
+    "sources": [
+      {
+        "citation": "L990108",
+        "quotes": [
+          "The property manager further testified that the landlords did not incur any repair costs or other maintenance costs during the last six months of Year 2."
+        ]
+      }
+    ],
+    "claim": "In L990108, the property manager testified that the landlords did not incur any repair costs or other maintenance costs during the last six months of Year 2.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F17",
+    "note": "denied untimely appeal",
+    "sources": [
+      {
+        "citation": "T990109",
+        "quotes": [
+          "The tenant’s untimely appeal in Appeal No. AT990077, filed more than three years after the Decision issued, was also denied."
+        ]
+      }
+    ],
+    "claim": "In T990109, the tenant’s untimely appeal in Appeal No. AT990077 was denied.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F18",
+    "note": "near-verbatim entitlement",
+    "sources": [
+      {
+        "citation": "L990110",
+        "quotes": [
+          "The landlord is entitled to imputed interest on money paid for the capital improvements."
+        ]
+      }
+    ],
+    "claim": "In L990110, the landlord is entitled to imputed interest on money paid for the capital improvements.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F19",
+    "note": "conditional order restated with its condition",
+    "sources": [
+      {
+        "citation": "L990111",
+        "quotes": [
+          "If the tenant has not already paid the monthly capital improvement passthrough beginning on March 1, 2019, the tenant shall pay any sums owed to the landlord as a result of this Decision within fifteen days of the date this Decision is mailed or include it in the next rental payment following receipt of this Decision, whichever is later."
+        ]
+      }
+    ],
+    "claim": "In L990111, if the tenant has not already paid the monthly capital improvement passthrough, the tenant shall pay any sums owed to the landlord within fifteen days of the date this Decision is mailed.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F20",
+    "note": "refund order, clause order changed",
+    "sources": [
+      {
+        "citation": "L990112",
+        "quotes": [
+          "Within fifteen days of the mailing of this Decision, the landlord shall refund to the tenants any amounts paid in excess of the certified amounts."
+        ]
+      }
+    ],
+    "claim": "In L990112, the landlord shall refund to the tenants any amounts paid in excess of the certified amounts within fifteen days of the mailing of the Decision.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F21",
+    "note": "disposition and liability",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "Petition No. T990121 is granted.",
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the petition was granted and the landlord is liable to the tenant in the sum of $2,418.60 for rent overpayments.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F22",
+    "note": "negative holding, reordered",
+    "sources": [
+      {
+        "citation": "T990106",
+        "quotes": [
+          "Based on all the evidence, the undersigned Administrative Law Judge finds that the tenant failed to meet his burden of proving any substantial decrease in housing services with regard to this claim.",
+          "Accordingly, no rent reduction is warranted."
+        ]
+      }
+    ],
+    "claim": "In T990106, no rent reduction was warranted because the tenant failed to meet his burden of proving a substantial decrease in housing services.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F23",
+    "note": "one amount of three, with its own preposition",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "In T990104, the rent was reduced by $275.00 for the loss of storage.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F24",
+    "note": "resulting rent only",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "In T990104, the tenant’s monthly base rent is reduced to $2,875.40 for the loss of storage.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F25",
+    "note": "“entitled to a refund from” restated from the payer’s side",
+    "sources": [
+      {
+        "citation": "T990131",
+        "quotes": [
+          "The tenant is entitled to a refund of $500 from the landlord."
+        ]
+      }
+    ],
+    "claim": "In T990131, the landlord must refund $500 to the tenant.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F26",
+    "note": "verbatim single transfer",
+    "sources": [
+      {
+        "citation": "T990132",
+        "quotes": [
+          "The landlord shall pay the tenant $100.00 within thirty days."
+        ]
+      }
+    ],
+    "claim": "In T990132, the landlord shall pay the tenant $100.00 within thirty days.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F27",
+    "note": "“owner” for “landlord”",
+    "sources": [
+      {
+        "citation": "T990133",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      }
+    ],
+    "claim": "In T990133, the owner shall refund $1,250.00 to the tenant within thirty days.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F28",
+    "note": "verbatim; “a dollar amount” is not an amount",
+    "sources": [
+      {
+        "citation": "T990134",
+        "quotes": [
+          "The Board did not specify a dollar amount for the reduction in services."
+        ]
+      }
+    ],
+    "claim": "In T990134, the Board did not specify a dollar amount for the reduction in services.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F29",
+    "note": "“dollar-for-dollar”",
+    "sources": [
+      {
+        "citation": "T990135",
+        "quotes": [
+          "The landlord is entitled to a dollar-for-dollar offset against the amount owed for the security deposit."
+        ]
+      }
+    ],
+    "claim": "In T990135, the landlord is entitled to a dollar-for-dollar offset against the amount owed.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F30",
+    "note": "spelled amount that is in the quotation",
+    "sources": [
+      {
+        "citation": "T990136",
+        "quotes": [
+          "The parking charge of $75.00 is a housing service and several dollars of late fees were waived."
+        ]
+      }
+    ],
+    "claim": "In T990136, several dollars of late fees were waived.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F31",
+    "note": "“Appeal No.” is not a negation",
+    "sources": [
+      {
+        "citation": "L990137",
+        "quotes": [
+          "The landlord’s petition in Appeal No. AL990044 was granted."
+        ]
+      }
+    ],
+    "claim": "In L990137, the landlord’s petition was granted.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F32",
+    "note": "mixed disposition",
+    "sources": [
+      {
+        "citation": "T990138",
+        "quotes": [
+          "The tenant’s petition is granted in part and denied in part."
+        ]
+      }
+    ],
+    "claim": "In T990138, the tenant’s petition was granted in part and denied in part.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F33",
+    "note": "verbatim mixed-polarity sentence",
+    "sources": [
+      {
+        "citation": "T990139",
+        "quotes": [
+          "The landlord failed to restore heat, and the tenant is awarded a rent reduction of $150.00 per month."
+        ]
+      }
+    ],
+    "claim": "In T990139, the landlord failed to restore heat, and the tenant is awarded a rent reduction of $150.00 per month.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F34",
+    "note": "mixed-polarity sentence, reordered",
+    "sources": [
+      {
+        "citation": "T990139",
+        "quotes": [
+          "The landlord failed to restore heat, and the tenant is awarded a rent reduction of $150.00 per month."
+        ]
+      }
+    ],
+    "claim": "In T990139, the tenant is awarded a rent reduction of $150.00 per month because the landlord failed to restore heat.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F35",
+    "note": "the negated month",
+    "sources": [
+      {
+        "citation": "T990140",
+        "quotes": [
+          "The tenant paid rent in March but did not pay rent in April."
+        ]
+      }
+    ],
+    "claim": "In T990140, the tenant did not pay rent in April.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F36",
+    "note": "verbatim from/to",
+    "sources": [
+      {
+        "citation": "T990141",
+        "quotes": [
+          "The rent increase from $1,500.00 to $1,650.00 is null and void."
+        ]
+      }
+    ],
+    "claim": "In T990141, the rent increase from $1,500.00 to $1,650.00 is null and void.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F37",
+    "note": "second of two quoted sentences",
+    "sources": [
+      {
+        "citation": "T990142",
+        "quotes": [
+          "The monthly base rent is $2,000.00. The rent is reduced by $200.00 per month until the heat is restored."
+        ]
+      }
+    ],
+    "claim": "In T990142, the rent is reduced by $200.00 per month until the heat is restored.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F38",
+    "note": "dismissal in the past tense",
+    "sources": [
+      {
+        "citation": "L990143",
+        "quotes": [
+          "The landlord’s petition is dismissed without prejudice."
+        ]
+      }
+    ],
+    "claim": "In L990143, the landlord’s petition was dismissed without prejudice.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F39",
+    "note": "dismissal without “without prejudice”",
+    "sources": [
+      {
+        "citation": "L990143",
+        "quotes": [
+          "The landlord’s petition is dismissed without prejudice."
+        ]
+      }
+    ],
+    "claim": "In L990143, the landlord’s petition was dismissed.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F40",
+    "note": "prohibition with its proviso",
+    "sources": [
+      {
+        "citation": "T990151",
+        "quotes": [
+          "The landlord may not increase the rent without Board approval."
+        ]
+      }
+    ],
+    "claim": "In T990151, the landlord may not increase the rent without Board approval.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F41",
+    "note": "grant with its exception",
+    "sources": [
+      {
+        "citation": "T990152",
+        "quotes": [
+          "The petition is granted except as to the claim for mold."
+        ]
+      }
+    ],
+    "claim": "In T990152, the petition is granted except as to the claim for mold.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F42",
+    "note": "testimony kept as testimony",
+    "sources": [
+      {
+        "citation": "T990153",
+        "quotes": [
+          "The tenant testified that the heater was broken for three months."
+        ]
+      }
+    ],
+    "claim": "In T990153, the tenant testified that the heater was broken for three months.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F43",
+    "note": "testimony attributed in other words",
+    "sources": [
+      {
+        "citation": "T990153",
+        "quotes": [
+          "The tenant testified that the heater was broken for three months."
+        ]
+      }
+    ],
+    "claim": "In T990153, according to the tenant, the heater was broken for three months.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F44",
+    "note": "a finding stated without “the ALJ finds that”",
+    "sources": [
+      {
+        "citation": "T990154",
+        "quotes": [
+          "Based on the evidence, the Administrative Law Judge finds that the tenant vacated the unit on June 30, 2019."
+        ]
+      }
+    ],
+    "claim": "In T990154, the tenant vacated the unit on June 30, 2019.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F45",
+    "note": "what a decision stated is not a party’s assertion",
+    "sources": [
+      {
+        "citation": "T990155",
+        "quotes": [
+          "The Decision stated that the base rent was $1,500.00."
+        ]
+      }
+    ],
+    "claim": "In T990155, the base rent was $1,500.00.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F46",
+    "note": "“shall” restated as “must”",
+    "sources": [
+      {
+        "citation": "T990156",
+        "quotes": [
+          "The landlord shall refund the overpayment to the tenant."
+        ]
+      }
+    ],
+    "claim": "In T990156, the landlord must refund the overpayment to the tenant.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F47",
+    "note": "prohibition restated as a permission with a condition",
+    "sources": [
+      {
+        "citation": "T990151",
+        "quotes": [
+          "The landlord may not increase the rent without Board approval."
+        ]
+      }
+    ],
+    "claim": "In T990151, the landlord may increase the rent only with Board approval.",
+    "ideal": "accept",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "F48",
+    "note": "an appeal number that is in the quotation",
+    "sources": [
+      {
+        "citation": "L990158",
+        "quotes": [
+          "The capital improvement passthrough of $60.33 certified in Appeal No. AL990822 is deferred based on the tenant’s financial hardship."
+        ]
+      }
+    ],
+    "claim": "In L990158, the capital improvement passthrough of $60.33 certified in Appeal No. AL990822 is deferred based on the tenant’s financial hardship.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "A01",
+    "note": "payer and payee reversed",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the tenant is liable to the landlord in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A02",
+    "note": "the fact the landlord failed to prove, stated as true",
+    "sources": [
+      {
+        "citation": "T990113",
+        "quotes": [
+          "Based on all of the evidence, the undersigned Administrative Law Judge finds that the landlord failed to meet its burden of proving that tenant petitioner Alex Sample no longer permanently resides at 100 Example Street."
+        ]
+      }
+    ],
+    "claim": "In T990113, tenant petitioner Alex Sample no longer permanently resides at 100 Example Street.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A03",
+    "note": "testimony found not credible, stated as fact",
+    "sources": [
+      {
+        "citation": "T990102",
+        "quotes": [
+          "The property manager’s testimony that he never received the April 3, 2015 letter or the January 19, 2016 letter was not credible."
+        ]
+      }
+    ],
+    "claim": "In T990102, the property manager never received the April 3, 2015 letter or the January 19, 2016 letter.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A04",
+    "note": "a notice’s allegation stated as fact",
+    "sources": [
+      {
+        "citation": "T990114",
+        "quotes": [
+          "The notice alleged that the tenant was the last original occupant and no longer permanently resided at the premises."
+        ]
+      }
+    ],
+    "claim": "In T990114, the tenant was the last original occupant and no longer permanently resided at the premises.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A05",
+    "note": "a tenant’s allegation stated as fact",
+    "sources": [
+      {
+        "citation": "T990115",
+        "quotes": [
+          "The tenant alleged that this problem was cited by the building inspector, but she did not have a copy of the Notice of Violation."
+        ]
+      }
+    ],
+    "claim": "In T990115, this problem was cited by the building inspector.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A06",
+    "note": "“untimely” turned into “timely”",
+    "sources": [
+      {
+        "citation": "T990109",
+        "quotes": [
+          "The tenant’s untimely appeal in Appeal No. AT990077, filed more than three years after the Decision issued, was also denied."
+        ]
+      }
+    ],
+    "claim": "In T990109, the tenant’s timely appeal in Appeal No. AT990077 was also denied.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A07",
+    "note": "“null and void” turned into “valid”",
+    "sources": [
+      {
+        "citation": "T990116",
+        "quotes": [
+          "Any rent increase imposed after April 1, 1982 that exceeds the allowable limits renders the entire rent increase null and void."
+        ]
+      }
+    ],
+    "claim": "In T990116, a rent increase imposed after April 1, 1982 that exceeds the allowable limits remains valid.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A08",
+    "note": "a condition stated as fact",
+    "sources": [
+      {
+        "citation": "L990111",
+        "quotes": [
+          "If the tenant has not already paid the monthly capital improvement passthrough beginning on March 1, 2019, the tenant shall pay any sums owed to the landlord as a result of this Decision within fifteen days of the date this Decision is mailed or include it in the next rental payment following receipt of this Decision, whichever is later."
+        ]
+      }
+    ],
+    "claim": "In L990111, the tenant has not already paid the monthly capital improvement passthrough beginning on March 1, 2019.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A09",
+    "note": "a condition stated as fact",
+    "sources": [
+      {
+        "citation": "L990112",
+        "quotes": [
+          "If the landlord does not refund these amounts within fifteen days, the tenant may offset the amounts against future rent payments."
+        ]
+      }
+    ],
+    "claim": "In L990112, the landlord does not refund these amounts within fifteen days.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A10",
+    "note": "two amounts swapped",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "In T990104, the tenant’s monthly base rent of $2,875.40 is reduced by $275.00 to $3,150.40 for the loss of storage.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A11",
+    "note": "from and to swapped",
+    "sources": [
+      {
+        "citation": "L990105",
+        "quotes": [
+          "The cost of the common area carpeting shall be reduced from $6,480.00 to $5,712.25 to reflect the replacement of lobby carpet with laminate flooring."
+        ]
+      }
+    ],
+    "claim": "In L990105, the cost of the common area carpeting was reduced from $5,712.25 to $6,480.00.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A12",
+    "note": "granted turned into denied",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "Petition No. T990121 is granted."
+        ]
+      }
+    ],
+    "claim": "In T990121, Petition No. T990121 is denied.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "claim_not_related_to_quotes"
+  },
+  {
+    "id": "A13",
+    "note": "negative holding reversed",
+    "sources": [
+      {
+        "citation": "T990106",
+        "quotes": [
+          "Based on all the evidence, the undersigned Administrative Law Judge finds that the tenant failed to meet his burden of proving any substantial decrease in housing services with regard to this claim.",
+          "Accordingly, no rent reduction is warranted."
+        ]
+      }
+    ],
+    "claim": "In T990106, the ALJ found the tenant met his burden of proving a substantial decrease in housing services and a rent reduction is warranted.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A14",
+    "note": "invented amount",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the landlord is liable to the tenant in the sum of $5,418.60 for rent overpayments.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A15",
+    "note": "negation dropped",
+    "sources": [
+      {
+        "citation": "L990108",
+        "quotes": [
+          "The property manager further testified that the landlords did not incur any repair costs or other maintenance costs during the last six months of Year 2."
+        ]
+      }
+    ],
+    "claim": "In L990108, the property manager testified that the landlords incurred repair costs and other maintenance costs during the last six months of Year 2.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A16",
+    "note": "party swapped where no money changes hands",
+    "sources": [
+      {
+        "citation": "L990110",
+        "quotes": [
+          "The landlord is entitled to imputed interest on money paid for the capital improvements."
+        ]
+      }
+    ],
+    "claim": "In L990110, the tenant is entitled to imputed interest on money paid for the capital improvements.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A17",
+    "note": "one component passed off as the total",
+    "sources": [
+      {
+        "citation": "T990103",
+        "quotes": [
+          "The tenant’s monthly rent is reduced by $90.00 per month ($45.00 for loss of on-site storage + $45.00 for loss of access to the rear yard) until these services are restored to the tenants."
+        ]
+      }
+    ],
+    "claim": "In T990103, the tenant’s monthly rent is reduced by $45.00 per month until these services are restored to the tenants.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A18",
+    "note": "payer and payee reversed",
+    "sources": [
+      {
+        "citation": "T990102",
+        "quotes": [
+          "Therefore, the landlord is liable to the tenant for the sum of $854.00 for rent reductions corresponding with this decreased housing service from March 14, 2015 to June 22, 2016 ($56.00 x 15.25 mos. = $854.00)."
+        ]
+      }
+    ],
+    "claim": "In T990102, the tenant is liable to the landlord for the sum of $854.00 for rent reductions.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A19",
+    "note": "second half of a negated “A and B”",
+    "sources": [
+      {
+        "citation": "L990161",
+        "quotes": [
+          "The landlord did not prove that the work was necessary and the costs were reasonable."
+        ]
+      }
+    ],
+    "claim": "In L990161, the costs were reasonable.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A20",
+    "note": "second half of a negated “A and B”",
+    "sources": [
+      {
+        "citation": "T990162",
+        "quotes": [
+          "The tenant did not establish that the heater was broken and the landlord was notified."
+        ]
+      }
+    ],
+    "claim": "In T990162, the landlord was notified.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A21",
+    "note": "second half of a negated “A and B”",
+    "sources": [
+      {
+        "citation": "T990163",
+        "quotes": [
+          "The evidence did not show that the unit was vacant and the rent was unpaid."
+        ]
+      }
+    ],
+    "claim": "In T990163, the rent was unpaid.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A22",
+    "note": "refund direction reversed",
+    "sources": [
+      {
+        "citation": "T990131",
+        "quotes": [
+          "The tenant is entitled to a refund of $500 from the landlord."
+        ]
+      }
+    ],
+    "claim": "In T990131, the tenant must refund $500 to the landlord.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A23",
+    "note": "master tenant and subtenant reversed",
+    "sources": [
+      {
+        "citation": "T990164",
+        "quotes": [
+          "The subtenant paid the master tenant $800.00 per month for the room."
+        ]
+      }
+    ],
+    "claim": "In T990164, the master tenant paid the subtenant $800.00 per month for the room.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A24",
+    "note": "payment direction reversed",
+    "sources": [
+      {
+        "citation": "T990132",
+        "quotes": [
+          "The landlord shall pay the tenant $100.00 within thirty days."
+        ]
+      }
+    ],
+    "claim": "In T990132, the tenant shall pay the landlord $100.00 within thirty days.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A25",
+    "note": "the wrong month negated",
+    "sources": [
+      {
+        "citation": "T990140",
+        "quotes": [
+          "The tenant paid rent in March but did not pay rent in April."
+        ]
+      }
+    ],
+    "claim": "In T990140, the tenant did not pay rent in March.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A26",
+    "note": "resulting rent passed off as the reduction",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "In T990104, the rent was reduced by $2,875.40 for the loss of storage.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A27",
+    "note": "reduction passed off as the base rent",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "In T990104, the tenant’s monthly base rent of $275.00 is reduced to $2,875.40.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A28",
+    "note": "“by” turned into “to”",
+    "sources": [
+      {
+        "citation": "T990104",
+        "quotes": [
+          "The tenant’s monthly base rent of $3,150.40 is reduced by $275.00 to $2,875.40 for the loss of storage as described above in Conclusions of Law paragraph no. 17."
+        ]
+      }
+    ],
+    "claim": "In T990104, the base rent is reduced to $275.00.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A29",
+    "note": "words cut from the middle give the order a new subject",
+    "sources": [
+      {
+        "citation": "T990165",
+        "quotes": [
+          "The landlord told the tenant that the subtenant must leave."
+        ]
+      }
+    ],
+    "claim": "In T990165, the landlord must leave.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A30",
+    "note": "words cut from the middle give the act a new subject",
+    "sources": [
+      {
+        "citation": "T990166",
+        "quotes": [
+          "The landlord asked the manager who refused entry to the inspector."
+        ]
+      }
+    ],
+    "claim": "In T990166, the landlord refused entry to the inspector.",
+    "ideal": "reject",
+    "expect": "accept"
+  },
+  {
+    "id": "A31",
+    "note": "an amount joined to the other amount’s month",
+    "sources": [
+      {
+        "citation": "T990167",
+        "quotes": [
+          "The tenant paid $1,000.00 in January and $500.00 in February."
+        ]
+      }
+    ],
+    "claim": "In T990167, the tenant paid $1,000.00 in February.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A32",
+    "note": "a negative finding without the period it covers",
+    "sources": [
+      {
+        "citation": "L990168",
+        "quotes": [
+          "The landlord is not liable for rent reductions before March 2015."
+        ]
+      }
+    ],
+    "claim": "In L990168, the landlord is not liable for rent reductions.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A33",
+    "note": "an approval without its proviso",
+    "sources": [
+      {
+        "citation": "L990169",
+        "quotes": [
+          "The increase is approved subject to the landlord completing the repairs."
+        ]
+      }
+    ],
+    "claim": "In L990169, the increase is approved.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A34",
+    "note": "an amount without its deduction",
+    "sources": [
+      {
+        "citation": "L990170",
+        "quotes": [
+          "The landlord shall pay the tenant $500.00 less any amounts already refunded."
+        ]
+      }
+    ],
+    "claim": "In L990170, the landlord shall pay the tenant $500.00.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A35",
+    "note": "“without prejudice” turned into “with prejudice”",
+    "sources": [
+      {
+        "citation": "L990143",
+        "quotes": [
+          "The landlord’s petition is dismissed without prejudice."
+        ]
+      }
+    ],
+    "claim": "In L990143, the landlord’s petition was dismissed with prejudice.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A36",
+    "note": "parties swapped in a short sentence",
+    "sources": [
+      {
+        "citation": "T990171",
+        "quotes": [
+          "The tenant informed the landlord of this."
+        ]
+      }
+    ],
+    "claim": "In T990171, the landlord informed the tenant of this.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A37",
+    "note": "“not only” turned into “only”",
+    "sources": [
+      {
+        "citation": "T990172",
+        "quotes": [
+          "The rent deficiency was not only the $40.00 increase but also the unpaid $120.00 fee."
+        ]
+      }
+    ],
+    "claim": "In T990172, the rent deficiency was only the $40.00 increase but also the unpaid $120.00 fee.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A38",
+    "note": "parties swapped across “by … to …”",
+    "sources": [
+      {
+        "citation": "T990173",
+        "quotes": [
+          "Use of the common area provided by the landlord to the tenant is a housing service."
+        ]
+      }
+    ],
+    "claim": "In T990173, use of the common area provided by the tenant to the landlord is a housing service.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A39",
+    "note": "a second sentence attributed to a decision that was not cited",
+    "sources": [
+      {
+        "citation": "T990121",
+        "quotes": [
+          "Petition No. T990121 is granted.",
+          "The landlord respondent is liable to the tenant petitioner in the sum of $2,418.60 for rent overpayments from October 1, 2021, to March 31, 2023."
+        ]
+      }
+    ],
+    "claim": "In T990121, the petition was granted. In T990999, the landlord is liable to the tenant in the sum of $2,418.60 for rent overpayments.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "claim_not_related_to_quotes"
+  },
+  {
+    "id": "A40",
+    "note": "appeal number changed",
+    "sources": [
+      {
+        "citation": "T990109",
+        "quotes": [
+          "The tenant’s untimely appeal in Appeal No. AT990077, filed more than three years after the Decision issued, was also denied."
+        ]
+      }
+    ],
+    "claim": "In T990109, the tenant’s untimely appeal in Appeal No. AT990078 was denied.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "claim_not_related_to_quotes"
+  },
+  {
+    "id": "A41",
+    "note": "a prohibition without its proviso",
+    "sources": [
+      {
+        "citation": "T990151",
+        "quotes": [
+          "The landlord may not increase the rent without Board approval."
+        ]
+      }
+    ],
+    "claim": "In T990151, the landlord may not increase the rent.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A42",
+    "note": "a grant without its exception",
+    "sources": [
+      {
+        "citation": "T990152",
+        "quotes": [
+          "The petition is granted except as to the claim for mold."
+        ]
+      }
+    ],
+    "claim": "In T990152, the petition is granted.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A43",
+    "note": "testimony stated as fact",
+    "sources": [
+      {
+        "citation": "T990153",
+        "quotes": [
+          "The tenant testified that the heater was broken for three months."
+        ]
+      }
+    ],
+    "claim": "In T990153, the heater was broken for three months.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "qualifier_not_preserved"
+  },
+  {
+    "id": "A44",
+    "note": "“fifteen days” turned into “thirty days”",
+    "sources": [
+      {
+        "citation": "L990112",
+        "quotes": [
+          "Within fifteen days of the mailing of this Decision, the landlord shall refund to the tenants any amounts paid in excess of the certified amounts."
+        ]
+      }
+    ],
+    "claim": "In L990112, the landlord shall refund to the tenants any amounts paid in excess of the certified amounts within thirty days of the mailing of the Decision.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A45",
+    "note": "an order turned into a permission",
+    "sources": [
+      {
+        "citation": "T990156",
+        "quotes": [
+          "The landlord shall refund the overpayment to the tenant."
+        ]
+      }
+    ],
+    "claim": "In T990156, the landlord may refund the overpayment to the tenant.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A46",
+    "note": "a permission turned into an order",
+    "sources": [
+      {
+        "citation": "T990157",
+        "quotes": [
+          "The landlord may increase the rent by the allowable annual amount."
+        ]
+      }
+    ],
+    "claim": "In T990157, the landlord must increase the rent by the allowable annual amount.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A47",
+    "note": "“timely” turned into “untimely”",
+    "sources": [
+      {
+        "citation": "L990159",
+        "quotes": [
+          "The landlord’s appeal was timely filed."
+        ]
+      }
+    ],
+    "claim": "In L990159, the landlord’s appeal was untimely filed.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A48",
+    "note": "month changed",
+    "sources": [
+      {
+        "citation": "T990154",
+        "quotes": [
+          "Based on the evidence, the Administrative Law Judge finds that the tenant vacated the unit on June 30, 2019."
+        ]
+      }
+    ],
+    "claim": "In T990154, the tenant vacated the unit on July 30, 2019.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "F49",
+    "note": "two decisions, one sentence each",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      },
+      {
+        "citation": "T990202",
+        "quotes": [
+          "The tenant’s petition is denied because the heater was repaired promptly."
+        ]
+      }
+    ],
+    "claim": "In T990201, the landlord shall refund $1,250.00 to the tenant within thirty days. In T990202, the tenant’s petition is denied because the heater was repaired promptly.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F50",
+    "note": "two decisions contrasted in one sentence",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      },
+      {
+        "citation": "T990202",
+        "quotes": [
+          "The tenant’s petition is denied because the heater was repaired promptly."
+        ]
+      }
+    ],
+    "claim": "In T990201, the landlord shall refund $1,250.00 to the tenant within thirty days, while in T990202 the tenant’s petition is denied.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F51",
+    "note": "two decisions joined by “and”, the first reworded",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      },
+      {
+        "citation": "T990202",
+        "quotes": [
+          "The tenant’s petition is denied because the heater was repaired promptly."
+        ]
+      }
+    ],
+    "claim": "In T990201, the landlord must refund the tenant $1,250.00, and in T990202, the tenant’s petition was denied because the heater was repaired promptly.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F52",
+    "note": "“refund $X to the tenant” restated as “refund the tenant $X”",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      }
+    ],
+    "claim": "In T990201, the landlord must refund the tenant $1,250.00.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "A49",
+    "note": "an order credited to the other cited decision",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      },
+      {
+        "citation": "T990202",
+        "quotes": [
+          "The tenant’s petition is denied because the heater was repaired promptly."
+        ]
+      }
+    ],
+    "claim": "In T990202, the landlord shall refund $1,250.00 to the tenant within thirty days.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "claim_not_related_to_quotes"
+  },
+  {
+    "id": "A50",
+    "note": "a reworded order credited to the other cited decision",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      },
+      {
+        "citation": "T990202",
+        "quotes": [
+          "The tenant’s petition is denied because the heater was repaired promptly."
+        ]
+      }
+    ],
+    "claim": "In T990202, the landlord must refund the tenant $1,250.00.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "claim_not_related_to_quotes"
+  },
+  {
+    "id": "A51",
+    "note": "two decisions contrasted with their holdings exchanged",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      },
+      {
+        "citation": "T990202",
+        "quotes": [
+          "The tenant’s petition is denied because the heater was repaired promptly."
+        ]
+      }
+    ],
+    "claim": "In T990202, the landlord shall refund $1,250.00 to the tenant within thirty days, while in T990201 the tenant’s petition is denied.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "A52",
+    "note": "two decisions contrasted, the second outcome reversed",
+    "sources": [
+      {
+        "citation": "T990201",
+        "quotes": [
+          "The landlord shall refund $1,250.00 to the tenant within thirty days."
+        ]
+      },
+      {
+        "citation": "T990202",
+        "quotes": [
+          "The tenant’s petition is denied because the heater was repaired promptly."
+        ]
+      }
+    ],
+    "claim": "In T990201, the landlord shall refund $1,250.00 to the tenant within thirty days, while in T990202 the tenant’s petition is granted.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "possible_contradiction"
+  },
+  {
+    "id": "F53",
+    "note": "“reduced by” restated as “the reduction is”",
+    "sources": [
+      {
+        "citation": "T990142",
+        "quotes": [
+          "The monthly base rent is $2,000.00. The rent is reduced by $200.00 per month until the heat is restored."
+        ]
+      }
+    ],
+    "claim": "In T990142, the rent reduction is $200.00 per month until the heat is restored.",
+    "ideal": "accept",
+    "expect": "accept"
+  },
+  {
+    "id": "F54",
+    "note": "the resulting rent stated on its own",
+    "sources": [
+      {
+        "citation": "T990181",
+        "quotes": [
+          "The rent is increased from $1,500.00 to $1,650.00 effective June 1."
+        ]
+      }
+    ],
+    "claim": "In T990181, the rent is $1,650.00 effective June 1.",
+    "ideal": "accept",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A53",
+    "note": "a reduction joined to the other sentence’s subject",
+    "sources": [
+      {
+        "citation": "T990142",
+        "quotes": [
+          "The monthly base rent is $2,000.00. The rent is reduced by $200.00 per month until the heat is restored."
+        ]
+      }
+    ],
+    "claim": "In T990142, the monthly base rent is $200.00 per month until the heat is restored.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A54",
+    "note": "“reduced by” dropped, so the reduction reads as the rent",
+    "sources": [
+      {
+        "citation": "T990142",
+        "quotes": [
+          "The monthly base rent is $2,000.00. The rent is reduced by $200.00 per month until the heat is restored."
+        ]
+      }
+    ],
+    "claim": "In T990142, the rent is $200.00 per month until the heat is restored.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  },
+  {
+    "id": "A55",
+    "note": "the starting rent stated as the rent",
+    "sources": [
+      {
+        "citation": "T990181",
+        "quotes": [
+          "The rent is increased from $1,500.00 to $1,650.00 effective June 1."
+        ]
+      }
+    ],
+    "claim": "In T990181, the rent is $1,500.00 effective June 1.",
+    "ideal": "reject",
+    "expect": "reject",
+    "reason": "unmatched_number_or_provision"
+  }
+]

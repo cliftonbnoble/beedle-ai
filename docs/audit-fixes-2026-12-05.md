@@ -152,3 +152,74 @@ Closed all 4 remaining Assistant grounding items reported against `223c86f`:
 - **P1 #2 (Single-amount payer/payee direction check)** — `apps/api/src/services/assistant-evidence.ts`: Added `extractExplicitTransferDirection` (covering active, passive, and prepositional transfers) and enforced it on every claim clause regardless of whether evidence has 0, 1, or 2+ monetary amounts, rejecting `"The tenant shall pay the landlord $100"` from `"The landlord shall pay the tenant $100"`.
 - **P1 #3 (Compact trailing-unit scales & word-spelled currencies)** — `apps/api/src/services/assistant-evidence.ts`: Extended `currencyPattern` to accept compact scales before trailing currency units (`1M USD`, `1k dollars`), added `spelledCurrencyPattern` + `parseSpelledCurrencyToCents` (`"one million dollar refund"`, `"a million-dollar refund"`), and failed closed on unparsed monetary expressions not appearing verbatim in `quotes` while keeping `$1.5 million` ↔ `$1,500,000` passing.
 - **P2 (Verb inheritance without overwriting coordinated payer/payee)** — `apps/api/src/services/assistant-evidence.ts`: Restricted leading governing-verb inheritance in `currencyMentionContexts` to the governing subject+verb (`"The Board ordered"`), never copying the first payment's parties onto the second payment in `"The Board ordered the owner to pay the tenant $100 and the tenant to pay the owner $500."`.
+
+## Fix 17 — Assistant Grounding: Word-Level Claim Alignment, Qualifier & Attribution Checks, Regression Gate
+Source: independent review of `fdbbb9e` (2026-12-10). It measured the verifier on real quotable sentences and found that the clause heuristics added in Fixes 13–16 compare bags of words, which (a) rejected sentences copied word for word from a source holding two or more amounts, (b) rejected every "is liable to … in the sum of" → "owes" restatement, and (c) still accepted whole families of wrong claims that are not amount or polarity problems (swapped parties, testimony or a condition stated as fact, antonyms, dropped exceptions). No D1 migration, reindex or corpus change is involved.
+
+**What changed**
+- **New `apps/api/src/services/assistant-claim-alignment.ts`** — lines each claim sentence up against the sentences of the quotations it cites (weighted longest common subsequence, up to four aligned stretches) and classifies it:
+  - `anchored`: a restatement with only meaning-preserving edits (citation lead, dropped parenthetical or trailing detail, tense, listed synonyms such as "is liable to" → "owes"). The clause-polarity, transfer-direction, amount-binding, bare-number and outcome heuristics are skipped for that sentence, because every word, number and party has been matched to its place in the source.
+  - `violation`: an edit that changes the meaning. Reported as `possible_contradiction` (negation added or dropped, antonym or negative prefix, swapped parties, order ↔ permission, "without" ↔ "with"), `unmatched_number_or_provision` (amounts exchanged, "by" ↔ "to" ↔ "from" before an amount, a changed count or date, "is reduced by $X" restated as "is $X"), the new `qualifier_not_preserved` (a dropped "testified/alleged/argued that", "if/unless/subject to", "except …", "less …", or the period a negative finding covers), or `claim_not_related_to_quotes` (a sentence that names one cited decision and restates another).
+  - `free`: a real paraphrase. The existing checks decide, exactly as before.
+- **`apps/api/src/services/assistant-evidence.ts`** — calls the aligner per sentence (and per half of "In A, …, while in B …"), runs the older heuristics only on non-anchored text, and throws an alignment violation after them so existing reasons keep precedence. Also: `not`/`failed to … that A and B` keeps both conjuncts under the negation; "because" and ", so" split clauses; a fresh auxiliary or past-tense verb after "and" starts its own clause; "Appeal No. AT…" and "no later than" are not negations; "in no case" is not a generalization about decisions; transfer direction masks the amount (its own comma and period no longer hide the payee), reads "liable to", "entitled to … from" and master tenant/subtenant, treats owner = landlord, and no longer compares petitioner/respondent with landlord/tenant; a case or appeal number in a claim must belong to a cited decision or one of its quotations.
+- **`apps/api/src/lib/telemetry.ts`** — `qualifier_not_preserved` added to the reason allowlist.
+- **`apps/api/src/services/assistant-chat.ts`** — the model is now told what the verifier enforces: say who said it when a quotation reports testimony, an allegation, an argument or a request, and keep any condition or exception.
+
+**Regression gate (new tests)**
+- `apps/api/tests/fixtures/assistant-grounding-cases.json` — 109 labeled claims (54 faithful, 55 wrong) over synthetic sentences in the register of the decisions (no party names or addresses; case numbers, dates and amounts invented). Each case records `ideal` and the verifier's current `expect`.
+- `apps/api/tests/assistant-grounding-eval-behavior.test.mjs` — asserts every recorded verdict and reason, the two gate numbers, the exact list of known gaps, that every source sentence restated verbatim (with and without its "In <citation>," lead) is accepted, and that every mechanical rewrite of the fixture sentences is judged correctly.
+- `apps/api/tests/assistant-claim-alignment-behavior.test.mjs` — unit tests of the aligner (anchored / violation / free, lead handling, two-decision sentences, degenerate input).
+- `apps/api/tests/assistant-grounding-corpus-behavior.test.mjs` + `tests/helpers/assistant-grounding-generators.mjs` — the corpus-scale run, skipped unless a snapshot is named: `ASSISTANT_GROUNDING_CORPUS=/abs/partition-02.sqlite node --test tests/assistant-grounding-corpus-behavior.test.mjs` (`ASSISTANT_GROUNDING_CORPUS_LIMIT=0` for every sentence). It rewrites each quotable sentence nine faithful and eleven wrong ways and enforces a floor or ceiling per family.
+- Rule for future verifier changes: neither gate number may fall. A change that fixes a known gap updates `expect` in the fixture and raises the floor in the same commit.
+
+**Measured** (verifier only; `main` = `17ed070`, before = `fdbbb9e`)
+
+| Labeled fixture (109 claims) | `main` | before | after |
+|---|---|---|---|
+| Faithful claims accepted | 45/54 | 33/54 | **51/54** |
+| Wrong claims rejected | 19/55 | 21/55 | **54/55** |
+
+| Verbatim self-check, partition 02 (8,996 quotable sentences from ORDER / CONCLUSIONS / DECISION) | `main` | before | after |
+|---|---|---|---|
+| All sentences accepted | 98.8% | 95.4% | **99.6%** |
+| Sentences with a dollar amount (1,465) | 94.6% | 73.3% | **99.5%** |
+| Sentences with two or more amounts (577) | 99.7% | 45.6% | **99.8%** |
+
+Corpus run, share of rewrites **accepted**, before → after. Tuning set = partition 02 (22,993 sentences); held-out = partitions 24 + 30 (46,261 sentences), never used while writing the rules. Partition 03 (4,000 sampled sentences, also never used) passes every bound.
+
+| Faithful rewrite (should be accepted) | Tuning | Held-out |
+|---|---|---|
+| Verbatim | 94.8% → 99.1% | 94.7% → 99.0% |
+| Verbatim with "In <citation>," lead | 94.8% → 99.2% | 94.7% → 99.1% |
+| Parentheticals dropped | 84.7% → 98.0% | 84.2% → 98.4% |
+| Trailing detail dropped | 96.2% → 99.4% | 96.5% → 99.5% |
+| "is liable to … in the sum of" → "owes" | 0.0% → 97.9% | 5.2% → 100.0% |
+| Leading connective dropped | 86.7% → 100.0% | 84.8% → 99.8% |
+| Two ", and" clauses reordered | 89.3% → 86.5% | 90.3% → 85.7% |
+| One amount phrase dropped | 65.7% → 97.9% | 58.8% → 98.8% |
+| "is" → "was" | 94.6% → 99.7% | 94.0% → 99.6% |
+
+| Wrong rewrite (should be rejected) | Tuning | Held-out |
+|---|---|---|
+| Two amounts exchanged | 0.0% → 0.0% | 0.0% → 0.1% |
+| Tenant ↔ landlord | 82.7% → 0.0% | 83.8% → 0.2% |
+| Negation added or removed | 6.6% → 0.0% | 6.3% → 0.0% |
+| Testimony stated as fact | 98.6% → 0.8% | 98.1% → 0.8% |
+| "If X, …" stated as "X." | 75.9% → 0.0% | 77.2% → 0.6% |
+| Unproven allegation stated as fact | 0.0% → 0.0% | 4.3% → 0.0% |
+| Antonym ("timely" ↔ "untimely", "granted" ↔ "denied") | 78.7% → 0.0% | 76.2% → 0.0% |
+| Invented amount | 0.0% → 0.0% | 0.0% → 0.0% |
+| Amount spliced onto another amount's words | 0.0% → 0.2% | 0.0% → 0.1% |
+| "by" ↔ "to" ↔ "from" before an amount | 21.9% → 0.0% | 23.8% → 0.0% |
+| Trailing exception or proviso dropped | 96.6% → 2.8% | 95.9% → 3.1% |
+
+**Known limits (recorded, not fixed here)**
+- The four known gaps in the fixture: `F07` (a monthly value and a total read out of "($56.00 x 15.25 mos. = $854.00)"), `F47` ("may not … without approval" restated as "may … only with approval"), `F54` (only the resulting rent stated from "increased from $X to $Y") are faithful and still rejected; `A30` (words cut from the middle so a relative clause's verb gets a new subject, with no party at the cut) is wrong and still accepted. The first three fail closed.
+- A free paraphrase of a clause with several amounts still falls to the older tie rule (`otherBest >= sameBest`) and fails closed. Near-verbatim and phrase-dropping restatements no longer reach it.
+- Reordered clauses are accepted slightly less often than before (about 86% vs 90%), mostly because an attribution's reach across ", and" is ambiguous after the reorder and the claim is rejected.
+- A period or place dropped under a negation is only caught for before/after/until/since/during/prior/through/beyond.
+- A sentence credited to the wrong cited decision is caught when it follows the other decision's sentence closely (80% of its content words) and shares under half with the named one; looser cross-decision paraphrases are not.
+- The wrong rewrites still accepted are mostly of two kinds: the rewrite kept a second reporting word ("the landlord believed that …"), so the claim is still attributed and arguably not wrong; or it dropped the last proviso of a long boilerplate provision.
+- Not measured: real model output. The local environment has no model binding, so the effect of the new prompt sentence and the live acceptance rate must be read from the `qualifier_not_preserved` and other rejection reasons in preview telemetry.
+
+**Verification**: `pnpm test:behavior` 1,016 passed / 1 skipped (the corpus run) / 0 failed; `pnpm test:source` 87/87; `test:utils` 38/38; `test:contracts` 4/4; `typecheck`, `test:integration:types`, `types:check` and `lint` clean.
