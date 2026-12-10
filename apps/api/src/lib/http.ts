@@ -29,6 +29,9 @@ export class UnsupportedMediaTypeError extends Error {}
 // Tracks validation errors confirmed to have occurred strictly before an intake receipt
 // reservation is written, so the upload client can safely clear the slot without losing a receipt.
 const preAdmissionErrors = new WeakSet<object>();
+// The code an upload response carries when it was rejected before a receipt was reserved. The batch
+// upload page runs in the browser and matches this value by its text (corpus-upload-batch-client.ts).
+export const PRE_ADMISSION_REJECTED_CODE = "pre_admission_rejected";
 export function markPreAdmissionError(error: unknown): void {
   if (error && typeof error === "object") preAdmissionErrors.add(error);
 }

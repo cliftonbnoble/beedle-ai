@@ -9,7 +9,7 @@ import { searchSessionPolicy } from './search-sessions';
 import { buildSearchScope, requestedIndexCodeFilters } from './search-filter-policy';
 import { hasAnyExactIndexCodeCoverage } from './search-scope-repository';
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from './search-scoring';
-import { isLowSignalStructuralChunkType } from './search-evidence-policy';
+import { MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, isLowSignalStructuralChunkType } from './search-evidence-policy';
 import { phraseConceptVariantsForToken } from './search-concepts';
 import { STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
 import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contract.mjs';
@@ -52,7 +52,6 @@ export function mergePartitionSearchResults(
     ||(b.decisionDate??'').localeCompare(a.decisionDate??'')
     ||a.documentId.localeCompare(b.documentId));
   if(options?.preserveLowSignalOrder)return sorted.slice(0,searchSessionPolicy.maxResults);
-  const maxLowSignal=8;
   let lowSignalCount=0;
   const guarded:typeof sorted=[];
   for(const row of sorted){
@@ -60,7 +59,7 @@ export function mergePartitionSearchResults(
       guarded.push(row);
       continue;
     }
-    if(lowSignalCount<maxLowSignal){
+    if(lowSignalCount<MAX_LOW_SIGNAL_STRUCTURAL_RESULTS){
       guarded.push(row);
       lowSignalCount+=1;
     }

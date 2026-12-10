@@ -4,7 +4,7 @@ import { getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSe
 import { hasBuyoutContext, hasBuyoutPressureContext, hasCameraPrivacyContext, hasConcretePhraseFactSignal, hasHarassmentContext, hasLockBoxContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPackageDeliverySecurityContext, hasRepairNoticeContext, hasSection8Context, hasStrongPoopDecisionContext, hasUnlawfulDetainerContext, hasWeakRodentPoopContext, hasWrongfulEvictionLockoutContext, isGenericHousingServiceStandard, isHousingServicesDefinitionBoilerplate, isOwnerMoveInLegalStandardBoilerplate } from "./search-query-classification";
 import { memoizedForText, normalize, uniq } from "./search-text";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
-import { buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chunkMatchesIssueTerms, chunkMatchesProceduralTerms, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, decisionLayerSnippetText, exactMultiWordPhraseScore, habitabilityCoverageSignals, hasCapitalImprovementCostDrift, hasMalformedDocxArtifact, hasSevereExtractionArtifact, hasStrongIssueEvidence, hasWaterHeaterDrift, hasWrongContextForQuery, isGenericAweDecisionLayer, isIssueDisfavoredChunkType, isLowSignalStructuralChunkType, isLowSignalTabularChunkType, isLowSignalVectorOnlyChunkType, isLowValueIssueIntentChunkType, issueSignalHitCount, leakWindowContextAdjustment, parseAnchorOrdinal, rowMatchesQueryGuard, rowMatchesReferencedJudge, sentenceFactualTokenMetrics } from './search-evidence-policy';
+import { MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chunkMatchesIssueTerms, chunkMatchesProceduralTerms, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, decisionLayerSnippetText, exactMultiWordPhraseScore, habitabilityCoverageSignals, hasCapitalImprovementCostDrift, hasMalformedDocxArtifact, hasSevereExtractionArtifact, hasStrongIssueEvidence, hasWaterHeaterDrift, hasWrongContextForQuery, isGenericAweDecisionLayer, isIssueDisfavoredChunkType, isLowSignalStructuralChunkType, isLowSignalTabularChunkType, isLowSignalVectorOnlyChunkType, isLowValueIssueIntentChunkType, issueSignalHitCount, leakWindowContextAdjustment, parseAnchorOrdinal, rowMatchesQueryGuard, rowMatchesReferencedJudge, sentenceFactualTokenMetrics } from './search-evidence-policy';
 import { toSearchResultPassage } from './search-snippets';
 import { scoreRow } from './search-ranking';
 
@@ -1485,7 +1485,7 @@ export function applyLowSignalStructuralGuard(
   }
 
   const maxLowSignalInTop = Math.max(1, Math.floor(limit / 5));
-  const boundedLowSignalLimit = Math.min(8, maxLowSignalInTop);
+  const boundedLowSignalLimit = Math.min(MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, maxLowSignalInTop);
   let lowSignalCount = 0;
   const preferred: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
 

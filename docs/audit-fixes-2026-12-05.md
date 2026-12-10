@@ -305,3 +305,30 @@ Track 1 item 3 of the 2026-12-10 review: "add the judge-inference cache and sing
 **Not done** — `orderDecisionFirst` still runs three times per search; its repeats are now answered from the memo. The second half of the review item, profiling on preview with all 32 partitions, needs a preview deployment and was not run from this session; the numbers above are for 9 local partitions with an in-memory database.
 
 **Verification**: API `test:behavior` 1,027 tests (1,026 pass, 1 optional corpus test skipped), `test:source` 87/87, `test:utils` 38/38, `test:contracts` 4/4, `lint` and `typecheck` clean.
+
+## Fix 22 — Known Gaps and Fragile Constants from the 2026-12-10 Review
+The review's fragility list (section 4) named two known gaps, four follow-up questions that were treated as new searches, and constants repeated across files. This fix closes what can be closed without changing ranking; the rest is listed at the end with the reason.
+
+**What changed**
+- **Case assistant searches every selected rules and ordinance section** (`apps/api/src/services/case-assistant.ts`). Every search was filtered to `rules_sections[0]` and `ordinance_sections[0]`, so decisions that cite only a second selected section were never retrieved. `caseAssistantSearchPlan` now makes one search per selected combination (a decision must cite one selected rules section and one selected ordinance section, as before). The request keeps its budget of 8 searches per file type: the query built from the facts runs under every combination first, then the other queries under the first combination, then under the rest. With at most one section of each kind the searches are the same as before, in the same order. More than 8 combinations are not all searched.
+- **A request for examples lists every qualifying decision when the model supplies none** (`apps/api/src/services/assistant-comparison.ts`, `completeAssistantComparison`). For "Are there cases where rent was reduced for mice?" the fallback returned the first matching ruling only. It now returns one source excerpt per decision, each passing the same section, topic, own-ruling and citation checks as the first. A two-sided comparison still shows one ruling per side.
+- **Two follow-up forms resolve to the earlier answer** (`apps/api/src/services/assistant-retrieval-plan.ts`).
+  - "If the landlord appealed it, what happened?", "When the tenant filed it, was it timely?": the question opens with what a named party ("the landlord", not "a landlord") did, in the past tense, to "it" or "them". Nothing in the question can be what the pronoun stands for, so it is resolved like "Did the landlord ever fix it?". The twelve-word limit for such follow-ups is unchanged.
+  - "And the 2 cases you mentioned?", "the decisions you cited": resolved to the decisions already listed. A stated number has to equal the number of decisions it would select; otherwise the Assistant asks which ones are meant, as it does for "both".
+- **One definition each for two repeated constants**: `MAX_LOW_SIGNAL_STRUCTURAL_RESULTS` (`search-evidence-policy.ts`) replaces the literal 8 in `applyLowSignalStructuralGuard` and `mergePartitionSearchResults`; `PRE_ADMISSION_REJECTED_CODE` (`lib/http.ts`) replaces five string literals in `routes/ingest.ts`. Search output is identical on the 22-query comparison described under Fix 21.
+
+**Tests**
+- `apps/api/tests/case-assistant-search-plan-behavior.test.mjs` (new): unchanged plan for one section of each kind, every section and every pair searched, the 8-search budget, no section filter on law searches.
+- `apps/api/tests/assistant-comparison-behavior.test.mjs`: three qualifying decisions among six give three excerpts, one per decision, each anchored in its own text; a comparison still gives one per side. Fails on the previous code.
+- `apps/api/tests/assistant-followup-scope-audit-behavior.test.mjs`: both follow-up forms, with the questions that must stay new searches (the noun is inside the question, a generic party, the present tense, more than twelve words, "show me 2 cases about…"). Fails on the previous code.
+- `apps/api/tests/search-short-token-lists-behavior.test.mjs` (new): the three-letter keep and drop lists are three lowercase letters, sorted, without repeats, and share no term; one partition's list and the merged list hold the same maximum of caption passages.
+
+**Left as is, with the reason**
+- "How did the Board treat the tenants in them?" is still a new search. A pattern cannot tell "the tenants in them" (the cases) from "windows with cracks in them", and guessing wrong would confine a new question to the earlier decisions.
+- `documentScore` is still floored at 0. Measured on the 22 queries: decisions with a negative score appear in 2 of them (8 of 200 merged results for "mold in window", 11 of 200 for "water leak through window frame"). They sort last either way; the floor only makes them newest-first among themselves. Removing it reorders that tail and should be checked with the live ranking suites.
+- Broad queries still tie at the top: the first 12 results for "rent increase" share one score, 9 for "decrease in housing services", 7 for "capital improvement passthrough", and ties are shown newest first. This is a ranking change and needs the live ranking suites. The percentage the result card printed for these scores is handled with the interface work.
+- The three-letter lists and `COMPETING_LEGAL_TOPIC_PATTERN` are still kept by hand.
+- The marker for errors raised before an upload is admitted still spans `lib/http.ts`, two intake services and the route; only the code string was unified. `upload-and-parser-audit-behavior.test.mjs` checks both ends of it.
+- Review section 2, items 4 to 6 (estimating result bytes instead of encoding them, dropping search terms contained in another term, bounding the BM25 lane) change what the work budget counts or which rows are recalled. Not done without the live suites.
+
+**Verification**: API `test:behavior` 1,036 tests (1,035 pass, 1 optional corpus test skipped), `test:source` 87/87, `test:utils` 38/38, `test:contracts` 4/4, `lint`, `typecheck` and `test:integration:types` clean.

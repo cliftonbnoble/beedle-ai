@@ -151,13 +151,17 @@ export function completeAssistantComparison(claims:AssistantChatResponse['claims
             continue;
         }
         for(const {choice,source,decision,basis} of withBasis ? [withBasis,...candidates.filter(item=>item!==withBasis)] : candidates) {
+            if(represented.has(source.documentId))continue;
             const quote=basis ?? choice.text;
             try {
                 const [claim]=parseAssistantClaims(JSON.stringify({claims:[{text:quote,evidence:[{sourceId:source.id,quote}]}]}),evidence,decisions);
                 if(!claim)continue;
                 chosen.push({...claim,text:`${decision.citation}: “${quote}”`,status:'source_excerpt',flags:['relevance_requires_review']});
                 representedSides.add(side);
-                break;
+                represented.add(source.documentId);
+                // A comparison shows one ruling per side. A request for examples lists each decision that has one,
+                // as it does when the model supplies them.
+                if(requiredSides.length !== 1)break;
             } catch(error) {
                 if(!(error instanceof AssistantEvidenceError))throw error;
             }

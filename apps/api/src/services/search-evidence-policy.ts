@@ -662,6 +662,10 @@ export function intentBoostForChunkType(intent: QueryIntent, chunkType: string):
 }
 
 
+// A result list holds at most this many caption, appearance and issue-statement passages:
+// each partition applies it to its own list, and the merge applies it again to the combined one.
+export const MAX_LOW_SIGNAL_STRUCTURAL_RESULTS = 8;
+
 export function isLowSignalStructuralChunkType(chunkType: string): boolean {
   const t = normalizeChunkTypeLabel(chunkType);
   if (!t) return false;
