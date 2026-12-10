@@ -17,6 +17,7 @@ import type { AssistantSnapshot } from "@/components/assistant-live-store";
 import { ApiError, runAssistantChat } from "@/lib/api";
 import { protectedAssistant } from "@/lib/deployment";
 import { useAssistantNavigation } from "@/lib/assistant-navigation";
+import { distinctCitedPassages } from "@/lib/citation-passages";
 import { AssistantAnswer } from "./assistant-answer";
 
 const exampleQuestions = [
@@ -551,21 +552,11 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                               </a>
                             </div>
                             <div className="assistant-citation-card__passages">
-                              {citation.additionalPassages?.map((passage, passageIdx) => (
-                                <p key={`${passage.chunkId}:${passage.paragraphAnchor}:${passageIdx}`}>
-                                  <strong>{passage.sectionLabel || "Excerpt"}:</strong> {passage.snippet}
+                              {distinctCitedPassages(citation).map((passage) => (
+                                <p key={passage.key}>
+                                  <strong>{passage.label}:</strong> {passage.snippet}
                                 </p>
                               ))}
-                              {citation.primaryAuthorityPassage?.snippet ? (
-                                <p>
-                                  <strong>{citation.primaryAuthorityPassage.sectionLabel || "Conclusions"}:</strong> {citation.primaryAuthorityPassage.snippet}
-                                </p>
-                              ) : null}
-                              {citation.supportingFactPassage?.snippet ? (
-                                <p>
-                                  <strong>{citation.supportingFactPassage.sectionLabel || "Findings"}:</strong> {citation.supportingFactPassage.snippet}
-                                </p>
-                              ) : null}
                             </div>
                           </article>
                         ))}

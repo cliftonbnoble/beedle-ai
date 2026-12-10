@@ -279,6 +279,24 @@ function renderRefundOrder(claims:AssistantChatResponse["claims"],includesRuling
   }).join('\n\n');
 }
 
+/**
+ * A decision's passages as shown under the answer, each excerpt once.
+ * Selection may fill the lead slot with the decision's supporting or additional passage and leave that passage in its own slot too.
+ */
+export function shownAssistantPassages(decision:Pick<AssistantDecision,"primaryAuthorityPassage"|"supportingFactPassage"|"matchedPassage"|"additionalPassages">) {
+  const text=(passage?:AssistantDecision['matchedPassage'])=>passage?.snippet.replace(/\s+/g,' ').trim() ?? '';
+  const primaryAuthorityPassage=decision.primaryAuthorityPassage ?? decision.matchedPassage;
+  const shown=[text(primaryAuthorityPassage)].filter(Boolean);
+  const unseen=(passage?:AssistantDecision['matchedPassage'])=>{
+    const excerpt=text(passage);
+    if(!passage || shown.some(earlier=>earlier.includes(excerpt)))return false;
+    shown.push(excerpt);
+    return true;
+  };
+  const supportingFactPassage=unseen(decision.supportingFactPassage) ? decision.supportingFactPassage : undefined;
+  return {primaryAuthorityPassage,supportingFactPassage,additionalPassages:(decision.additionalPassages ?? []).filter(unseen)};
+}
+
 export async function runAssistantChat(env: Env, input: unknown, context: AssistantContext = {}, runSearch:typeof search=search): Promise<AssistantChatResponse> {
   context = { ...context, deadlineAt: Math.min(context.deadlineAt ?? Infinity, Date.now() + 40_000) };
   const parsed = assistantChatRequestSchema.parse(input);
@@ -414,8 +432,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   // decisions so readers can also refer to those by number.
   const referenceIds=preservedIds ?? [...new Set([...used,...decisions.map(row=>row.documentId)])];
   const sourceRows=decisions.map(decision=>({documentId:decision.documentId,title:decision.title,citation:decision.citation,authorName:decision.authorName,
-    sourceLink:decision.sourceLink,corpusTier:decision.corpusTier,primaryAuthorityPassage:decision.primaryAuthorityPassage ?? decision.matchedPassage,supportingFactPassage:decision.supportingFactPassage,
-    additionalPassages:decision.additionalPassages||[],referenceNumber:referenceIds.indexOf(decision.documentId)+1}))
+    sourceLink:decision.sourceLink,corpusTier:decision.corpusTier,...shownAssistantPassages(decision),referenceNumber:referenceIds.indexOf(decision.documentId)+1}))
     .sort((a,b)=>a.referenceNumber-b.referenceNumber);
   return assistantChatResponseSchema.parse({
     answer:llm.answer+(unrepresented.length?`\n\n${unrepresented.length} focused decision(s) are not represented in this bounded result set. Review the applied scope.`:"")

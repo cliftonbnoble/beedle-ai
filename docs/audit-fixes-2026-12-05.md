@@ -259,3 +259,19 @@ Reported in the 2026-12-10 review: "Back to search" from a decision landed on "R
 - Checked by hand against the local corpus at 1440 px and 375 px (returned card top 155 px vs bar bottom 121 px; 190 px vs 157 px).
 
 **Verification**: `pnpm test:web` 66/66; web `tsc --noEmit` clean; Playwright (dev server) 20/21 on the search, browse, reader and critical-flow specs. The one failure, "system typography needs no external font requests", also fails before this change under `next dev`: the count of registered font faces includes the four `__nextjs-Geist` faces of Next's own development overlay. CI runs that suite against the Pages build, which has no overlay.
+
+## Fix 20 — Assistant "Cited decisions" Lists Each Passage Once
+Reported in the 2026-12-10 review: cited decisions showed the same passage twice. A saved response for "What rent reductions were awarded for mold?" on the local corpus repeated a passage in 4 of 6 retrieved decisions.
+
+**Cause** — `assistantPassageMatches` (`apps/api/src/services/assistant-passages.ts`): for a question about an outcome it promotes the passage with the strongest disposition to `primaryAuthorityPassage`, and that passage may be the decision's supporting passage or one of its additional passages, which stays in its own slot as well. Evidence assembly is unaffected (it already keeps one entry per chunk); only the response's source lists carried the repeat, and the web page rendered every slot.
+
+**What changed**
+- `apps/api/src/services/assistant-chat.ts`: `shownAssistantPassages` builds the passages of each entry in `citations` and `retrievedSources`. The lead passage is kept as is; a supporting or additional passage whose excerpt is the lead's, or is contained in one already listed, is left out. Passage selection, quotes and the verifier are untouched.
+- `apps/web/src/lib/citation-passages.ts` (new) and `apps/web/src/app/case-assistant/page.tsx`: the card renders `distinctCitedPassages(citation)`, so chats saved in the browser with the old response also show each excerpt once. Display order and labels are unchanged.
+
+**Tests**
+- `apps/api/tests/assistant-citation-passages-behavior.test.mjs` (new): an end-to-end chat over two synthetic decisions reproduces both repeats (lead = additional, lead = supporting) and fails on the previous code; a unit test covers distinct passages kept, spacing differences, containment, and the retrieved match standing in for a missing lead.
+- `apps/web/tests/citation-passages.test.mjs` (new): order and labels, repeats in either role, containment in either order, empty passages, unique keys.
+- By hand on the local corpus: the same question now returns 0 repeated passages (was 5 across the two lists), with the one distinct additional passage kept; a chat saved before the fix (2 stored, 1 distinct for four decisions) renders one passage per card.
+
+**Verification**: API `test:behavior` 1,019 tests (1,018 pass, 1 optional corpus test skipped), `test:source` 87/87, `lint` and `typecheck` clean; web `test:web` 69/69, `tsc --noEmit` clean; Playwright (dev server) 30/31, the one failure being the development-overlay font count described under Fix 19.
