@@ -1701,12 +1701,14 @@ export async function runSearchInternal(
       guarded = [];
     }
   }
-  const inferredJudgeNamesByDocument = inferDocumentJudgeNames(decisionScopeRows);
+  // An inferred judge name is only shown on a result row, so only those decisions are read for one.
+  const resultDocumentIds = new Set(guarded.map(({ row }) => row.documentId));
+  const inferredJudgeNamesByDocument = inferDocumentJudgeNames(decisionScopeRows.filter((row) => resultDocumentIds.has(row.documentId)));
 
   // Revalidate the final candidate documents. Scoped-ID fast paths and a long
   // retrieval request must not retain a document whose publication was revoked.
   const eligible = new Map<string, {trusted: number; revision: number; retrievalRevision: number}>();
-  const candidateIds = Array.from(new Set(guarded.map(item => item.row.documentId)));
+  const candidateIds = Array.from(resultDocumentIds);
   for (let at = 0; at < candidateIds.length; at += 80) {
     const ids = candidateIds.slice(at, at + 80);
     const current = await env.DB.prepare(`SELECT d.id, d.document_revision as revision, d.retrieval_revision as retrievalRevision, ${trustLabelSql()} AS trusted FROM documents d

@@ -49,6 +49,16 @@ function judgeAliases(judge: string): string[] {
 
 // Canonical aliases depend only on the fixed judge list. Keep its precedence on partial matches.
 const canonicalJudgeAliases = CANONICAL_JUDGE_NAMES.map(judge => ({ judge, aliases: judgeAliases(judge) }));
+// The same aliases between the spaces that mark a whole-name match in a space-padded lookup key.
+const paddedJudgeAliases = canonicalJudgeAliases.map(({ judge, aliases }) => ({ judge, aliases: aliases.filter(Boolean).map(alias => ` ${alias} `) }));
+// An alias can only match where its last word stands as a word of its own, so one test rules out most text.
+const judgeAliasLastWords = Array.from(new Set(paddedJudgeAliases.flatMap(({ aliases }) => aliases.map(alias => alias.trim()).map(alias => alias.slice(alias.lastIndexOf(" ") + 1)))));
+const JUDGE_ALIAS_LAST_WORD_IN_KEY = new RegExp(` (?:${judgeAliasLastWords.join("|")}) `);
+// The same test on text as written. It holds only where the lookup key is the text itself, lowercased
+// and split at everything but letters and digits: text with no character that stripDiacritics or
+// lowercasing could turn into a letter, digit or space, and no leading prefix for the key to drop.
+const JUDGE_ALIAS_LAST_WORD_IN_TEXT = new RegExp(`(?<![a-z0-9])(?:${judgeAliasLastWords.join("|")})(?![a-z0-9])`, "i");
+const MAY_CHANGE_WORDS_IN_KEY = /[\u0080-\u00a0\u00c0-\u200f\u2028-\u202f\u205f-\uffff]/;
 
 function containsWholeJudgeAlias(haystack: string, alias: string): boolean {
   if (!haystack || !alias) return false;
@@ -75,7 +85,22 @@ function toDisplayJudgeCase(value: string): string {
     .join(" ");
 }
 
+// Author names come from a small vocabulary and are canonicalized for every row a search scores.
+const CANONICAL_JUDGE_NAME_MEMO_MAX = 1024;
+const canonicalJudgeNameMemo = new Map<string, string | null>();
+
 export function canonicalizeJudgeName(value: string | null | undefined): string | null {
+  if (!value || value.length > 200) return findCanonicalJudgeName(value);
+  let canonical = canonicalJudgeNameMemo.get(value);
+  if (canonical === undefined) {
+    canonical = findCanonicalJudgeName(value);
+    if (canonicalJudgeNameMemo.size >= CANONICAL_JUDGE_NAME_MEMO_MAX) canonicalJudgeNameMemo.clear();
+    canonicalJudgeNameMemo.set(value, canonical);
+  }
+  return canonical;
+}
+
+function findCanonicalJudgeName(value: string | null | undefined): string | null {
   const raw = normalizeWhitespace(value || "");
   if (!raw) return null;
   const normalized = normalizeJudgeLookupKey(raw);
@@ -122,17 +147,15 @@ export function sanitizeDisplayJudgeName(value: string | null | undefined): stri
 }
 
 export function extractCanonicalJudgeNamesFromText(text: string): string[] {
-  const lookup = normalizeJudgeLookupKey(text || "");
+  const raw = text || "";
+  if (!MAY_CHANGE_WORDS_IN_KEY.test(raw) && !HONORIFIC_PREFIX.test(raw) && !SIGNATURE_PREFIX.test(raw) && !JUDGE_ALIAS_LAST_WORD_IN_TEXT.test(raw)) return [];
+  const lookup = normalizeJudgeLookupKey(raw);
   if (!lookup) return [];
+  const padded = ` ${lookup} `;
+  if (!JUDGE_ALIAS_LAST_WORD_IN_KEY.test(padded)) return [];
   const matched: string[] = [];
-  for (const { judge, aliases } of canonicalJudgeAliases) {
-    for (const alias of aliases) {
-      if (!alias) continue;
-      if (containsWholeJudgeAlias(lookup, alias)) {
-        matched.push(judge);
-        break;
-      }
-    }
+  for (const { judge, aliases } of paddedJudgeAliases) {
+    if (aliases.some(alias => padded.includes(alias))) matched.push(judge);
   }
   return Array.from(new Set(matched));
 }

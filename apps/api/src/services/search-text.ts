@@ -8,7 +8,13 @@ import { SHORT_SEARCH_DOMAIN_TOKENS, SHORT_SEARCH_FILLER_TOKENS } from "@beedle/
 // are a safe leaf extraction. Relocating them here is behavior-neutral — the golden ranking net stays
 // byte-identical.
 
+// Most calls are for text or terms that were normalized before. Printable ASCII without capitals,
+// and the Latin-1 and general punctuation that no step below changes, with single inner spaces,
+// is already in normal form, so one scan answers those calls.
+const NOT_ALREADY_NORMAL = /[^ -@[-~\u00a1-\u00bf\u2010-\u2027\u2030-\u205e]|  |^ | $/;
+
 export function normalize(input: string): string {
+  if (!NOT_ALREADY_NORMAL.test(input)) return input;
   return input
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -263,4 +269,44 @@ export function containsWholeWord(text: string, term: string, precomputed?: { no
   const normalizedTerm = normalize(term);
   if (!normalizedText || !normalizedTerm) return false;
   return wholeWordRegex(normalizedTerm).test(normalizedText);
+}
+
+// Scoring, decision ordering and passage selection ask the same question of the same normalized
+// text several times in one request. This memo answers the repeats. Its owners are arrays built
+// for one request's derived query context, so everything it holds is released with that request.
+// Long texts, and texts beyond the total below, are computed as before.
+const TEXT_MEMO_MAX_TEXT_LENGTH = 4096;
+const TEXT_MEMO_MAX_TOTAL_LENGTH = 2_000_000;
+type TextMemo = { totalLength: number; nextSlot: number; values: Map<string, unknown[]> };
+const textMemoOwners = new WeakMap<object, { memo: TextMemo; slots: Map<string, Map<string, number>> }>();
+
+/** Gives the arrays of one request's derived query context a shared memo for results computed against them. */
+export function shareTextMemo(owners: object[]): void {
+  const memo: TextMemo = { totalLength: 0, nextSlot: 0, values: new Map() };
+  for (const owner of owners) textMemoOwners.set(owner, { memo, slots: new Map() });
+}
+
+/**
+ * `compute()` for this owner, kind, variant and text, computed once per request.
+ * The result must depend on those four alone, must not be undefined, and must not be changed by callers.
+ */
+export function memoizedForText<V>(owner: object | undefined, kind: string, variant: string, text: string, compute: () => V): V {
+  const entry = owner && text.length <= TEXT_MEMO_MAX_TEXT_LENGTH ? textMemoOwners.get(owner) : undefined;
+  if (!entry) return compute();
+  let variants = entry.slots.get(kind);
+  if (!variants) entry.slots.set(kind, (variants = new Map()));
+  let slot = variants.get(variant);
+  if (slot === undefined) variants.set(variant, (slot = entry.memo.nextSlot++));
+  const known = entry.memo.values.get(text)?.[slot];
+  if (known !== undefined) return known as V;
+  const value = compute();
+  // `compute` may have memoized another result for this text, so the text is looked up again.
+  let values = entry.memo.values.get(text);
+  if (!values) {
+    if (entry.memo.totalLength + text.length > TEXT_MEMO_MAX_TOTAL_LENGTH) return value;
+    entry.memo.totalLength += text.length;
+    entry.memo.values.set(text, (values = []));
+  }
+  values[slot] = value;
+  return value;
 }

@@ -3,7 +3,7 @@ import { normalizeJudgeLookupKey, queryReferencesJudge } from "./judges";
 import { normalizeFilterValue } from "./legal-references";
 import { keywordSurfaceVariants, meaningfulPhraseTokens, phraseConceptGroups, phrasePriorityLexicalTerms, phraseSurfaceVariants, selectivePhraseConceptGroups, tokenSurfaceVariants } from "./search-concepts";
 import { hasAccommodationContext, hasCameraPrivacyContext, hasCoLivingContext, hasCommonAreasContext, hasExplicitOrdinance379Mention, hasGarageSpaceContext, hasHabitabilityServiceRestorationSignals, hasHomeownersExemptionContext, hasIntercomContext, hasOwnerMoveInPhrase, hasPackageSecurityContext, hasPorchContext, hasSection8Context, hasStairsContext, hasUnlawfulDetainerContext, hasWindowsContext, hasWrongfulEvictionContext, hasWrongfulEvictionLockoutContext, hasWrongfulEvictionPhrase, isAccommodationQuery, isAdjudicatedQuery, isAntInfestationQuery, isBuyoutPressureQuery, isBuyoutQuery, isCameraPrivacyQuery, isCaregiverQuery, isCoLivingQuery, isCollegeQuery, isCommonAreasQuery, isCoolingIssueQuery, isDivorceQuery, isDogQuery, isEvictionProtectionQuery, isGarageSpaceQuery, isHomeownersExemptionQuery, isInfestationAliasQuery, isIntercomQuery, isLeakWindowQuery, isLockBoxQuery, isMootQuery, isNuisanceQuery, isOwnerMoveInIssueSearch, isPackageSecurityQuery, isPhraseEvidenceQuery, isPoopQuery, isPorchQuery, isRemoteWorkQuery, isRentReductionQuery, isRoomHeatQuery, isSection8Query, isSection8UnlawfulDetainerQuery, isSelfEmployedQuery, isSocialMediaQuery, isStairsQuery, isUnlawfulDetainerQuery, isVectorFirstIssueSearch, isWindowsQuery, isWrongfulEvictionIssueSearch, requiresLockoutSpecificity, requiresOwnerMoveInFollowThroughSpecificity, requiresStrongIssueEvidence } from "./search-query-classification";
-import { STOPWORD_TOKENS, containsWholeWord, meaningfulLexicalTokens, normalize, normalizeWhitespace, tokenize, uniq } from "./search-text";
+import { STOPWORD_TOKENS, containsWholeWord, meaningfulLexicalTokens, normalize, normalizeWhitespace, shareTextMemo, tokenize, uniq } from "./search-text";
 import { SearchRequest } from "@beedle/shared";
 import type { ChunkRow, CuratedKeywordFamily, QueryDerivedContext, QueryIntent, SearchContext } from "./search-types";
 import { activeStructuredFilterKinds, buildIndexCodeFilterContext, requestedJudgeFilters } from './search-filter-policy';
@@ -1822,7 +1822,7 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
   const queryLexicalSubsetOfRetrieval =
     queryLexicalTokens.every((token) => retrievalLexicalTokenSet.has(token)) &&
     phraseTokens.every((token) => retrievalLexicalTokenSet.has(token));
-  return {
+  const derived: QueryDerivedContext = {
     normalizedQuery,
     normalizedRetrievalQuery,
     queryIntent: inferQueryIntent(context, normalizedQueryContext),
@@ -1933,6 +1933,15 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
     explicitJudgeLookupKeys: explicitJudgeFilters.map((judge) => normalizeJudgeLookupKey(judge)),
     referencedJudgeLookupKeys: referencedJudges.map((judge) => normalizeJudgeLookupKey(judge))
   };
+  // This context and its term arrays belong to one request. Per-text results computed against them are memoized until it ends.
+  shareTextMemo([
+    derived,
+    derived.normalizedPhraseConceptGroups,
+    derived.normalizedRetrievalPhraseConceptGroups,
+    derived.normalizedPrimarySignals,
+    derived.normalizedSentenceFactualTokens
+  ]);
+  return derived;
 }
 
 

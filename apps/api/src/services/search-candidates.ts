@@ -2,7 +2,7 @@
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
 import { getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, isSupportingFactSectionLabel, normalizeChunkTypeLabel, textContainsIssueSignal } from "./search-query-analysis";
 import { hasBuyoutContext, hasBuyoutPressureContext, hasCameraPrivacyContext, hasConcretePhraseFactSignal, hasHarassmentContext, hasLockBoxContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPackageDeliverySecurityContext, hasRepairNoticeContext, hasSection8Context, hasStrongPoopDecisionContext, hasUnlawfulDetainerContext, hasWeakRodentPoopContext, hasWrongfulEvictionLockoutContext, isGenericHousingServiceStandard, isHousingServicesDefinitionBoilerplate, isOwnerMoveInLegalStandardBoilerplate } from "./search-query-classification";
-import { normalize, uniq } from "./search-text";
+import { memoizedForText, normalize, uniq } from "./search-text";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 import { buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chunkMatchesIssueTerms, chunkMatchesProceduralTerms, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, decisionLayerSnippetText, exactMultiWordPhraseScore, habitabilityCoverageSignals, hasCapitalImprovementCostDrift, hasMalformedDocxArtifact, hasSevereExtractionArtifact, hasStrongIssueEvidence, hasWaterHeaterDrift, hasWrongContextForQuery, isGenericAweDecisionLayer, isIssueDisfavoredChunkType, isLowSignalStructuralChunkType, isLowSignalTabularChunkType, isLowSignalVectorOnlyChunkType, isLowValueIssueIntentChunkType, issueSignalHitCount, leakWindowContextAdjustment, parseAnchorOrdinal, rowMatchesQueryGuard, rowMatchesReferencedJudge, sentenceFactualTokenMetrics } from './search-evidence-policy';
 import { toSearchResultPassage } from './search-snippets';
@@ -241,7 +241,10 @@ function representativeChunkDisplayScore(
 
   if (isLowSignalStructuralChunkType(candidate.row.sectionLabel || "")) score -= 0.12;
   if (isLowSignalTabularChunkType(candidate.row.sectionLabel || "")) score -= 0.14;
-  if (isHousingServicesDefinitionBoilerplate(searchableText, { normalizedText }) && secondaryHits === 0) score -= 0.12;
+  const definitionBoilerplate = memoizedForText(queryDerived, "isHousingServicesDefinitionBoilerplate", "", normalizedText, () =>
+    isHousingServicesDefinitionBoilerplate(searchableText, { normalizedText })
+  );
+  if (definitionBoilerplate && secondaryHits === 0) score -= 0.12;
   if (queryDerived.ownerMoveInQuery && isOwnerMoveInLegalStandardBoilerplate(searchableText, { normalizedText }) && anchorHits === 0) score -= 0.14;
 
   return Number(score.toFixed(6));

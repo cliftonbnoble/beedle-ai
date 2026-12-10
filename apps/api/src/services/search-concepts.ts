@@ -11,6 +11,7 @@ import {
   containsWholeWord,
   ftsQuote,
   meaningfulLexicalTokens,
+  memoizedForText,
   normalize,
   normalizeWhitespace,
   STOPWORD_TOKENS,
@@ -83,6 +84,19 @@ export function phraseConceptVariantsForToken(token: string): string[] {
   if (phraseConceptVariantCache.size >= PHRASE_CONCEPT_VARIANT_CACHE_MAX) phraseConceptVariantCache.clear();
   phraseConceptVariantCache.set(normalized, result);
   return result;
+}
+
+// Lexical scoring matches every variant of every query term against every row, so the variants
+// are normalized once per term instead of once per row. Order and repeats are kept; callers only read.
+const normalizedPhraseConceptVariantCache = new Map<string, string[]>();
+export function normalizedPhraseConceptVariantsForToken(token: string): string[] {
+  let variants = normalizedPhraseConceptVariantCache.get(token);
+  if (!variants) {
+    variants = phraseConceptVariantsForToken(token).map((variant) => normalize(variant)).filter(Boolean);
+    if (normalizedPhraseConceptVariantCache.size >= PHRASE_CONCEPT_VARIANT_CACHE_MAX) normalizedPhraseConceptVariantCache.clear();
+    normalizedPhraseConceptVariantCache.set(token, variants);
+  }
+  return variants;
 }
 
 export function phraseConceptGroups(query: string, precomputed?: { phraseTokens?: string[] }): string[][] {
@@ -281,6 +295,15 @@ export function phraseConceptCoverage(
   }
 
   const normalizedQuery = precomputed?.normalizedQuery ?? normalizeWhitespace(normalize(query || ""));
+  // The groups, the normalized query and the normalized text decide the result, so a request repeats none of it.
+  return {
+    ...memoizedForText(precomputed?.normalizedGroups, "phraseConceptCoverage", normalizedQuery, normalizedText, () =>
+      measurePhraseConceptCoverage(groups, normalizedQuery, normalizedText)
+    )
+  };
+}
+
+function measurePhraseConceptCoverage(groups: string[][], normalizedQuery: string, normalizedText: string) {
   // Joined normalized passages can introduce consecutive spaces. Collapse
   // those for the exact phrase check while retaining the proximity offsets.
   const exactPhrase = Boolean(normalizedQuery && containsWholeWord(normalizedText, normalizedQuery, {

@@ -275,3 +275,33 @@ Reported in the 2026-12-10 review: cited decisions showed the same passage twice
 - By hand on the local corpus: the same question now returns 0 repeated passages (was 5 across the two lists), with the one distinct additional passage kept; a chat saved before the fix (2 stored, 1 distinct for four decisions) renders one passage per card.
 
 **Verification**: API `test:behavior` 1,019 tests (1,018 pass, 1 optional corpus test skipped), `test:source` 87/87, `lint` and `typecheck` clean; web `test:web` 69/69, `tsc --noEmit` clean; Playwright (dev server) 30/31, the one failure being the development-overlay font count described under Fix 19.
+
+## Fix 21 — Search Repeats Less Work per Request (Judge Names, Normalization, Per-Text Checks)
+Track 1 item 3 of the 2026-12-10 review: "add the judge-inference cache and single-pass normalization". Results, scores, diagnostics and work-budget counters are unchanged; search does about 38% less computing outside the database on the local corpus.
+
+**Measured first** (local harness, the 9 partition snapshots, CPU profile of four heavy queries)
+- The whole-word check is already as fast as a plain substring search (0.67 against 0.65 ns per character), so the cost was the number of calls, not the matcher. One search ran the whole-phrase check 120,000 to 785,000 times for 23,000 to 84,000 distinct (term, text) pairs, and `phraseConceptCoverage` 23,000 to 59,000 times for 4,700 to 10,400 distinct inputs. `orderDecisionFirst` runs three times per search and `rowMatchesQueryGuard` twice per row, each time asking the same questions of the same passages.
+- `normalize` was called mostly on text that an earlier call had already normalized: 99.0% of the normalized passage texts in the local corpus pass the one-scan check below.
+- Judge-name inference read every passage in decision scope, 36 substring tests each, although a name is only shown on a result row.
+
+**What changed**
+- `apps/api/src/services/search-text.ts`: `normalize` returns its input when one scan shows the full normalization would return it unchanged (printable ASCII without capitals, Latin-1 punctuation, general punctuation, single inner spaces, no outer spaces). New `shareTextMemo` and `memoizedForText`: a memo owned by one request's derived query context and released with it, keyed by owner, kind, variant and text. Texts over 4,096 characters, and texts beyond 2,000,000 characters in total, are computed as before.
+- `apps/api/src/services/search-query-analysis.ts`: `buildQueryDerivedContext` gives the context and its term arrays one shared memo.
+- `apps/api/src/services/search-concepts.ts`, `search-evidence-policy.ts`, `search-candidates.ts`: `phraseConceptCoverage`, `exactMultiWordPhraseScore`, `issueSignalHitCount`, `sentenceFactualTokenMetrics`, `rowMatchesQueryGuard` and the housing-services boilerplate check answer a repeat from the memo. Each is memoized only on the call path where the precomputed arguments alone decide the result; every other call computes as before. Term variants for lexical scoring are normalized once per term (`normalizedPhraseConceptVariantsForToken`) instead of once per row.
+- `apps/api/src/services/judges.ts`: `extractCanonicalJudgeNamesFromText` returns early when no judge surname stands as a word in the text, tested first on the text as written and then on the lookup key; the alias tests that remain run against one padded key. `canonicalizeJudgeName` keeps its last 1,024 answers for names up to 200 characters.
+- `apps/api/src/services/search-evidence-policy.ts` and `search-pipeline.ts`: `inferDocumentJudgeNames` checks each distinct author once and is given only the passages of decisions that are in the results.
+- `apps/api/src/services/search-indexed-lexical.ts`: each row field is case-folded once per call instead of once per term.
+
+**Why the results are the same**
+- Compared with the committed code on 22 queries over the 9 local partitions: the partitioned search (2,876 result rows) and the per-partition debug search (12,412 rows with full diagnostics and work-budget counters) are identical in every field.
+- `normalize`: the test checks every one of the 65,536 UTF-16 code units in four contexts and 20,000 generated strings against the normalization written out in full.
+- Judge names: the committed and the new functions agree on 482,505 texts (every local passage in three forms, plus 86,400 crafted around the signature and honorific prefixes), on all 146 author names, and on per-decision inference for every local decision.
+- The work-budget byte count of results is not touched, so the budget counts exactly what it counted before.
+
+**Measured after** (median of 5 runs, 14 queries, limit 100): time outside the database 13,876 ms to 8,553 ms in total (38% less), wall time 20,773 ms to 14,212 ms; "the tenant testified that the heater did not work" 2,182 ms to 1,177 ms; "Judge Lim rent reduction mold" 2,228 ms to 1,405 ms. Judge-name extraction 25.0 to 3.1 microseconds per passage. One partition search answers 9,000 to 130,000 repeats from the memo and holds at most 770,000 characters of text in it.
+
+**Tests** — `apps/api/tests/search-repeated-work-behavior.test.mjs` (new, synthetic text only): `normalize` against the full normalization; judge names against the full lookup key, including a leading "s", "/s/", honorifics, diacritics and look-alike letters; `canonicalizeJudgeName` on repeat calls; inference per decision; the memo's keys, falsy results, nested use and both limits; the memoized helpers against the same context in arrays no request shared; callers receive their own copy of a coverage result.
+
+**Not done** — `orderDecisionFirst` still runs three times per search; its repeats are now answered from the memo. The second half of the review item, profiling on preview with all 32 partitions, needs a preview deployment and was not run from this session; the numbers above are for 9 local partitions with an in-memory database.
+
+**Verification**: API `test:behavior` 1,027 tests (1,026 pass, 1 optional corpus test skipped), `test:source` 87/87, `test:utils` 38/38, `test:contracts` 4/4, `lint` and `typecheck` clean.
