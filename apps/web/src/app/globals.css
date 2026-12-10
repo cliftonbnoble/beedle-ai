@@ -2088,6 +2088,8 @@ mark {
 .search-result-card {
   padding: 1.35rem 1.45rem;
   transition: border-color 150ms ease, box-shadow 150ms ease;
+  /* Anchors and "return to this result" land below the sticky summary bar. */
+  scroll-margin-top: calc(var(--search-summary-height, 7rem) + 1.4rem);
 }
 
 .search-result-card:hover {

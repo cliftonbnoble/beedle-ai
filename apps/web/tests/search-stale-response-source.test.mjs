@@ -20,3 +20,22 @@ test("search page aborts older requests and ignores stale responses", async () =
   assert.match(api, /runSearch\(input: SearchRequest, options: \{ signal\?: AbortSignal \} = \{\}\)/);
   assert.match(api, /signal: options\.signal/);
 });
+
+test("a search address with a query runs the search on load and returns to the opened decision", async () => {
+  const src = await fs.readFile(searchPagePath, "utf8");
+  const css = await fs.readFile(path.resolve(process.cwd(), "src/app/globals.css"), "utf8");
+
+  // The page starts in the loading state for such an address, so "Ready to search." never shows first.
+  assert.match(src, /const \[restoresSearchFromUrl\] = useState\(\(\) => \(searchParams\.get\("query"\) \|\| ""\)\.trim\(\)\.length >= 2\);/);
+  assert.match(src, /const \[loading, setLoading\] = useState\(restoresSearchFromUrl\);/);
+  assert.match(src, /if \(restoresSearchFromUrl && canSubmit\) void submitSearch\(\);\s*else setLoading\(false\);/);
+  // The form and the restore share one runner, so both go through the stale-response guard.
+  assert.equal(src.match(/await executeSearch\(limit\)/g)?.length, 1);
+  assert.match(src, /await submitSearch\(\);\s*\}/);
+  // Only a restore scrolls; a search from the form never moves the page.
+  assert.match(src, /useRef\(restoresSearchFromUrl && Boolean\(activeResultDocumentId\)\)/);
+  assert.match(src, /event\.preventDefault\(\);\s*returnToSelectedResult\.current = false;/);
+  assert.match(src, /scrollIntoView\(\{ block: "start" \}\)/);
+  assert.match(css, /\.search-result-card\s*\{[^}]*scroll-margin-top: calc\(var\(--search-summary-height, 7rem\) \+ 1\.4rem\);/);
+  assert.match(src, /setProperty\("--search-summary-height"/);
+});

@@ -240,3 +240,22 @@ Reported in the 2026-12-10 review as "landlord’sposition", "tenant’srepair",
 **Measured after**: all nine local snapshots (132,035 chunks), no search term: 5 chunks altered, all binary extraction residue. With the 89 terms over two 6,000-chunk samples: 0 merges.
 
 **Tests**: `apps/web/tests/text-cleanup-and-highlight-behavior.test.mjs` gains a case covering possessives (curly and straight), contractions, `PG&E`/`O&M`, `Proposition H`, exhibit/unit/schedule letters, the multiplication sign, bracketed letters, initials, dropped letters, two-word phrases under a matching search term, and the genuine splits that are still repaired. `pnpm test:web` 65/65; web `tsc --noEmit` clean.
+
+## Fix 19 — Search Results Return After "Back to search", a Reload or a Shared Link
+Reported in the 2026-12-10 review: "Back to search" from a decision landed on "Ready to search." with the query filled in and no results. `/search?query=…` read the form state from the address but never ran the search, so a reload and a shared link lost the list as well (also on `main`). Result cards open a decision in a new tab, so the Back link there always starts a fresh page.
+
+**What changed** — `apps/web/src/app/search/page.tsx`, `apps/web/src/app/globals.css`
+- An address whose `query` is at least two characters runs the search once on load, with the filters the address carries. The page starts in the loading state for such an address, so "Ready to search." is never shown first.
+- The form and the restore share one runner (`submitSearch`), so both go through the existing abort and stale-response guard. A failed restore shows the normal error and leaves the form usable.
+- When the address names the decision the reader came from (`selectedDocumentId`) and it is in the restored list, the page scrolls back to that card. Only a restore scrolls; a search from the form does not.
+- Result cards now have a scroll margin equal to the sticky summary bar's measured height (`--search-summary-height`, kept current by a `ResizeObserver`), so the returned card and the existing "Jump back to this result" link land below the bar instead of under it.
+
+**Known limit**: the restore loads the first page. Decisions that were added with "Load more" are not loaded again; the original results tab still has them.
+
+**Tests**
+- `apps/web/tests/e2e/search-restore.spec.ts` (new, 2 browser tests): search → open the last result → "Back to search" shows the same number of results, marks and scrolls to the opened decision clear of the sticky bar; a reload of either tab keeps the list; a new search drops the old selection; a one-character query runs nothing; a failed restore shows the error and can be retried.
+- `apps/web/tests/e2e/browse-matches.spec.ts`: no longer clicks Search after opening an address that already carries the query.
+- `apps/web/tests/search-stale-response-source.test.mjs`: pins the wiring.
+- Checked by hand against the local corpus at 1440 px and 375 px (returned card top 155 px vs bar bottom 121 px; 190 px vs 157 px).
+
+**Verification**: `pnpm test:web` 66/66; web `tsc --noEmit` clean; Playwright (dev server) 20/21 on the search, browse, reader and critical-flow specs. The one failure, "system typography needs no external font requests", also fails before this change under `next dev`: the count of registered font faces includes the four `__nextjs-Geist` faces of Next's own development overlay. CI runs that suite against the Pages build, which has no overlay.

@@ -222,7 +222,9 @@ function SearchPageInner() {
   const [judgeFilterOpen, setJudgeFilterOpen] = useState(false);
   const [fromDate, setFromDate] = useState(searchParams.get("fromDate") || "");
   const [toDate, setToDate] = useState(searchParams.get("toDate") || "");
-  const [loading, setLoading] = useState(false);
+  // A URL that already carries a query (Back to search, a refresh, a shared link) is a search to run, not a form to fill in.
+  const [restoresSearchFromUrl] = useState(() => (searchParams.get("query") || "").trim().length >= 2);
+  const [loading, setLoading] = useState(restoresSearchFromUrl);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<SearchResponse | null>(null);
@@ -233,6 +235,8 @@ function SearchPageInner() {
   const activeSearchPayload=useRef<Parameters<typeof runSearch>[0]|null>(null);
   const searchRequestRef = useRef<{ id: number; controller: AbortController | null }>({ id: 0, controller: null });
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const returnToSelectedResult = useRef(restoresSearchFromUrl && Boolean(activeResultDocumentId));
+  const summaryBarRef = useRef<HTMLElement | null>(null);
 
   const hasSearchableFilterSelection = indexCodes.length > 0 && judgeNames.length > 0;
   const canSubmit = useMemo(
@@ -400,6 +404,35 @@ function SearchPageInner() {
     };
   }, []);
 
+  useEffect(() => {
+    // The form state was read from the URL, so this is the same request the Search button would send.
+    if (restoresSearchFromUrl && canSubmit) void submitSearch();
+    else setLoading(false);
+    // Runs once per page load; later searches come from the form.
+  }, []);
+
+  const hasResults = response !== null;
+  useEffect(() => {
+    // Result anchors must land below the sticky summary, whose height follows the active filters and the viewport.
+    const bar = summaryBarRef.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const sync = () => root.style.setProperty("--search-summary-height", `${Math.ceil(bar.getBoundingClientRect().height)}px`);
+    const observer = new ResizeObserver(sync);
+    observer.observe(bar);
+    sync();
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--search-summary-height");
+    };
+  }, [hasResults]);
+
+  useEffect(() => {
+    if (!returnToSelectedResult.current || !response) return;
+    returnToSelectedResult.current = false;
+    if (activeReviewedGroup) document.getElementById(`result-${activeReviewedGroup.documentId}`)?.scrollIntoView({ block: "start" });
+  }, [activeReviewedGroup, response]);
+
 
   function toggleJudgeName(judgeName: string) {
     setJudgeNames((current) =>
@@ -508,10 +541,24 @@ function SearchPageInner() {
     }
   }
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitSearch() {
     setLoading(true);
     setError(null);
+    try {
+      const status = await executeSearch(limit);
+      if (status === "stale") return;
+    } catch (nextError) {
+      setAggregatedResults([]);
+      setResponse(null);
+      setError(nextError instanceof Error ? nextError.message : "Unknown search failure");
+    } finally {
+      if (!searchRequestRef.current.controller) setLoading(false);
+    }
+  }
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    returnToSelectedResult.current = false;
     window.history.replaceState(
       {},
       "",
@@ -527,17 +574,7 @@ function SearchPageInner() {
         toDate
       })
     );
-
-    try {
-      const status = await executeSearch(limit);
-      if (status === "stale") return;
-    } catch (nextError) {
-      setAggregatedResults([]);
-      setResponse(null);
-      setError(nextError instanceof Error ? nextError.message : "Unknown search failure");
-    } finally {
-      if (!searchRequestRef.current.controller) setLoading(false);
-    }
+    await submitSearch();
   }
 
   return (
@@ -962,6 +999,7 @@ function SearchPageInner() {
       {response ? (
         <section className="search-results-region">
           <section
+            ref={summaryBarRef}
             className={`card search-summary-bar${isSummaryUltraCondensed ? " is-ultra-condensed" : isSummaryCondensed ? " is-condensed" : ""}`}
           >
             <div className="search-summary-bar__top">
