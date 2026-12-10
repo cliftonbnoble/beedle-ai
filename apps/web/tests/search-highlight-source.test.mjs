@@ -42,7 +42,9 @@ test("search result snippets and decision reader share concept-aware highlightin
   const searchSrc = await fs.readFile(searchPagePath, "utf8");
   const decisionSrc = await fs.readFile(decisionDetailPath, "utf8");
 
-  assert.match(searchSrc, /import \{ renderHighlightedSearchText \} from "\.\/highlighting"/);
+  assert.match(searchSrc, /import \{ locateFirstHighlight, renderHighlightedSearchText \} from "\.\/highlighting"/);
+  // The short preview goes through the same highlighter as the full one.
+  assert.match(searchSrc, /renderHighlightedSearchText\(excerpt\.text, response\.query,/);
   assert.match(searchSrc, /renderHighlightedSearchText\(editorialPreview\.previewText, response\.query,/);
   // The API's composed top-level snippet leads (it embeds authority/fact layering and the quoted-
   // text visibility guarantee); the raw passages remain as fallbacks.

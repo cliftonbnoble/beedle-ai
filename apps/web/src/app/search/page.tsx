@@ -2,18 +2,19 @@
 import {initialIncludeProvisional} from '@/lib/corpus-policy';
 import { collectionCoverageText } from "@/lib/collection-coverage";
 
-import { FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ArrowUpRight, Search, Sparkles } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Search, SlidersHorizontal, Sparkles } from "lucide-react";
 import { canonicalIndexCodeOptions, canonicalJudgeNames, type SearchResponse } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
 import { ApiError, runSearch } from "@/lib/api";
 import { DecisionSearchLoader } from "@/components/decision-search-loader";
 import { StatusPill } from "@/components/status-pill";
 import { BrowseMatches } from "./browse-matches";
-import { friendlySectionLabel } from "./ui-helpers";
+import { passageSectionLabel } from "./ui-helpers";
 import { repairDisplayText } from "./text-cleanup";
-import { renderHighlightedSearchText } from "./highlighting";
+import { locateFirstHighlight, renderHighlightedSearchText } from "./highlighting";
+import { buildPreviewExcerpt } from "./preview-excerpt";
 
 const SEARCH_PREVIEW_MAX_LENGTH = 1200;
 // Keep the advanced filter state, URL parameters, and API payload wiring intact so these controls
@@ -29,14 +30,12 @@ const SEARCH_STARTER_QUERIES = [
   "breach of quiet enjoyment"
 ] as const;
 
-function scoreRatio(score: number, topScore: number) {
-  if (!Number.isFinite(score) || score <= 0 || !Number.isFinite(topScore) || topScore <= 0) return 0;
-  return Math.max(0, Math.min(100, Math.round((score / topScore) * 100)));
-}
-
-function formatScore(score: number, topScore: number) {
-  return `${scoreRatio(score, topScore)}%`;
-}
+// The result list shows a short preview of each decision; "full" restores the long legal preview for every row.
+type PreviewMode = "short" | "full";
+const PREVIEW_MODE_STORAGE_KEY = "beedle.search.previews";
+const SEARCH_FORM_ID = "decision-search-form";
+const NEW_TAB_HINT_ID = "search-new-tab-hint";
+const HIGHLIGHT_MARK_STYLE = { background: "rgba(240, 206, 86, 0.46)", padding: "0.04rem 0.16rem", borderRadius: "0.25rem" } as const;
 
 function formatDecisionDate(value?: string | null) {
   if (!value) return null;
@@ -184,6 +183,162 @@ function badgeStyle(tone: "gold" | "blue" | "green" | "neutral") {
   return { border: "1px solid var(--border-strong)", background: "rgba(24, 32, 51, 0.045)", color: "var(--ink)" } as const;
 }
 
+type DecisionGroup = { documentId: string; top: SearchResponse["results"][number]; rows: SearchResponse["results"] };
+
+/**
+ * One decision in the result list. Memoized so typing in the search box does not re-render every row
+ * (each row highlights up to 1,200 characters).
+ */
+const SearchResultRow = memo(function SearchResultRow({
+  group,
+  index,
+  response,
+  decisionHref,
+  isActiveReview,
+  expanded,
+  onTogglePreview
+}: {
+  group: DecisionGroup;
+  index: number;
+  response: SearchResponse;
+  decisionHref: string;
+  isActiveReview: boolean;
+  expanded: boolean;
+  onTogglePreview: (documentId: string, expanded: boolean) => void;
+}) {
+  const formattedDecisionDate = formatDecisionDate(group.top.decisionDate);
+  // The API's top-level snippet is the composed display blurb (authority/fact layering,
+  // and for quoted queries a guarantee that the quoted text is visible) — prefer it over
+  // the raw authority passage, which is one of its inputs.
+  const conclusionSnippet = repairDisplayText(
+    group.top.snippet || group.top.primaryAuthorityPassage?.snippet || group.top.matchedPassage?.snippet || "",
+    response.query
+  );
+  const authorityPreviewCandidates = group.rows
+    .filter(
+      (result, resultIndex) =>
+        resultIndex > 0 &&
+        isConclusionsSection(
+          result.primaryAuthorityPassage?.sectionLabel || result.matchedPassage?.sectionLabel || result.sectionLabel || result.chunkType || ""
+        )
+    )
+    .slice(0, 4)
+    .map((result) => ({
+      row: result,
+      snippet: repairDisplayText(result.snippet || result.primaryAuthorityPassage?.snippet || result.matchedPassage?.snippet || "", response.query)
+    }));
+  const editorialPreview = buildEditorialPreview(conclusionSnippet, authorityPreviewCandidates);
+  const remainingAuthorityRows = authorityPreviewCandidates
+    .filter(({ row }) => !editorialPreview.includedKeys.has(candidateKey(row)))
+    .map(({ row }) => row)
+    .slice(0, 2);
+  const sectionLabel = passageSectionLabel([
+    group.top.primaryAuthorityPassage?.sectionLabel,
+    group.top.matchedPassage?.sectionLabel,
+    group.top.sectionLabel,
+    group.top.chunkType
+  ]);
+  // The short preview is a window of the full one that always holds the first highlighted match.
+  const displayedPreview = locateFirstHighlight(editorialPreview.previewText, response.query);
+  const excerpt = buildPreviewExcerpt(displayedPreview.text, displayedPreview.firstMatch);
+  const canExpand = excerpt.shortened || remainingAuthorityRows.length > 0;
+  const showFull = expanded || !canExpand;
+  const titleId = `result-title-${group.documentId}`;
+  const previewId = `result-preview-${group.documentId}`;
+
+  return (
+    <article
+      id={`result-${group.documentId}`}
+      className={`search-result-card${isActiveReview ? " is-active-review" : ""}`}
+      aria-labelledby={titleId}
+    >
+      <div className="search-result-card__header">
+        <span className="search-result-card__rank">
+          <span className="sr-only">Result </span>
+          {index + 1}
+        </span>
+        <div className="search-result-card__main">
+          <h3 id={titleId} className="search-result-card__title">
+            {group.top.title}
+          </h3>
+          <p className="search-result-card__meta">
+            <strong>{group.top.citation}</strong> · Judge{" "}
+            <strong>{group.top.authorName || "Unknown"}</strong>
+            {formattedDecisionDate ? (
+              <>
+                {" "}· <strong>{formattedDecisionDate}</strong>
+              </>
+            ) : null}
+            {" "}·{" "}
+            {group.rows.length} matched passage{group.rows.length === 1 ? "" : "s"}
+            {isActiveReview ? (
+              <>
+                {" "}
+                <span className="search-result-pill">Currently open in the reader</span>
+              </>
+            ) : null}
+          </p>
+        </div>
+        <a
+          href={decisionHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="button-secondary search-open-decision-btn"
+          aria-describedby={`${titleId} ${NEW_TAB_HINT_ID}`}
+        >
+          Open Decision <ArrowUpRight size={15} aria-hidden="true" />
+        </a>
+      </div>
+      <div id={previewId} className="search-result-card__body">
+        <p className="search-excerpt-box__text">
+          <span className="search-excerpt-box__eyebrow">{sectionLabel}</span>
+          {showFull
+            ? renderHighlightedSearchText(editorialPreview.previewText, response.query, { markStyle: HIGHLIGHT_MARK_STYLE })
+            : renderHighlightedSearchText(excerpt.text, response.query, { markStyle: HIGHLIGHT_MARK_STYLE })}
+        </p>
+        {showFull && remainingAuthorityRows.length > 0 ? (
+          <section className="search-additional-box" aria-label="Additional conclusions of law">
+            <p className="search-additional-box__eyebrow">Additional conclusions of law</p>
+            <div className="search-additional-box__list">
+              {remainingAuthorityRows.map((result) => (
+                <div key={`${result.chunkId}:${result.paragraphAnchor}`} className="search-additional-box__item">
+                  <p className="search-additional-box__section">
+                    {passageSectionLabel([
+                      result.primaryAuthorityPassage?.sectionLabel,
+                      result.matchedPassage?.sectionLabel,
+                      result.sectionLabel,
+                      result.chunkType
+                    ])}
+                  </p>
+                  <p className="search-additional-box__text">
+                    {renderHighlightedSearchText(result.snippet || result.primaryAuthorityPassage?.snippet || result.matchedPassage?.snippet || "", response.query, {
+                      markStyle: HIGHLIGHT_MARK_STYLE
+                    })}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+        {showFull && canExpand ? <p className="search-document-id">Document ID {group.documentId}</p> : null}
+      </div>
+      {canExpand ? (
+        <button
+          type="button"
+          className="search-result-card__toggle"
+          aria-expanded={expanded}
+          aria-controls={previewId}
+          aria-describedby={titleId}
+          onClick={() => onTogglePreview(group.documentId, !expanded)}
+        >
+          {expanded ? "Show short preview" : "Show full preview"}
+          <ChevronDown size={14} aria-hidden="true" />
+        </button>
+      ) : null}
+    </article>
+  );
+});
+
 export default function SearchPage() {
   return (
     <Suspense fallback={<main className="page-shell"><section className="card" style={{ padding: "1.25rem" }}>Loading search…</section></main>}>
@@ -229,14 +384,18 @@ function SearchPageInner() {
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [aggregatedResults, setAggregatedResults] = useState<SearchResponse["results"]>([]);
-  const [isCompactResultsLayout, setIsCompactResultsLayout] = useState(false);
-  const [isSummaryCondensed, setIsSummaryCondensed] = useState(false);
-  const [isSummaryUltraCondensed, setIsSummaryUltraCondensed] = useState(false);
+  // On a narrow screen the filters fold away behind one button; on a wide one the rail is always open.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [previewMode, setPreviewMode] = useState<PreviewMode>("short");
+  const [rowPreviewOverrides, setRowPreviewOverrides] = useState<Record<string, boolean>>({});
   const activeSearchPayload=useRef<Parameters<typeof runSearch>[0]|null>(null);
   const searchRequestRef = useRef<{ id: number; controller: AbortController | null }>({ id: 0, controller: null });
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const returnToSelectedResult = useRef(restoresSearchFromUrl && Boolean(activeResultDocumentId));
-  const summaryBarRef = useRef<HTMLElement | null>(null);
+  const summaryBarRef = useRef<HTMLDivElement | null>(null);
+  const resultsRegionRef = useRef<HTMLElement | null>(null);
+  // Set by a search from the form, so a restore from the address (which returns to the opened decision) is left alone.
+  const showResultsFromTop = useRef(false);
 
   const hasSearchableFilterSelection = indexCodes.length > 0 && judgeNames.length > 0;
   const canSubmit = useMemo(
@@ -257,11 +416,10 @@ function SearchPageInner() {
         if (!top) return null;
         return { documentId, top, rows: sorted };
       })
-      .filter((row): row is { documentId: string; top: SearchResponse["results"][number]; rows: SearchResponse["results"] } => Boolean(row));
+      .filter((row): row is DecisionGroup => Boolean(row));
   }, [aggregatedResults]);
   const canRequestDeeperResults = Boolean(response?.hasMore && response.nextCursor);
 
-  const topGroupedScore = groupedByDecision[0]?.top.score || 0;
   const activeReviewedGroup = useMemo(
     () => groupedByDecision.find((group) => group.documentId === activeResultDocumentId) || null,
     [activeResultDocumentId, groupedByDecision]
@@ -306,96 +464,55 @@ function SearchPageInner() {
     fromDate:appliedRequest?.filters.fromDate||"",
     toDate:appliedRequest?.filters.toDate||""
   };
-  const summaryState=appliedRequest?{...resultFilterState,query:appliedRequest.query,effectiveIndexCodeSelection:resultFilterState.indexCodes,effectiveJudgeSelection:resultFilterState.judgeNames}:{query,decisionSeries,indexCodeOperator,effectiveIndexCodeSelection,effectiveJudgeSelection,fromDate,toDate,ordinanceSection,partyName,rulesSection};
+  // The chips describe the search that produced the results on screen. The form may have moved on since.
   const summaryChips = useMemo(() => {
-    const {query,decisionSeries,indexCodeOperator,effectiveIndexCodeSelection,effectiveJudgeSelection,fromDate,toDate,ordinanceSection,partyName,rulesSection}=summaryState;
+    if (!appliedRequest) return [];
+    const { indexCodes = [], indexCodeOperator, judgeNames = [], decisionSeries, rulesSection, ordinanceSection, partyName, fromDate, toDate } = appliedRequest.filters;
+    const chips: Array<{ key: string; label: string; tone: "gold" | "blue" | "green" | "neutral" }> = [];
+    if (appliedRequest.query.trim()) chips.push({ key: "query", label: `Query: ${appliedRequest.query.trim()}`, tone: "gold" });
+    if (judgeNames.length > 3) chips.push({ key: "judges", label: `${judgeNames.length} judges`, tone: "green" });
+    else for (const judgeName of judgeNames) chips.push({ key: `judge-${judgeName}`, label: `Judge: ${judgeName}`, tone: "green" });
+    const operatorLabel = indexCodeOperator === "or" ? "Any (OR)" : "All (AND)";
+    if (indexCodes.length > 4) chips.push({ key: "index-codes", label: `${indexCodes.length} index codes · ${operatorLabel}`, tone: "blue" });
+    else {
+      if (indexCodes.length > 1) chips.push({ key: "index-operator", label: `Index codes: ${operatorLabel}`, tone: "blue" });
+      for (const code of indexCodes) chips.push({ key: `index-${code}`, label: `Index: ${code}`, tone: "blue" });
+    }
+    if (decisionSeries) chips.push({ key: "series", label: `${decisionSeries} decisions`, tone: "neutral" });
+    if (rulesSection) chips.push({ key: "rules", label: `R&R: ${rulesSection}`, tone: "blue" });
+    if (ordinanceSection) chips.push({ key: "ordinance", label: `Ordinance: ${ordinanceSection}`, tone: "blue" });
+    if (partyName) chips.push({ key: "party", label: `Party: ${partyName}`, tone: "neutral" });
+    if (fromDate || toDate) chips.push({ key: "dates", label: `Dates: ${fromDate || "Any"} to ${toDate || "Any"}`, tone: "neutral" });
+    return chips;
+  }, [appliedRequest]);
 
-    const chips: Array<{
-      key: string;
-      label: string;
-      tone: "gold" | "blue" | "green" | "neutral";
-      removable?: boolean;
-      removeKind?: "index" | "judge" | "series" | "rules" | "ordinance" | "party" | "dates";
-      value?: string;
-    }> = [];
-    if (query.trim()) chips.push({ key: `query-${query}`, label: `Query: ${query.trim()}`, tone: "gold" });
-    if (effectiveJudgeSelection.length > 0) {
-      for (const judgeName of effectiveJudgeSelection) {
-        chips.push({
-          key: `judge-${judgeName}`,
-          label: `Judge: ${judgeName}`,
-          tone: "green",
-          removable: true,
-          removeKind: "judge",
-          value: judgeName
-        });
-      }
-    }
-    if (effectiveIndexCodeSelection.length > 1) {
-      chips.push({
-        key: "index-operator",
-        label: indexCodeOperator === "or" ? "Index codes: Any (OR)" : "Index codes: All (AND)",
-        tone: "blue"
-      });
-    }
-    if (effectiveIndexCodeSelection.length > 0) {
-      for (const code of effectiveIndexCodeSelection) {
-        chips.push({
-          key: `index-${code}`,
-          label: `Index: ${code}`,
-          tone: "blue",
-          removable: true,
-          removeKind: "index",
-          value: code
-        });
-      }
-    }
-    if (decisionSeries !== "both") {
-      chips.push({
-        key: `series-${decisionSeries}`,
-        label: `${decisionSeries} decisions`,
-        tone: "neutral",
-        removable: true,
-        removeKind: "series"
-      });
-    }
-    if (rulesSection) chips.push({ key: `rules-${rulesSection}`, label: `R&R: ${rulesSection}`, tone: "blue", removable: true, removeKind: "rules" });
-    if (ordinanceSection) {
-      chips.push({
-        key: `ord-${ordinanceSection}`,
-        label: `Ordinance: ${ordinanceSection}`,
-        tone: "blue",
-        removable: true,
-        removeKind: "ordinance"
-      });
-    }
-    if (partyName) chips.push({ key: `party-${partyName}`, label: `Party: ${partyName}`, tone: "neutral", removable: true, removeKind: "party" });
-    if (fromDate || toDate) {
-      chips.push({
-        key: `dates-${fromDate}-${toDate}`,
-        label: `Dates: ${fromDate || "Any"} to ${toDate || "Any"}`,
-        tone: "neutral",
-        removable: true,
-        removeKind: "dates"
-      });
-    }
-    return response?chips.map(chip=>({...chip,removable:false})):chips;
-  }, [summaryState,response]);
+  const activeFilterCount =
+    (effectiveIndexCodeSelection.length > 0 ? 1 : 0) +
+    (effectiveJudgeSelection.length > 0 ? 1 : 0) +
+    (decisionSeries !== "both" ? 1 : 0) +
+    [rulesSection, ordinanceSection, partyName, fromDate || toDate].filter(Boolean).length;
+  const canResetFilters = activeFilterCount > 0 || !hasSearchableFilterSelection || indexCodeOperator !== "and";
+  // Filters take effect on the next search, so the rail says when it differs from the results on screen.
+  const formFilterSignature = JSON.stringify([
+    effectiveIndexCodeSelection, effectiveIndexCodeSelection.length > 0 ? indexCodeOperator : "", effectiveJudgeSelection,
+    decisionSeries, rulesSection, ordinanceSection, partyName, fromDate, toDate, corpusMode, limit
+  ]);
+  const appliedFilterSignature = appliedRequest
+    ? JSON.stringify([
+        resultFilterState.indexCodes, resultFilterState.indexCodes.length > 0 ? resultFilterState.indexCodeOperator : "", resultFilterState.judgeNames,
+        resultFilterState.decisionSeries, resultFilterState.rulesSection, resultFilterState.ordinanceSection, resultFilterState.partyName,
+        resultFilterState.fromDate, resultFilterState.toDate, appliedRequest.corpusMode, appliedRequest.limit
+      ])
+    : null;
+  const filtersPending = appliedFilterSignature !== null && appliedFilterSignature !== formFilterSignature;
 
   useEffect(() => {
-    function syncLayout() {
-      setIsCompactResultsLayout(window.innerWidth < 860);
-      setIsSummaryCondensed(window.scrollY > 140);
-      setIsSummaryUltraCondensed(window.scrollY > 420);
+    // The preview length is a reading preference, so this browser remembers it.
+    try {
+      if (window.localStorage.getItem(PREVIEW_MODE_STORAGE_KEY) === "full") setPreviewMode("full");
+    } catch {
+      // Storage can be unavailable (private browsing, blocked site data); the short preview applies.
     }
-
-    syncLayout();
-    window.addEventListener("resize", syncLayout);
-    window.addEventListener("scroll", syncLayout, { passive: true });
-    return () => {
-      window.removeEventListener("resize", syncLayout);
-      window.removeEventListener("scroll", syncLayout);
-    };
   }, []);
 
   useEffect(() => {
@@ -433,6 +550,15 @@ function SearchPageInner() {
     if (activeReviewedGroup) document.getElementById(`result-${activeReviewedGroup.documentId}`)?.scrollIntoView({ block: "start" });
   }, [activeReviewedGroup, response]);
 
+  useEffect(() => {
+    if (!showResultsFromTop.current || loading) return;
+    showResultsFromTop.current = false;
+    // The filter rail stays in view down the list, so a search can start from there. The new results then show
+    // from their top. A search from the top of the page already has them in view and does not move.
+    const region = resultsRegionRef.current;
+    if (response && region && region.getBoundingClientRect().top < 0) region.scrollIntoView({ block: "start" });
+  }, [loading, response]);
+
 
   function toggleJudgeName(judgeName: string) {
     setJudgeNames((current) =>
@@ -455,13 +581,31 @@ function SearchPageInner() {
     });
   }
 
-  function removeIndexCode(indexCode: string) {
-    setIndexCodes((current) => current.length === 1 ? [...ALL_SEARCH_INDEX_CODES] : current.filter((value) => value !== indexCode));
+  function resetFilters() {
+    setIndexCodes([...ALL_SEARCH_INDEX_CODES]);
+    setIndexCodeOperator("and");
+    setJudgeNames([...canonicalJudgeNames]);
+    setRulesSection("");
+    setOrdinanceSection("");
+    setPartyName("");
+    setDecisionSeries("both");
+    setFromDate("");
+    setToDate("");
   }
 
-  function removeJudgeName(judgeName: string) {
-    setJudgeNames((current) => current.length === 1 ? [...canonicalJudgeNames] : current.filter((value) => value !== judgeName));
+  function choosePreviewMode(mode: PreviewMode) {
+    setPreviewMode(mode);
+    setRowPreviewOverrides({});
+    try {
+      window.localStorage.setItem(PREVIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // The choice still applies to this page.
+    }
   }
+
+  const toggleRowPreview = useCallback((documentId: string, expanded: boolean) => {
+    setRowPreviewOverrides((current) => ({ ...current, [documentId]: expanded }));
+  }, []);
 
   function isAbortError(error: unknown) {
     return error instanceof DOMException && error.name === "AbortError";
@@ -518,6 +662,7 @@ function SearchPageInner() {
     } else {
       activeSearchPayload.current=payload;
       setAggregatedResults(next.results);
+      setRowPreviewOverrides({});
     }
     setResponse(next);
     if (searchRequestRef.current.id === requestId) {
@@ -559,6 +704,9 @@ function SearchPageInner() {
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     returnToSelectedResult.current = false;
+    showResultsFromTop.current = true;
+    // On a narrow screen the filter panel sits above the results, so it folds away to show them.
+    setFiltersOpen(false);
     window.history.replaceState(
       {},
       "",
@@ -577,6 +725,14 @@ function SearchPageInner() {
     await submitSearch();
   }
 
+  const resultsAnnouncement = loading
+    ? "Searching decisions…"
+    : response
+      ? response.total === 0
+        ? `No results found for “${response.query}”.`
+        : `Showing ${groupedByDecision.length} of ${response.total} ranked decisions for “${response.query}”.`
+      : "";
+
   return (
     <main className="page-shell page-search">
       <section className="page-hero">
@@ -594,121 +750,138 @@ function SearchPageInner() {
         <StatusPill label="Search ready" />
       </section>
 
-      <section className="card search-workbench">
-
-        <form onSubmit={onSubmit} className="search-workbench__form">
-          <div className="search-query-row">
-            <div className="search-input-wrap">
-              <Search size={18} className="search-input-wrap__icon" aria-hidden="true" />
-              <input
-                ref={searchInputRef}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search decisions by facts, legal issues, case number, or exact quote…"
-                aria-label="Search"
-                className="search-query-input"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={!canSubmit || loading}
-              className="button-primary search-submit-btn"
-            >
-              {loading ? "Searching..." : "Search"}
-            </button>
+      <form id={SEARCH_FORM_ID} onSubmit={onSubmit} className="search-workbench">
+        <div className="search-query-row">
+          <div className="search-input-wrap">
+            <Search size={18} className="search-input-wrap__icon" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search decisions by facts, legal issues, case number, or exact quote…"
+              aria-label="Search"
+              className="search-query-input"
+            />
           </div>
+          <button
+            type="submit"
+            disabled={!canSubmit || loading}
+            className="button-primary search-submit-btn"
+          >
+            {loading ? "Searching..." : "Search"}
+          </button>
+        </div>
 
-          {SHOW_ADVANCED_SEARCH_FILTERS ? (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(170px, 0.7fr) minmax(170px, 0.7fr)",
-                gap: "0.65rem",
-                alignItems: "end"
-              }}
-            >
-              <div style={{ display: "grid", gap: "0.3rem" }}>
-                <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>R&amp;R Section</span>
-                <input
-                  value={rulesSection}
-                  onChange={(event) => setRulesSection(event.target.value)}
-                  placeholder="R&R Section"
-                  style={filterFieldStyle}
-                />
-              </div>
-              <div style={{ display: "grid", gap: "0.3rem" }}>
-                <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>Ordinance section</span>
-                <input
-                  value={ordinanceSection}
-                  onChange={(event) => setOrdinanceSection(event.target.value)}
-                  placeholder="Ordinance section"
-                  style={filterFieldStyle}
-                />
-              </div>
-              <div style={{ display: "grid", gap: "0.3rem" }}>
-                <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>Party name</span>
-                <input
-                  value={partyName}
-                  onChange={(event) => setPartyName(event.target.value)}
-                  placeholder="Party name"
-                  style={filterFieldStyle}
-                />
-              </div>
-              <label style={{ display: "grid", gap: "0.3rem", fontSize: "0.84rem", color: "var(--muted)" }}>
-                <span>From date</span>
-                <input
-                  type="date"
-                  value={fromDate}
-                  onChange={(event) => setFromDate(event.target.value)}
-                  style={{ ...filterFieldStyle, color: "inherit" }}
-                />
-              </label>
-              <label style={{ display: "grid", gap: "0.3rem", fontSize: "0.84rem", color: "var(--muted)" }}>
-                <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
-                  <span>To date</span>
-                  <button
-                    type="button"
-                    onClick={() => setToDate(currentLocalDateValue())}
-                    style={{
-                      borderRadius: "999px",
-                      border: "1px solid var(--border)",
-                      background: "transparent",
-                      padding: "0.18rem 0.45rem",
-                      cursor: "pointer",
-                      fontSize: "0.74rem",
-                      color: "var(--muted)",
-                      fontWeight: 600
-                    }}
-                  >
-                    {toDate === currentLocalDateValue() ? "Today selected" : "Use today"}
-                  </button>
-                </span>
-                <input
-                  type="date"
-                  value={toDate}
-                  onChange={(event) => setToDate(event.target.value)}
-                  style={{ ...filterFieldStyle, color: "inherit" }}
-                />
-              </label>
-            </div>
-          ) : null}
-
-          <div className="search-filter-bar">
-            <div className="search-filter-card search-filter-card--limit">
-              <label htmlFor="decisions-to-display" className="search-filter-card__label">
-                Decisions shown
-              </label>
-              <span className="search-filter-card__help">Default 12 · Max 25</span>
+        {SHOW_ADVANCED_SEARCH_FILTERS ? (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(170px, 0.7fr) minmax(170px, 0.7fr)",
+              gap: "0.65rem",
+              alignItems: "end"
+            }}
+          >
+            <div style={{ display: "grid", gap: "0.3rem" }}>
+              <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>R&amp;R Section</span>
               <input
-                id="decisions-to-display"
-                type="number"
-                min={1}
-                max={25}
-                value={limit}
-                onChange={(event) => setLimit(Math.max(1, Math.min(25, Number(event.target.value) || 12)))}
+                value={rulesSection}
+                onChange={(event) => setRulesSection(event.target.value)}
+                placeholder="R&R Section"
                 style={filterFieldStyle}
               />
             </div>
+            <div style={{ display: "grid", gap: "0.3rem" }}>
+              <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>Ordinance section</span>
+              <input
+                value={ordinanceSection}
+                onChange={(event) => setOrdinanceSection(event.target.value)}
+                placeholder="Ordinance section"
+                style={filterFieldStyle}
+              />
+            </div>
+            <div style={{ display: "grid", gap: "0.3rem" }}>
+              <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>Party name</span>
+              <input
+                value={partyName}
+                onChange={(event) => setPartyName(event.target.value)}
+                placeholder="Party name"
+                style={filterFieldStyle}
+              />
+            </div>
+            <label style={{ display: "grid", gap: "0.3rem", fontSize: "0.84rem", color: "var(--muted)" }}>
+              <span>From date</span>
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(event) => setFromDate(event.target.value)}
+                style={{ ...filterFieldStyle, color: "inherit" }}
+              />
+            </label>
+            <label style={{ display: "grid", gap: "0.3rem", fontSize: "0.84rem", color: "var(--muted)" }}>
+              <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                <span>To date</span>
+                <button
+                  type="button"
+                  onClick={() => setToDate(currentLocalDateValue())}
+                  style={{
+                    borderRadius: "999px",
+                    border: "1px solid var(--border)",
+                    background: "transparent",
+                    padding: "0.18rem 0.45rem",
+                    cursor: "pointer",
+                    fontSize: "0.74rem",
+                    color: "var(--muted)",
+                    fontWeight: 600
+                  }}
+                >
+                  {toDate === currentLocalDateValue() ? "Today selected" : "Use today"}
+                </button>
+              </span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(event) => setToDate(event.target.value)}
+                style={{ ...filterFieldStyle, color: "inherit" }}
+              />
+            </label>
+          </div>
+        ) : null}
+
+        <p className="search-workbench__hint">Wrap phrases in quotes for exact matching</p>
+      </form>
+
+      <p className="sr-only" role="status">
+        {resultsAnnouncement}
+      </p>
+      {/* Read out with each "Open Decision" link, which opens the reader in another tab. */}
+      <p id={NEW_TAB_HINT_ID} hidden>
+        Opens in a new tab.
+      </p>
+
+      <div className="search-layout">
+        <aside className="search-filter-rail" aria-label="Search filters">
+          <div className="search-filter-rail__head">
+            <h2 className="search-filter-rail__title">Filters</h2>
+            <button
+              type="button"
+              className="search-filter-rail__toggle"
+              aria-expanded={filtersOpen}
+              aria-controls="search-filter-panel"
+              onClick={() => setFiltersOpen((current) => !current)}
+            >
+              <SlidersHorizontal size={16} aria-hidden="true" />
+              <span>Filters</span>
+              <span className="search-filter-rail__count">{activeFilterCount > 0 ? `${activeFilterCount} active` : "None active"}</span>
+              <ChevronDown size={16} aria-hidden="true" className="search-filter-rail__chevron" />
+            </button>
+            {canResetFilters ? (
+              <button type="button" className="search-filter-rail__reset" aria-label="Reset filters" onClick={resetFilters}>
+                Reset
+              </button>
+            ) : null}
+          </div>
+          {/* The controls sit beside the results, outside the form element, and submit it through its id. */}
+          <div id="search-filter-panel" className={`search-filter-bar${filtersOpen ? " is-open" : ""}`}>
             <div className="search-filter-card">
               <div className="search-filter-card__label">Index code filter</div>
               <div className="search-filter-card__help">
@@ -781,7 +954,7 @@ function SearchPageInner() {
                       onChange={(event) => setIndexCodeFilterText(event.target.value)}
                       aria-label="Filter index codes by code or description"
                       placeholder="Filter index codes by code or description"
-                      style={{ width: "100%", marginBottom: "0.5rem", padding: "0.5rem 0.55rem", borderRadius: "8px", border: "1px solid rgba(24, 38, 56, 0.12)" }}
+                      style={{ width: "100%", marginBottom: "0.5rem", padding: "0.5rem 0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}
                     />
                     <div style={{ display: "grid", gap: "0.55rem", overflowY: "auto", paddingRight: "0.2rem", flex: 1, minHeight: 0 }}>
                       {groupedIndexCodeOptions.map(([family, options]) => {
@@ -940,349 +1113,193 @@ function SearchPageInner() {
                 ))}
               </div>
             </fieldset>
-          </div>
-
-          {!hasSearchableFilterSelection ? (
-            <p className="search-filter-selection-note" role="status">
-              Select at least one index code and one judge to search.
-            </p>
-          ) : null}
-
-          <div className="search-workbench__footer">
+            <div className="search-filter-card search-filter-card--limit">
+              <label htmlFor="decisions-to-display" className="search-filter-card__label">
+                Decisions shown
+              </label>
+              <span className="search-filter-card__help">Default 12 · Max 25</span>
+              <input
+                id="decisions-to-display"
+                form={SEARCH_FORM_ID}
+                type="number"
+                min={1}
+                max={25}
+                value={limit}
+                onChange={(event) => setLimit(Math.max(1, Math.min(25, Number(event.target.value) || 12)))}
+              />
+            </div>
             <label className="search-provisional-toggle">
               <input type="checkbox" checked={includeProvisional} onChange={event => setIncludeProvisional(event.target.checked)} />
               <span>Include published provisional decisions</span>
             </label>
-            <span className="search-workbench__hint">Wrap phrases in quotes for exact matching</span>
-          </div>
-        </form>
-      </section>
 
-      {!loading && !response && !error ? (
-        <section className="card search-ready-card">
-          <div className="search-ready-card__head">
-            <span className="search-ready-card__icon" aria-hidden="true"><Sparkles size={17} /></span>
-            <div>
-              <strong>Ready to search.</strong>
-              <p>
-                Start with a natural research question, legal concept, or case citation and Beedle will rank the strongest decision matches across the corpus.
+            {!hasSearchableFilterSelection ? (
+              <p className="search-filter-selection-note" role="status">
+                Select at least one index code and one judge to search.
               </p>
-            </div>
-          </div>
-          <div className="search-starter-chips" role="group" aria-label="Example searches">
-            <span className="search-starter-chips__label">Try:</span>
-            {SEARCH_STARTER_QUERIES.map((sample) => (
-              <button
-                key={sample}
-                type="button"
-                className="search-starter-chip"
-                onClick={() => {
-                  setQuery(sample);
-                  searchInputRef.current?.focus();
-                }}
-              >
-                {sample}
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {loading ? <DecisionSearchLoader /> : null}
-
-      {error ? (
-        <section className="card feedback-error" style={{ marginTop: "1rem" }}>
-          <strong>Search failed:</strong> {error}
-        </section>
-      ) : null}
-
-      {response ? (
-        <section className="search-results-region">
-          <section
-            ref={summaryBarRef}
-            className={`card search-summary-bar${isSummaryUltraCondensed ? " is-ultra-condensed" : isSummaryCondensed ? " is-condensed" : ""}`}
-          >
-            <div className="search-summary-bar__top">
-              <p className="search-summary-bar__eyebrow">
-                SEARCH SUMMARY
-              </p>
-              {summaryChips.some((chip) => chip.removable) ? (
-                <button
-                  type="button"
-                  className="search-summary-bar__reset"
-                  onClick={() => {
-                    setIndexCodes([...ALL_SEARCH_INDEX_CODES]);
-                    setIndexCodeOperator("and");
-                    setJudgeNames([...canonicalJudgeNames]);
-                    setRulesSection("");
-                    setOrdinanceSection("");
-                    setPartyName("");
-                    setDecisionSeries("both");
-                    setFromDate("");
-                    setToDate("");
-                  }}
-                >
-                  {isSummaryUltraCondensed ? "Clear filters" : "Reset form filters"}
-                </button>
-              ) : null}
-            </div>
-            {activeReviewedGroup ? (
-              <div className="search-reviewing-banner">
-                <div style={{ minWidth: 0 }}>
-                  <p className="search-reviewing-banner__label">
-                    CURRENTLY REVIEWING
-                  </p>
-                  <p
-                    className="search-reviewing-banner__title"
-                    style={{ maxWidth: isCompactResultsLayout ? "100%" : "36rem" }}
-                  >
-                    {activeReviewedGroup.top.title}
-                  </p>
-                </div>
-                <a
-                  href={`#result-${activeReviewedGroup.documentId}`}
-                  className="search-reviewing-banner__jump"
-                >
-                  Jump back to this result
-                </a>
-              </div>
             ) : null}
-            <div
-              className="search-summary-bar__chips"
-              style={{
-                flexWrap: isSummaryCondensed ? "nowrap" : "wrap",
-                overflowX: isSummaryCondensed ? "auto" : "visible",
-                paddingBottom: isSummaryCondensed ? "0.1rem" : 0
-              }}
+            <button
+              type="submit"
+              form={SEARCH_FORM_ID}
+              disabled={!canSubmit || loading}
+              className={`button-secondary search-filter-rail__apply${filtersPending && !loading ? " is-pending" : ""}`}
             >
-              {summaryChips.map((chip) => (
-                chip.removable ? (
-                <button
-                  key={chip.key}
-                  type="button"
-                  onClick={() => {
-                    if (chip.removeKind === "index" && chip.value) removeIndexCode(chip.value);
-                    if (chip.removeKind === "judge" && chip.value) removeJudgeName(chip.value);
-                    if (chip.removeKind === "rules") setRulesSection("");
-                    if (chip.removeKind === "ordinance") setOrdinanceSection("");
-                    if (chip.removeKind === "party") setPartyName("");
-                    if (chip.removeKind === "series") setDecisionSeries("both");
-                    if (chip.removeKind === "dates") {
-                      setFromDate("");
-                      setToDate("");
-                    }
-                  }}
-                  className="search-summary-chip"
-                  style={{ ...badgeStyle(chip.tone), cursor: "pointer" }}
-                >
-                  {chip.label} ×
-                </button>
-                ) : (
-                <span
-                  key={chip.key}
-                  className="search-summary-chip"
-                  style={badgeStyle(chip.tone)}
-                >
-                  {chip.label}
-                </span>
-                )
-              ))}
-            </div>
-          </section>
-          <div className="search-results-meta">
-            <p className="search-results-meta__primary">
-              {groupedByDecision.length} ranked decision{groupedByDecision.length === 1 ? "" : "s"} currently loaded for "{response.query}". Changes to the form apply when you search again.
-            </p>
-            <p className="search-results-meta__secondary">
-              Showing <strong>{groupedByDecision.length}</strong> of {response.total} ranked candidates in this search snapshot. Candidate counts are bounded, not an exhaustive corpus total.
+              {loading ? "Searching…" : "Apply filters"}
+            </button>
+            {/* Under the button, so the button does not move away from the pointer when the note appears. */}
+            <p className="search-filter-rail__pending" role="status">
+              {filtersPending && !loading ? "Filter changes apply when you search again." : ""}
             </p>
           </div>
+        </aside>
 
-          {appliedRequest ? (
-            <BrowseMatches
-              key={JSON.stringify([response.corpusRevision, appliedRequest])}
-              input={appliedRequest}
-              decisionHref={id => buildDecisionHref(id, appliedRequest.query, appliedRequest.corpusMode, appliedRequest.limit, resultFilterState)}
-            />
-          ) : null}
-
-          {response.total === 0 ? (
-            <section className="card search-empty-card">
-              <strong>No results found.</strong>
-              <p>
-                Try a more specific legal term or phrase. Very broad words like <code>the</code> are filtered now instead of returning noisy junk.
-              </p>
+        <div className="search-layout__main">
+          {!loading && !response && !error ? (
+            <section className="card search-ready-card">
+              <div className="search-ready-card__head">
+                <span className="search-ready-card__icon" aria-hidden="true"><Sparkles size={17} /></span>
+                <div>
+                  <strong>Ready to search.</strong>
+                  <p>
+                    Start with a natural research question, legal concept, or case citation and Beedle will rank the strongest decision matches across the corpus.
+                  </p>
+                </div>
+              </div>
+              <div className="search-starter-chips" role="group" aria-label="Example searches">
+                <span className="search-starter-chips__label">Try:</span>
+                {SEARCH_STARTER_QUERIES.map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    className="search-starter-chip"
+                    onClick={() => {
+                      setQuery(sample);
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
             </section>
           ) : null}
 
-          {groupedByDecision.map((group, index) => {
-            const isTopResult = index === 0;
-            const formattedDecisionDate = formatDecisionDate(group.top.decisionDate);
-            const relativeScore = scoreRatio(group.top.score, topGroupedScore);
-            // The API's top-level snippet is the composed display blurb (authority/fact layering,
-            // and for quoted queries a guarantee that the quoted text is visible) — prefer it over
-            // the raw authority passage, which is one of its inputs.
-            const conclusionSnippet = repairDisplayText(
-              group.top.snippet || group.top.primaryAuthorityPassage?.snippet || group.top.matchedPassage?.snippet || "",
-              response.query
-            );
-            const authorityPreviewCandidates = group.rows
-              .filter(
-                (result, resultIndex) =>
-                  resultIndex > 0 &&
-                  isConclusionsSection(
-                    result.primaryAuthorityPassage?.sectionLabel || result.matchedPassage?.sectionLabel || result.sectionLabel || result.chunkType || ""
-                  )
-              )
-              .slice(0, 4)
-              .map((result) => ({
-                row: result,
-                snippet: repairDisplayText(result.snippet || result.primaryAuthorityPassage?.snippet || result.matchedPassage?.snippet || "", response.query)
-              }));
-            const editorialPreview = buildEditorialPreview(conclusionSnippet, authorityPreviewCandidates);
-            const remainingAuthorityRows = authorityPreviewCandidates
-              .filter(({ row }) => !editorialPreview.includedKeys.has(candidateKey(row)))
-              .map(({ row }) => row)
-              .slice(0, 2);
-            const previewLabel = editorialPreview.previewText.length >= 360
-              ? "Expanded legal preview for this decision."
-              : "Most relevant legal reasoning surfaced for this decision.";
+          {loading ? <DecisionSearchLoader /> : null}
 
-            const primaryExcerptSectionLabel = friendlySectionLabel(
-              group.top.primaryAuthorityPassage?.sectionLabel ||
-                group.top.matchedPassage?.sectionLabel ||
-                group.top.sectionLabel ||
-                group.top.chunkType ||
-                "Conclusions of Law"
-            );
+          {error ? (
+            <section className="card feedback-error search-error-card" role="alert">
+              <strong>Search failed:</strong> {error}
+            </section>
+          ) : null}
 
-            return (
-            <article
-              key={group.documentId}
-              id={`result-${group.documentId}`}
-              className={`card search-result-card${isTopResult ? " is-lead" : ""}${activeResultDocumentId === group.documentId ? " is-active-review" : ""}`}
+          {response ? (
+            <section
+              ref={resultsRegionRef}
+              className={`search-results-region${loading ? " is-updating" : ""}`}
+              aria-label="Search results"
+              aria-busy={loading}
             >
-              <div className={`search-result-card__header${isCompactResultsLayout ? " is-compact" : ""}`}>
-                <div className="search-result-card__main">
-                  <div className="search-result-card__badges">
-                    <span className="search-result-pill" style={badgeStyle(index === 0 ? "gold" : "blue")}>
-                      Result {index + 1}
-                    </span>
-                    {isTopResult ? (
-                      <span className="search-result-pill" style={badgeStyle("gold")}>
-                        Lead decision
-                      </span>
-                    ) : null}
-                    {activeResultDocumentId === group.documentId ? (
-                      <span className="search-result-pill" style={badgeStyle("gold")}>
-                        Currently open in the reader
-                      </span>
-                    ) : null}
-                  </div>
-                  <h2 className="search-result-card__title">
-                    {group.top.title}
+              <div ref={summaryBarRef} className="search-summary-bar">
+                <div className="search-summary-bar__top">
+                  <h2 className="search-summary-bar__count">
+                    {response.total === 0
+                      ? "No ranked decisions"
+                      : `Showing ${groupedByDecision.length} of ${response.total} ranked decision${response.total === 1 ? "" : "s"}`}
                   </h2>
-                  <p className="search-result-card__meta">
-                    <strong>{group.top.citation}</strong> · Judge{" "}
-                    <strong>{group.top.authorName || "Unknown"}</strong>
-                    {formattedDecisionDate ? (
-                      <>
-                        {" "}· <strong>{formattedDecisionDate}</strong>
-                      </>
-                    ) : null}
-                    {" "}·{" "}
-                    <strong>{group.rows.length}</strong> matched passage{group.rows.length === 1 ? "" : "s"}
-                  </p>
-                  <small className="search-document-id">ID {group.documentId}</small>
-                </div>
-                <div className={`search-result-card__aside${isCompactResultsLayout ? " is-compact" : ""}`}>
-                  <div className={`search-score-box${isTopResult ? " is-lead" : ""}`}>
-                    <div className="search-score-box__top">
-                      <span className="search-score-box__label">BEST SCORE</span>
-                      <span className="search-score-box__value">{formatScore(group.top.score, topGroupedScore)}</span>
+                  {response.total > 0 ? (
+                    <div className="search-preview-toggle" role="group" aria-label="Preview length">
+                      {(["short", "full"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          aria-pressed={previewMode === mode}
+                          className={previewMode === mode ? "is-selected" : undefined}
+                          onClick={() => choosePreviewMode(mode)}
+                        >
+                          {mode === "short" ? "Short previews" : "Full previews"}
+                        </button>
+                      ))}
                     </div>
-                    <div className="search-score-box__bar" aria-hidden="true">
-                      <span style={{ width: `${relativeScore}%` }} />
-                    </div>
-                    <p className="search-score-box__caption">
-                      Best overall match in this decision
-                    </p>
-                  </div>
-                  <a
-                    href={buildDecisionHref(group.documentId, response.query, response.corpusMode, response.limit, resultFilterState)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="button-primary search-open-decision-btn"
-                  >
-                    Open Decision <ArrowUpRight size={16} aria-hidden="true" />
-                  </a>
+                  ) : null}
                 </div>
-              </div>
-              <div className="search-result-card__body">
-                <section className={`search-excerpt-box${isTopResult ? " is-lead" : ""}`}>
-                  <div className="search-excerpt-box__head">
-                    <p className="search-excerpt-box__eyebrow">
-                      {primaryExcerptSectionLabel}
+                <div className="search-summary-bar__chips">
+                  {summaryChips.map((chip) => (
+                    <span key={chip.key} className="search-summary-chip" style={badgeStyle(chip.tone)}>
+                      {chip.label}
+                    </span>
+                  ))}
+                </div>
+                {activeReviewedGroup ? (
+                  <div className="search-reviewing-banner">
+                    <p className="search-reviewing-banner__title">
+                      <span className="search-reviewing-banner__label">Currently reviewing</span> {activeReviewedGroup.top.title}
                     </p>
-                    <p className="search-excerpt-box__caption">
-                      {previewLabel}
-                    </p>
+                    <a href={`#result-${activeReviewedGroup.documentId}`} className="search-reviewing-banner__jump">
+                      Jump back to this result
+                    </a>
                   </div>
-                  <p className="search-excerpt-box__text">
-                    {renderHighlightedSearchText(editorialPreview.previewText, response.query, {
-                      markStyle: { background: "rgba(240, 206, 86, 0.46)", padding: "0.04rem 0.16rem", borderRadius: "0.25rem" }
-                    })}
-                  </p>
-                </section>
+                ) : null}
               </div>
+              <p className="search-results-meta">
+                Counts cover the ranked candidates for this search, not every match in the corpus.
+              </p>
 
-              {remainingAuthorityRows.length > 0 ? (
-                <section className="search-additional-box">
-                  <p className="search-additional-box__eyebrow">
-                    ADDITIONAL CONCLUSIONS OF LAW
+              {appliedRequest ? (
+                <BrowseMatches
+                  key={JSON.stringify([response.corpusRevision, appliedRequest])}
+                  input={appliedRequest}
+                  decisionHref={id => buildDecisionHref(id, appliedRequest.query, appliedRequest.corpusMode, appliedRequest.limit, resultFilterState)}
+                />
+              ) : null}
+
+              {response.total === 0 ? (
+                <section className="card search-empty-card">
+                  <strong>No results found.</strong>
+                  <p>
+                    Try a more specific legal term or phrase. Very broad words like <code>the</code> are filtered now instead of returning noisy junk.
                   </p>
-                  <div className="search-additional-box__list">
-                    {remainingAuthorityRows.map((result) => (
-                      <div key={`${result.chunkId}:${result.paragraphAnchor}`} className="search-additional-box__item">
-                        <p className="search-additional-box__section">
-                          {friendlySectionLabel(
-                            result.primaryAuthorityPassage?.sectionLabel || result.matchedPassage?.sectionLabel || result.sectionLabel || result.chunkType || ""
-                          )}
-                        </p>
-                        <p className="search-additional-box__text">
-                          {renderHighlightedSearchText(result.snippet || result.primaryAuthorityPassage?.snippet || result.matchedPassage?.snippet || "", response.query, {
-                            markStyle: { background: "rgba(240, 206, 86, 0.46)", padding: "0.04rem 0.16rem", borderRadius: "0.25rem" }
-                          })}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
                 </section>
               ) : null}
-            </article>
-            );
-          })}
 
-          {response.total > 0 ? (
-            <section className="search-load-more">
-              {canRequestDeeperResults ? (
-                <button
-                  type="button"
-                  onClick={() => void loadMoreDecisions()}
-                  disabled={loadingMore}
-                  className="button-secondary search-load-more__btn"
-                >
-                  {loadingMore ? "Loading more decisions..." : `Load next ${limit} decisions`}
-                </button>
-              ) : (
-                <p className="search-load-more__done">
-                  {response.candidateExhausted?"You’ve reached the end of this ranked candidate set. Other corpus matches may exist.":"Run the search again to continue with the current corpus."}
-                </p>
-              )}
+              {groupedByDecision.length > 0 ? (
+                <div className="search-result-list">
+                  {groupedByDecision.map((group, index) => (
+                    <SearchResultRow
+                      key={group.documentId}
+                      group={group}
+                      index={index}
+                      response={response}
+                      decisionHref={buildDecisionHref(group.documentId, response.query, response.corpusMode, response.limit, resultFilterState)}
+                      isActiveReview={activeResultDocumentId === group.documentId}
+                      expanded={rowPreviewOverrides[group.documentId] ?? previewMode === "full"}
+                      onTogglePreview={toggleRowPreview}
+                    />
+                  ))}
+                </div>
+              ) : null}
+
+              {response.total > 0 ? (
+                <section className="search-load-more">
+                  {canRequestDeeperResults ? (
+                    <button
+                      type="button"
+                      onClick={() => void loadMoreDecisions()}
+                      disabled={loadingMore}
+                      className="button-secondary search-load-more__btn"
+                    >
+                      {loadingMore ? "Loading more decisions..." : `Load next ${limit} decisions`}
+                    </button>
+                  ) : (
+                    <p className="search-load-more__done">
+                      {response.candidateExhausted?"You’ve reached the end of this ranked candidate set. Other corpus matches may exist.":"Run the search again to continue with the current corpus."}
+                    </p>
+                  )}
+                </section>
+              ) : null}
             </section>
           ) : null}
-        </section>
-      ) : null}
+        </div>
+      </div>
     </main>
   );
 }

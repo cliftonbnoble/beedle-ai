@@ -61,6 +61,13 @@ export function DecisionSearchLoader() {
                   stroke-width: 1px;
                 }
               }
+
+              @media (prefers-reduced-motion: reduce) {
+                .gavel-loader-gavel,
+                .gavel-loader-wave {
+                  animation: none;
+                }
+              }
             `}
           </style>
 

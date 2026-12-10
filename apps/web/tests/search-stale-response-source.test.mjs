@@ -32,9 +32,15 @@ test("a search address with a query runs the search on load and returns to the o
   // The form and the restore share one runner, so both go through the stale-response guard.
   assert.equal(src.match(/await executeSearch\(limit\)/g)?.length, 1);
   assert.match(src, /await submitSearch\(\);\s*\}/);
-  // Only a restore scrolls; a search from the form never moves the page.
+  // Only a restore returns to a decision; a search from the form drops that.
   assert.match(src, /useRef\(restoresSearchFromUrl && Boolean\(activeResultDocumentId\)\)/);
   assert.match(src, /event\.preventDefault\(\);\s*returnToSelectedResult\.current = false;/);
+  // A search from the form moves the page only when its results would otherwise start above the window
+  // (the filter rail stays in view down the list); a restore never takes this path.
+  assert.match(src, /returnToSelectedResult\.current = false;\s*showResultsFromTop\.current = true;/);
+  assert.equal(src.match(/showResultsFromTop\.current = true/g)?.length, 1);
+  assert.match(src, /if \(!showResultsFromTop\.current \|\| loading\) return;\s*showResultsFromTop\.current = false;/);
+  assert.match(src, /if \(response && region && region\.getBoundingClientRect\(\)\.top < 0\) region\.scrollIntoView\(\{ block: "start" \}\);/);
   assert.match(src, /scrollIntoView\(\{ block: "start" \}\)/);
   assert.match(css, /\.search-result-card\s*\{[^}]*scroll-margin-top: calc\(var\(--search-summary-height, 7rem\) \+ 1\.4rem\);/);
   assert.match(src, /setProperty\("--search-summary-height"/);

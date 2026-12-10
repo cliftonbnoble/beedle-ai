@@ -332,3 +332,38 @@ The review's fragility list (section 4) named two known gaps, four follow-up que
 - Review section 2, items 4 to 6 (estimating result bytes instead of encoding them, dropping search terms contained in another term, bounding the BM25 lane) change what the work budget counts or which rows are recalled. Not done without the live suites.
 
 **Verification**: API `test:behavior` 1,036 tests (1,035 pass, 1 optional corpus test skipped), `test:source` 87/87, `test:utils` 38/38, `test:contracts` 4/4, `lint`, `typecheck` and `test:integration:types` clean.
+
+## Fix 23 — Flat Surfaces, a Filter Rail and Compact Result Rows on Search
+The review's interface notes (Part B) found the look heavy for all-day reading ("gradients on the sidebar, page and cards, and nearly everything is a rounded card inside a card") and the Search page slow to scan: twelve results took about six screens on a desktop and the first result started 1,479 px down on a phone. This fix covers the shared surfaces and the Search page. The reader, the Assistant and the upload page follow in the next fixes.
+
+**What changed**
+- **Flat surfaces** (`apps/web/src/app/globals.css`). A card is now a hairline border on one page colour. The gradients on the page background, sidebar, cards, pills, icons and primary button are gone, and only dialogs cast a shadow. Unused tokens (`--panel-soft`, `--sidebar-mid`, `--sidebar-end`, `--shadow-sm`) were removed and `--border-control` added: text fields and the series control keep a border of at least 3:1 against the panel. Page titles are smaller (`clamp(1.65rem, 2.6vw, 2.1rem)`).
+- **Filters are a rail beside the results** (`apps/web/src/app/search/page.tsx`). The query row stays on top. Index codes, judges, decision series, the result count and the provisional toggle sit in a 16.5rem column that stays in view while the list scrolls. Below 1081 px the rail becomes one "Filters" button showing how many filters are active, over a panel that opens on request and folds away when a search runs. Filters still apply only when the search runs: the rail's "Apply filters" button submits the same form as "Search", turns solid when the form differs from the results on screen, and a note under it says so. "Reset" restores the defaults.
+- **Results are compact rows.** A row is the rank, the decision title (an `h3`), one line of citation, judge, date and passage count, the "Open Decision" link, and a short preview. The relevance meter, the "Lead decision" styling and the internal `doc_…` id are gone from the list; the id is shown in the expanded row. The row for the decision open in the reader keeps its gold mark and "Currently open in the reader".
+- **Short previews that keep the match** (`apps/web/src/app/search/preview-excerpt.ts`, `locateFirstHighlight` in `highlighting.tsx`). A preview can run to 1,200 characters; the list shows a window of about 270. The window starts at the top of the passage when the first highlighted match is near the top, otherwise at the sentence that holds the match (a period after a list number, an abbreviation or an initial does not count as a sentence end), and never cuts the matched phrase or a word. "Show full preview" expands one row in place; "Short previews / Full previews" switches the whole list and is remembered in this browser (`localStorage` key `beedle.search.previews`). On 511 real previews from 22 queries the first highlighted match is inside the short preview every time.
+- **A passage caption is never a sentence** (`passageSectionLabel` in `search/ui-helpers.ts`). Some passages carry a whole sentence of the decision as their section label; the caption falls back to the next usable label.
+- **Feedback when a search runs from down the list.** The rail stays in view, so a search can start from the middle of the list. The rail button then reads "Searching…", the old rows dim and are marked `aria-busy`, and the new results show from their top. A search from the top of the page does not move it, and returning from the reader still lands on the opened decision.
+- **Phone layout.** The navigation is two short rows (141 px, was 209 px), the fixed "Search ready" pill is hidden, the results header scrolls with the page instead of covering rows, and each row stacks its "Open Decision" link under the title.
+- **Accessibility.** Result counts and "Searching decisions…" are announced through a status region; the error card is an alert; "Open Decision" announces that it opens a new tab; the two focus rings that were half-transparent (about 2:1) are solid; the loader animation stops under reduced motion.
+
+**Kept, with the reason**
+- No date range or sort control was added. `SHOW_ADVANCED_SEARCH_FILTERS = false` records that judges prefer the simpler surface; the hidden controls and their wiring are untouched.
+- "Decisions shown" stays, as one row of the rail.
+- Ties and scores are unchanged: this fix does not touch ranking or the API.
+
+**Measured** (local data, "mold in window", 12 results)
+
+| | Before | After |
+| --- | --- | --- |
+| Desktop 1440×900: first result starts at | 667 px | 391 px |
+| Desktop: height of 12 results | 5,755 px (380–520 px each) | 2,276 px (190 px each) |
+| Phone 375×812: first result starts at | 1,479 px | 738 px |
+| Phone: height of 12 results | 15,539 px (883–1,557 px each) | 4,285 px (340–386 px each) |
+
+**Tests**
+- `apps/web/tests/search-preview-excerpt.test.mjs` (new, 11 tests, synthetic text): the short preview's start, end and "nothing to expand" cases; sentence starts after abbreviations; the match is never cut; offsets counted in the cleaned text; captions. Each rule was removed in turn to confirm a test fails without it.
+- `apps/web/tests/support/load-ts.mjs` (new): loads a TypeScript module of the web app together with its imports, so behaviour tests can run the real highlighter.
+- `apps/web/tests/responsive-status-and-search-filters-source.test.mjs`, `search-highlight-source.test.mjs`, `search-stale-response-source.test.mjs`: the pins for the old filter row were rewritten for the rail, the rows and the scroll rule.
+- `apps/web/tests/e2e/search-layout.spec.ts` (new, 3 browser tests): rail beside the results on a desktop, preview expand and remembered choice, the folded filters on a phone (no sideways scroll, button does not move when the note appears, the request carries the filter), and a search from down the list. Two of them run an axe WCAG 2.2 A/AA audit of the page.
+
+**Verification**: web `test:web` 81/81, `tsc --noEmit` clean; Playwright 33 of 34 pass (the one failure, `critical-flows.spec.ts` "system typography…", is the known dev-server font count and fails the same way before this change). Checked by hand at 1440, 768 and 375 px wide: no sideways scroll, text contrast at or above 4.5:1 on all 50 text styles of the page.

@@ -112,6 +112,26 @@ function buildHighlightPattern(query: string) {
   return patterns.length > 0 ? new RegExp(patterns.join("|"), "gi") : null;
 }
 
+/**
+ * The text as it is displayed, and where its first mark sits (null when nothing would be marked).
+ * The offsets count in the returned text, so a caller that cuts the text must cut that one.
+ */
+export function locateFirstHighlight(
+  text: string,
+  query: string
+): { text: string; firstMatch: { start: number; end: number } | null } {
+  const cleanedText = repairDisplayText(text, query);
+  const pattern = buildHighlightPattern(query);
+  if (cleanedText && pattern) {
+    for (const match of cleanedText.matchAll(pattern)) {
+      if (match.index !== undefined && match[0]) {
+        return { text: cleanedText, firstMatch: { start: match.index, end: match.index + match[0].length } };
+      }
+    }
+  }
+  return { text: cleanedText, firstMatch: null };
+}
+
 export function renderHighlightedSearchText(text: string, query: string, options: { markStyle?: CSSProperties } = {}): ReactNode {
   const cleanedText = repairDisplayText(text, query);
   const pattern = buildHighlightPattern(query);
