@@ -223,3 +223,20 @@ Corpus run, share of rewrites **accepted**, before → after. Tuning set = parti
 - Not measured: real model output. The local environment has no model binding, so the effect of the new prompt sentence and the live acceptance rate must be read from the `qualifier_not_preserved` and other rejection reasons in preview telemetry.
 
 **Verification**: `pnpm test:behavior` 1,016 passed / 1 skipped (the corpus run) / 0 failed; `pnpm test:source` 87/87; `test:utils` 38/38; `test:contracts` 4/4; `typecheck`, `test:integration:types`, `types:check` and `lint` clean.
+
+## Fix 18 — Display Text Cleanup No Longer Glues Words Together (Possessives, Abbreviations, Designators)
+Reported in the 2026-12-10 review as "landlord’sposition", "tenant’srepair", "building’sentryway" in every snippet and in the decision reader (also on `main`). Measuring `repairDisplayText` against real chunk text showed the problem was wider than possessives, and that the repair had nothing genuine to repair.
+
+**Measured before** (seven local partition snapshots, 101,903 chunks, no search term)
+- 29,605 chunks (29%) were altered, 44,734 merges in all. 42,490 (95%) were possessives ("the tenant’s base" → "tenant’sbase", "the landlord’s petition" → "landlord’spetition"). The rest: "PG&E bill" → "PG&Ebill", "O&M increase" → "O&Mincrease", "Proposition H until" → "Proposition Huntil", "Exhibit E depicts" → "Exhibit Edepicts", "garage C shall" → "garage Cshall", "($50.00 x approximately" → "xapproximately", "“[n]o apparent" → "[n]oapparent".
+- Correct repairs found in the complete lists for six partitions: none. The corpus holds almost no letter-split words: 23 runs of two or more single letters in 58,662 chunks, all initials ("C R Reichel", "J C Penny") or dropped letters ("I f the", "t o the").
+- With a search term the repair made a second kind of wrong merge: two real words that concatenate into the term. 89 typical terms over 6,000 chunks gave 83 merges, all wrong ("the landlord may pass through 100%" → "may passthrough 100%", "stated in Form II" → "inForm", "where in his unit" → "wherein"). For 50 frequent words across 58,662 chunks there are 3 genuine splits ("substantia l" twice, "tenant s" once) against 777 "pass through".
+
+**What changed** — `apps/web/src/app/search/text-cleanup.ts`
+- `repairSuspiciousIntraWordSpacing` now rejoins only a run of single letters ("m o l d", "t h e", "D E C I S I O N"): at least four letters (three for the/and/not/was/are/for), ordinary or all-capital case, not directly after or before a letter, digit, apostrophe, `&`, `/`, `#` or `-`. Capitals in a short run or in alphabetical order ("A B C D E") are treated as a list of exhibit or unit letters. A lone letter beside a word is never merged.
+- `repairQuerySpacing` rejoins a search term only when at most one of its pieces is longer than a letter ("P etitioner", "m o ld", "substantia l"), never after an apostrophe, and never for "a"/"I" beside a word ("a gain", "a rise").
+- The hand-kept `COMMON_SHORT_WORDS` list (170 words) is gone; neither rule needs it.
+
+**Measured after**: all nine local snapshots (132,035 chunks), no search term: 5 chunks altered, all binary extraction residue. With the 89 terms over two 6,000-chunk samples: 0 merges.
+
+**Tests**: `apps/web/tests/text-cleanup-and-highlight-behavior.test.mjs` gains a case covering possessives (curly and straight), contractions, `PG&E`/`O&M`, `Proposition H`, exhibit/unit/schedule letters, the multiplication sign, bracketed letters, initials, dropped letters, two-word phrases under a matching search term, and the genuine splits that are still repaired. `pnpm test:web` 65/65; web `tsc --noEmit` clean.
