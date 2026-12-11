@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 const searchPagePath = path.resolve(process.cwd(), "src/app/search/page.tsx");
-const decisionDetailPath = path.resolve(process.cwd(), "src/app/search/decision/[documentId]/decision-detail-client.tsx");
+const decisionReaderPath = path.resolve(process.cwd(), "src/app/search/decision/[documentId]/decision-reader.tsx");
 const highlightingPath = path.resolve(process.cwd(), "src/app/search/highlighting.tsx");
 const globalsPath = path.resolve(process.cwd(), "src/app/globals.css");
 const sharedConceptsPath = path.resolve(process.cwd(), "../../packages/shared/src/search-concepts.ts");
@@ -40,7 +40,7 @@ test("shared search highlighter prefers phrases and concept evidence without sub
 
 test("search result snippets and decision reader share concept-aware highlighting", async () => {
   const searchSrc = await fs.readFile(searchPagePath, "utf8");
-  const decisionSrc = await fs.readFile(decisionDetailPath, "utf8");
+  const decisionSrc = await fs.readFile(decisionReaderPath, "utf8");
 
   assert.match(searchSrc, /import \{ locateFirstHighlight, renderHighlightedSearchText \} from "\.\/highlighting"/);
   // The short preview goes through the same highlighter as the full one.
@@ -50,7 +50,8 @@ test("search result snippets and decision reader share concept-aware highlightin
   // text visibility guarantee); the raw passages remain as fallbacks.
   assert.match(searchSrc, /renderHighlightedSearchText\(result\.snippet \|\| result\.primaryAuthorityPassage\?\.snippet \|\| result\.matchedPassage\?\.snippet \|\| "", response\.query,/);
   assert.match(decisionSrc, /import \{ renderHighlightedSearchText \} from "\.\.\/\.\.\/highlighting"/);
-  assert.match(decisionSrc, /renderHighlightedSearchText\(paragraph\.text, query\.length <= 2000 \? query : "",/);
+  assert.match(decisionSrc, /const highlightQuery = query\.length <= 2000 \? query : "";/);
+  assert.match(decisionSrc, /renderHighlightedSearchText\(text, highlightQuery,/);
 });
 
 test("decision reader highlights phrase evidence without noisy substring matches", async () => {
@@ -70,10 +71,12 @@ test("full decision reader shares the system typography without a font download"
   assert.doesNotMatch(css, /@import|@font-face|fonts\.google/);
   assert.match(css, /body\s*\{[\s\S]*font-family: var\(--font-ui\);/);
   assert.doesNotMatch(css, /body,\s*\nbutton,/, "The control font reset must not overwrite the body font");
-  assert.match(css, /\.decision-reader__paragraph\s*\{[\s\S]*font-family: var\(--font-ui\);/);
-  assert.match(css, /\.decision-reader__paragraph\s*\{[\s\S]*line-height: 1\.78;/);
-  assert.match(css, /\.decision-reader__paragraph\s*\{[\s\S]*max-width: 78ch;/);
-  assert.match(css, /\.decision-reader__paragraph\s*\{[\s\S]*text-rendering: optimizeLegibility;/);
+  const paragraphRule = css.match(/\n\.decision-reader__paragraph \{([^}]*)\}/)?.[1] ?? "";
+  assert.match(paragraphRule, /font-family: var\(--font-ui\);/);
+  // About 70 characters a line: long enough to read in phrases, short enough to find the next line.
+  assert.match(paragraphRule, /max-width: 64ch;/);
+  assert.match(paragraphRule, /line-height: 1\.65;/);
+  assert.match(paragraphRule, /text-rendering: optimizeLegibility;/);
 });
 
 test("search requests expanded conclusion previews and highlights them before opening", async () => {

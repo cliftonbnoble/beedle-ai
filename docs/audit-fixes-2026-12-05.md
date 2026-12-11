@@ -367,3 +367,46 @@ The review's interface notes (Part B) found the look heavy for all-day reading (
 - `apps/web/tests/e2e/search-layout.spec.ts` (new, 3 browser tests): rail beside the results on a desktop, preview expand and remembered choice, the folded filters on a phone (no sideways scroll, button does not move when the note appears, the request carries the filter), and a search from down the list. Two of them run an axe WCAG 2.2 A/AA audit of the page.
 
 **Verification**: web `test:web` 81/81, `tsc --noEmit` clean; Playwright 33 of 34 pass (the one failure, `critical-flows.spec.ts` "system typography…", is the known dev-server font count and fails the same way before this change). Checked by hand at 1440, 768 and 375 px wide: no sideways scroll, text contrast at or above 4.5:1 on all 50 text styles of the page.
+
+## Fix 24 — A Reader Built for Long Decisions: Caption, Tables, Outline and Match Stepping
+The review found the reader hard to use for a whole decision: lines of about 100 characters, the caption shown as raw Markdown ("--- | ---", "and |"), party names and numbered paragraphs shown as section headings ("SECTION 3 — STAN TSU,"), rent tables as rows of pipes, and no way to move from one matched passage to the next. A survey of 60 real local decisions (605 stored sections, 5,892 paragraphs) gave the shapes to handle: every one has its caption spread over 2–6 stored sections, 99 stored headings are sentences, numbered paragraphs, page numbers or the judge's name, 109 runs of table rows, and 12 decisions lost their "ORDER" heading so the order starts at "1. Petition … is granted."
+
+**What changed**
+- **A layout model for the reader** (`apps/web/src/lib/decision-reader-model.ts`, new). It regroups the stored sections at display time; nothing stored changes and no request is added.
+  - *Caption*: the sections between "Law Construed" and the first heading of the body become one "Caption" block, when they are short and carry caption wording (board name, "In re", case number, petitioner or respondent). Table pipes and rules are dropped, two-column rows become two lines, and the ")" of a drawn box edge is removed. Every stored section keeps an anchor, so an old link to one still lands.
+  - *Running text stored as a heading*: a numbered paragraph, a sentence, a line ending in a comma, a quotation, a page number or the judge's name is shown as text of the section above it, not as a new section. Page numbers show as a small "PAGE 4" marker.
+  - *Lost Order heading*: when a decision has no "Order" section, its first "1. Petition … granted/denied/dismissed" after the Conclusions of Law opens one. This restored the Order in all 12 such decisions of the sample and added none where the heading exists.
+  - *Tables*: runs of pipe-separated paragraphs become a table. Column headings are the row the decision drew a rule under, or rows of column names; short rows keep their figures under the right column (heading pieces sit over the right-hand columns, a total's label spans the row with the amount in the last column); a rule inside the table draws a line above the total; amounts are right-aligned in tabular figures; a lone row stays text.
+  - Sections show the decision's own heading in title case ("Conclusions of Law"), no longer the "Section N" counter.
+  - On the 60 decisions every word of the stored text is still on the page; the only characters left out are table pipes and rules and 80 box-edge ")".
+- **Markdown residue removed everywhere text is shown** (`stripMarkdownResidue` in `search/text-cleanup.ts`, run by `repairDisplayText`). The conversion escapes every character the decision printed, so an unescaped asterisk is markup: emphasis ("*shall not*", "[*sic*]", "Base** **Rent") is unwrapped, a list asterisk becomes "•", escaped characters ("\*", "\_") show as themselves, and table rules inside a passage are dropped. This also cleans search previews.
+- **Reader layout** (`search/decision/[documentId]/decision-reader.tsx`, new; `globals.css`).
+  - One reading column of about 70 characters a line (`max-width: 64ch`, 17 px, line-height 1.65; was 78ch, about 100 characters, line-height 1.78), with sections divided by a rule instead of nested cards.
+  - An outline rail beside the text lists the sections, marks the one being read (`aria-current="location"`) and shows how many matched passages each holds. Under it, "Matched passages" lists each passage (the "Matched passages" navigation the reader already had, now one link per passage instead of one per stored chunk).
+  - Previous and next buttons step from passage to passage, starting from where the reader is. Each stop moves focus to the passage, updates the address so the place survives a reload, and says "Passage 2 of 5" in a status region (or that there is no later or earlier one).
+  - "The order, as written" quotes the opening of the order word for word above the text, with a link to the full order.
+  - Search terms are marked strongly inside matched passages and underlined elsewhere, so the passages lead the eye. Without a search context every term is marked as before.
+  - Below 1081 px the rail becomes a bar that stays at the top of the screen with a "Contents" button and the passage stepper; passages land below it. Tables scroll sideways inside their own focusable frame instead of widening the page.
+  - The gradient on the search-context card and on matched sections is gone (Fix 23's flat surfaces).
+
+**Kept, with the reason**
+- Every selector, status text and anchor the reader's tests and links use: paragraph ids, section ids, `.decision-reader__paragraph-frame.is-matched`, the "Search context" region and its messages, "Matched passages".
+- The number of search-term marks: the highlighter is shared with search and unchanged. Marks outside matched passages are quieter rather than fewer.
+
+**Measured** (local data)
+
+| | Before | After |
+| --- | --- | --- |
+| Characters per line, 1440 px wide | about 100 | 72 |
+| Characters per line, 375 px wide | — | 35 |
+| Caption | 4–6 sections with pipes and rules | one block, no markup |
+| Decisions with an Order section (of 60) | 48 | 60 |
+| Sections in the outline, 60 decisions | 605 stored sections | 439 |
+
+**Tests**
+- `apps/web/tests/decision-reader-model.test.mjs` (new, 11 tests, invented decisions): caption grouping and the index-code case that is not a caption; running text kept in its section; the lost Order heading; every word kept; tables (headings, heading pieces, totals, rules, lone rows, empty edge cells); title rules; one stop per passage; Markdown cleanup; and the rendered reader (anchors, outline, order quote, strong and quiet marks, no pipes). Each of 14 rules was broken in turn to confirm a test fails.
+- `apps/web/tests/search-highlight-source.test.mjs`: the reading-measure pin now reads the `.decision-reader__paragraph` rule alone and expects 64ch and 1.65; the shared-highlighter pin points at the new component.
+- `apps/web/tests/e2e/decision-reader-layout.spec.ts` (new, 2 browser tests): caption, outline, table headings, order quote, characters per line and the stepper on a desktop; the folded bar, landing below it and the contents panel on a phone; both run an axe WCAG 2.2 A/AA audit.
+- `apps/web/tests/responsive-status-and-search-filters-source.test.mjs`: the phone-layout pin now reads the 860 px block up to the next media query, since the reader adds its own 640 px block earlier in the stylesheet.
+
+**Verification**: web `test:web` 92/92, `tsc --noEmit` clean. Playwright: the full suite passed 33 of 34 with the reader in place (the one failure is the known dev-server font count in `critical-flows.spec.ts`), and the two new reader layout tests pass. Checked by hand on real local decisions at 1440 and 375 px wide: no sideways scroll on the page, tables scroll inside their frame, the stepper lands each passage below the phone bar, and the outline follows the section being read.

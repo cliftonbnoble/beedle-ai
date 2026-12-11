@@ -80,8 +80,25 @@ function repairSuspiciousIntraWordSpacing(text: string) {
   });
 }
 
+/**
+ * Removes the Markdown that converting the PDF left in the text.
+ *
+ * The conversion escapes every character the decision itself contains ("\*" is an asterisk the decision printed,
+ * "\_" a signature line), so an unescaped asterisk is markup: emphasis ("*shall not*", "[*sic*]", "Base** **Rent")
+ * or a list bullet ("* Flooring. * Walls."). A table rule ("--- | ---") is markup too.
+ */
+export function stripMarkdownResidue(text: string) {
+  return String(text || "")
+    .replace(/(^|\s)-{3,}(?:\s*\|\s*-{3,})+(?=\s|$)/g, "$1")
+    .replace(/\\([\\*_#[\]()~>+.!|`-])|(^|\s)\*(?=\s+\S)|\*+/g, (_match, escaped: string | undefined, bulletLead: string | undefined) => {
+      if (escaped !== undefined) return escaped;
+      if (bulletLead !== undefined) return `${bulletLead}•`;
+      return "";
+    });
+}
+
 export function repairDisplayText(text: string, query?: string) {
-  const withNormalizedSpaces = String(text || "")
+  const withNormalizedSpaces = stripMarkdownResidue(String(text || ""))
     .replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, "")
     .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, " ");
   const queryRepaired = query ? repairQuerySpacing(withNormalizedSpaces, query) : withNormalizedSpaces;

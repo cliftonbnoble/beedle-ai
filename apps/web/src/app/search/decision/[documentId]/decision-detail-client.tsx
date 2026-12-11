@@ -5,9 +5,9 @@ import { useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import type { FileType, SearchResponse } from "@beedle/shared";
 import { getDecisionRetrievalPreview, runSearch, type RetrievalPreviewResponse } from "@/lib/api";
-import { friendlySectionLabel } from "../../ui-helpers";
-import { renderHighlightedSearchText } from "../../highlighting";
 import { matchedPreviewChunks, parseParagraphAnchor } from "@/lib/decision-passages";
+import { buildReaderBlocks, type ReaderSection } from "@/lib/decision-reader-model";
+import { DecisionReader } from "./decision-reader";
 
 function toSearchHref(searchParams: URLSearchParams) {
   const next = new URLSearchParams(searchParams.toString());
@@ -197,14 +197,16 @@ function DecisionDetailPageInner({ documentId }: { documentId: string }) {
     }
     return grouped;
   }, [previewChunks]);
-  const matchedSectionCount = useMemo(
-    () =>
-      (preview?.document.sections || []).filter((section) => {
-        const sectionChunks = previewChunksBySection.get(section.sectionId) || [];
-        return sectionChunks.some((chunk) => matchedChunkIds.has(chunk.chunkId));
-      }).length,
-    [matchedChunkIds, preview?.document.sections, previewChunksBySection]
-  );
+  const readerBlocks = useMemo(() => {
+    const sections: ReaderSection[] = (preview?.document.sections || []).map((section) => ({
+      sectionId: section.sectionId,
+      canonicalKey: section.canonicalKey,
+      heading: section.heading,
+      paragraphs: buildUniqueDisplayParagraphs(previewChunksBySection.get(section.sectionId) || [], matchedChunkIds)
+    }));
+    return buildReaderBlocks(sections, { authorName: preview?.document.authorName });
+  }, [matchedChunkIds, preview?.document.authorName, preview?.document.sections, previewChunksBySection]);
+  const matchedSectionCount = useMemo(() => readerBlocks.filter((block) => block.matchedCount > 0).length, [readerBlocks]);
 
   return (
     <main className="page-shell page-decision">
@@ -282,72 +284,12 @@ function DecisionDetailPageInner({ documentId }: { documentId: string }) {
                 className="search-result-pill"
                 style={badgeStyle("neutral")}
               >
-                {(preview?.document.sections || []).length} total section{(preview?.document.sections || []).length === 1 ? "" : "s"}
+                {readerBlocks.length} section{readerBlocks.length === 1 ? "" : "s"}
               </span>
             </div>
           </div>
 
-          {matchedChunkIds.size > 0 ? <nav aria-label="Matched passages" className="decision-matched-nav">
-            <span className="decision-matched-nav__label">Jump to matched passage</span>
-            <ul className="decision-matched-nav__list">
-              {previewChunks.filter(chunk => matchedChunkIds.has(chunk.chunkId)).map(chunk => <li key={chunk.chunkId}>
-                <a href={`#${encodeURIComponent(splitChunkIntoParagraphs(chunk)[0]?.anchor || chunk.paragraphAnchorStart)}`} className="decision-matched-nav__pill">Jump to {friendlySectionLabel(chunk.sectionLabel || "matched passage")}</a>
-              </li>)}
-            </ul>
-          </nav> : null}
-
-          <div className="decision-reader">
-            {(preview?.document.sections || []).map((section) => {
-              const sectionChunks = previewChunksBySection.get(section.sectionId) || [];
-              const hasMatchedChunk = sectionChunks.some((chunk) => matchedChunkIds.has(chunk.chunkId));
-              const displayParagraphs = buildUniqueDisplayParagraphs(sectionChunks, matchedChunkIds);
-
-              return (
-                <article
-                  key={section.sectionId}
-                  id={section.sectionId}
-                  className={`decision-reader__section${hasMatchedChunk ? " is-matched" : ""}`}
-                >
-                  <div className="decision-reader__section-head">
-                    <div>
-                      <p className="decision-reader__section-order">
-                        Section {section.sectionOrder + 1}
-                      </p>
-                      <h3 className="decision-reader__section-title">
-                        {friendlySectionLabel(section.heading || "Untitled section")}
-                      </h3>
-                    </div>
-                    {hasMatchedChunk ? (
-                      <span
-                        className="search-result-pill"
-                        style={badgeStyle("gold")}
-                      >
-                        Matched by your search
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="decision-reader__paragraphs">
-                    {displayParagraphs.map((paragraph) => {
-                      return (
-                        <div
-                          key={paragraph.key}
-                          id={paragraph.key}
-                          className={`decision-reader__paragraph-frame${paragraph.isMatched ? " is-matched" : ""}`}
-                        >
-                          <p className="decision-reader__paragraph">
-                            {renderHighlightedSearchText(paragraph.text, query.length <= 2000 ? query : "", {
-                              markStyle: { background: "rgba(240, 206, 86, 0.5)", padding: "0.04rem 0.16rem", borderRadius: "0.25rem" }
-                            })}
-                          </p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+          <DecisionReader blocks={readerBlocks} query={query} hasMatchedPassages={matchedChunkIds.size > 0} />
         </section>
       ) : null}
     </main>

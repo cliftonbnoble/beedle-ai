@@ -89,7 +89,8 @@ test("search results are compact rows whose short preview expands in place", asy
   assert.match(src, /aria-busy=\{loading\}/);
 
   assert.match(css, /\.search-summary-bar\s*\{[^}]*position: sticky;[^}]*top: 0;/);
-  const small = css.slice(css.indexOf("@media (max-width: 860px)"), css.indexOf("@media (max-width: 640px)"));
+  const smallAt = css.indexOf("@media (max-width: 860px)");
+  const small = css.slice(smallAt, css.indexOf("@media", smallAt + 1));
   assert.match(small, /\.search-summary-bar\s*\{[^}]*position: static;/, "a pinned header would cover the rows on a small screen");
   assert.match(small, /\.search-result-card\s*\{[^}]*scroll-margin-top: 0\.75rem;/);
   // Flat surfaces: rows are separated by a rule, and nothing on the page casts a card shadow.
