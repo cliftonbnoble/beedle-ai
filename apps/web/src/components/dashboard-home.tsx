@@ -105,7 +105,7 @@ export default function DashboardHome() {
     <main className="page-shell page-dashboard">
       <section className="page-hero">
         <div>
-          <h2 className="page-title">Dashboard</h2>
+          <h1 className="page-title">Dashboard</h1>
           <p className="page-copy">
             {summary?.collectionCoverage
               ? collectionCoverageText(summary.collectionCoverage)
@@ -119,9 +119,9 @@ export default function DashboardHome() {
       <section className="hero-card dashboard-metrics">
         <div className="metric-card">
           <span className="metric-value">
-            {summary ? summary.searchableDecisionCount.toLocaleString() : summaryFailed ? "unavailable" : "…"}
+            {summary ? summary.searchableDecisionCount.toLocaleString() : summaryFailed ? "—" : "…"}
           </span>
-          <span className="metric-label">Decisions searchable</span>
+          <span className="metric-label">{summaryFailed && !summary ? "Decision count unavailable" : "Decisions searchable"}</span>
           <span className="metric-accent metric-accent--blue" />
         </div>
         <div className="metric-card">

@@ -703,7 +703,7 @@ export default function IngestionAdminPage() {
           </div>
           <p style={{fontSize:"0.85rem",color:"var(--muted)"}}>CSV marks formula-like text with [text]. JSON keeps the exact values.</p>
           <div style={{ display: "grid", gap: "0.4rem", marginBottom: "0.7rem" }}>
-            <label className="reviewer-field"><span>Review status</span><select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}>
+            <label className="reviewer-field"><span>Review status</span><select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}>
               <option value="all">All statuses</option>
               <option value="staged">Staged only</option>
               <option value="searchable">Searchable only</option>
@@ -711,12 +711,12 @@ export default function IngestionAdminPage() {
               <option value="rejected">Rejected only</option>
               <option value="pending">Pending only</option>
             </select></label>
-            <label className="reviewer-field"><span>File type</span><select value={fileTypeFilter} onChange={(e) => setFileTypeFilter(e.target.value as typeof fileTypeFilter)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}>
+            <label className="reviewer-field"><span>File type</span><select value={fileTypeFilter} onChange={(e) => setFileTypeFilter(e.target.value as typeof fileTypeFilter)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}>
               <option value="all">All file types</option>
               <option value="decision_docx">Decision DOCX</option>
               <option value="law_pdf">Law PDF</option>
             </select></label>
-            <label className="reviewer-field"><span>Queue sort order</span><select value={sortMode} onChange={(e) => setSortMode(e.target.value as typeof sortMode)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}>
+            <label className="reviewer-field"><span>Queue sort order</span><select value={sortMode} onChange={(e) => setSortMode(e.target.value as typeof sortMode)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}>
               <option value="createdAtDesc">Newest first</option>
               <option value="createdAtAsc">Oldest first</option>
               <option value="confidenceDesc">Highest confidence</option>
@@ -733,7 +733,7 @@ export default function IngestionAdminPage() {
               <option value="unresolvedLeverageDesc">Highest unresolved leverage</option>
               <option value="blocked37xBatchKeyAsc">Blocked 37.x batch key</option>
             </select></label>
-            <label className="reviewer-field"><span>Search reviewer queue</span><input value={queryText} onChange={(e) => setQueryText(e.target.value)} placeholder="Search title/citation/case #" style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }} /></label>
+            <label className="reviewer-field"><span>Search reviewer queue</span><input value={queryText} onChange={(e) => setQueryText(e.target.value)} placeholder="Search title/citation/case #" style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }} /></label>
             <label style={{ display: "flex", gap: "0.45rem", alignItems: "center", fontSize: "0.88rem" }}>
               <input type="checkbox" checked={hasWarningsOnly} onChange={(e) => setHasWarningsOnly(e.target.checked)} />
               Warnings only
@@ -782,7 +782,7 @@ export default function IngestionAdminPage() {
               <input type="checkbox" checked={realOnly} onChange={(e) => setRealOnly(e.target.checked)} />
               Real docs only
             </label>
-            <label className="reviewer-field"><span>Approval blocker</span><select value={blockerFilter} onChange={(e) => setBlockerFilter(e.target.value)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}>
+            <label className="reviewer-field"><span>Approval blocker</span><select value={blockerFilter} onChange={(e) => setBlockerFilter(e.target.value)} style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}>
               <option value="all">All blockers</option>
               <option value="metadata_not_confirmed">Blocker: metadata_not_confirmed</option>
               <option value="qc_gate_not_passed">Blocker: qc_gate_not_passed</option>
@@ -793,7 +793,7 @@ export default function IngestionAdminPage() {
             <label className="reviewer-field"><span>Unresolved triage bucket</span><select
               value={unresolvedTriageBucketFilter}
               onChange={(e) => setUnresolvedTriageBucketFilter(e.target.value)}
-              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}
+              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}
             >
               <option value="all">All unresolved triage buckets</option>
               <option value="safe_manual_drop_candidate">safe_manual_drop_candidate</option>
@@ -808,7 +808,7 @@ export default function IngestionAdminPage() {
               value={recurringCitationFamilyFilter}
               onChange={(e) => setRecurringCitationFamilyFilter(e.target.value)}
               placeholder="Recurring citation family (e.g. 37.2)"
-              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}
+              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}
             /></label>
             <label style={{ display: "flex", gap: "0.45rem", alignItems: "center", fontSize: "0.88rem" }}>
               <input type="checkbox" checked={blocked37xOnly} onChange={(e) => setBlocked37xOnly(e.target.checked)} />
@@ -817,7 +817,7 @@ export default function IngestionAdminPage() {
             <label className="reviewer-field"><span>Blocked 37.x family</span><select
               value={blocked37xFamilyFilter}
               onChange={(e) => setBlocked37xFamilyFilter(e.target.value)}
-              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}
+              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}
             >
               <option value="all">All blocked 37.x families</option>
               <option value="37.3">37.3</option>
@@ -828,7 +828,7 @@ export default function IngestionAdminPage() {
               value={blocked37xBatchKeyFilter}
               onChange={(e) => setBlocked37xBatchKeyFilter(e.target.value)}
               placeholder="Blocked 37.x batch key"
-              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}
+              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}
             /></label>
             <label style={{ display: "flex", gap: "0.45rem", alignItems: "center", fontSize: "0.88rem" }}>
               <input type="checkbox" checked={safeToBatchReviewOnly} onChange={(e) => setSafeToBatchReviewOnly(e.target.checked)} />
@@ -837,7 +837,7 @@ export default function IngestionAdminPage() {
             <label className="reviewer-field"><span>Reviewer effort</span><select
               value={estimatedReviewerEffortFilter}
               onChange={(e) => setEstimatedReviewerEffortFilter(e.target.value as typeof estimatedReviewerEffortFilter)}
-              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}
+              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}
             >
               <option value="all">All reviewer effort</option>
               <option value="low">Effort: low</option>
@@ -847,7 +847,7 @@ export default function IngestionAdminPage() {
             <label className="reviewer-field"><span>Reviewer risk</span><select
               value={reviewerRiskFilter}
               onChange={(e) => setReviewerRiskFilter(e.target.value as typeof reviewerRiskFilter)}
-              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border)" }}
+              style={{ padding: "0.45rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}
             >
               <option value="all">All reviewer risk</option>
               <option value="low">Risk: low</option>
@@ -855,7 +855,7 @@ export default function IngestionAdminPage() {
               <option value="high">Risk: high</option>
             </select></label>
           </div>
-          <div style={{ overflowX: "auto", border: "1px solid var(--border)", borderRadius: "8px" }}>
+          <div role="region" aria-label="Pilot documents table" tabIndex={0} style={{ overflowX: "auto", border: "1px solid var(--border)", borderRadius: "8px" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem" }}>
               <thead>
                 <tr style={{ background: "#f7f8fa" }}>
@@ -960,14 +960,14 @@ export default function IngestionAdminPage() {
                     <strong>{field}</strong>: {JSON.stringify(override.value)} ({override.provenance === "reviewer" ? "reviewer edit" : "legacy value preserved"})
                   </li>)}</ul>
                 </details> : null}
-                <label className="reviewer-field"><span>Index Codes (comma-separated)</span><input value={indexCodes} onChange={(e) => edit("indexCodes", e.target.value)} placeholder="Index Codes (comma-separated)" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border)", borderRadius: "8px" }} /></label>
-                <label className="reviewer-field"><span>Rules Sections (comma-separated)</span><input value={rulesSections} onChange={(e) => edit("rulesSections", e.target.value)} placeholder="Rules Sections (comma-separated)" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border)", borderRadius: "8px" }} /></label>
-                <label className="reviewer-field"><span>Ordinance Sections (comma-separated)</span><input value={ordinanceSections} onChange={(e) => edit("ordinanceSections", e.target.value)} placeholder="Ordinance Sections (comma-separated)" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border)", borderRadius: "8px" }} /></label>
-                <label className="reviewer-field"><span>Case Number</span><input value={caseNumber} onChange={(e) => edit("caseNumber", e.target.value)} placeholder="Case Number" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border)", borderRadius: "8px" }} /></label>
+                <label className="reviewer-field"><span>Index Codes (comma-separated)</span><input value={indexCodes} onChange={(e) => edit("indexCodes", e.target.value)} placeholder="Index Codes (comma-separated)" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border-control)", borderRadius: "8px" }} /></label>
+                <label className="reviewer-field"><span>Rules Sections (comma-separated)</span><input value={rulesSections} onChange={(e) => edit("rulesSections", e.target.value)} placeholder="Rules Sections (comma-separated)" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border-control)", borderRadius: "8px" }} /></label>
+                <label className="reviewer-field"><span>Ordinance Sections (comma-separated)</span><input value={ordinanceSections} onChange={(e) => edit("ordinanceSections", e.target.value)} placeholder="Ordinance Sections (comma-separated)" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border-control)", borderRadius: "8px" }} /></label>
+                <label className="reviewer-field"><span>Case Number</span><input value={caseNumber} onChange={(e) => edit("caseNumber", e.target.value)} placeholder="Case Number" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border-control)", borderRadius: "8px" }} /></label>
                 {detail.unverifiedDecisionDate ? <p role="status">The stored date is invalid and is treated as unknown. Review the original source before assigning a date.</p> : null}
-                <label className="reviewer-field"><span>Decision date</span><input type="date" value={decisionDate || ""} onChange={(e) => edit("decisionDate", e.target.value)} style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border)", borderRadius: "8px" }} /></label>
-                <label className="reviewer-field"><span>Author / Judge / ALJ</span><input value={authorName} onChange={(e) => edit("authorName", e.target.value)} placeholder="Author / Judge / ALJ" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border)", borderRadius: "8px" }} /></label>
-                <label className="reviewer-field"><span>Outcome</span><select value={outcomeLabel} onChange={(e) => edit("outcomeLabel", e.target.value)} style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border)", borderRadius: "8px" }}>
+                <label className="reviewer-field"><span>Decision date</span><input type="date" value={decisionDate || ""} onChange={(e) => edit("decisionDate", e.target.value)} style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border-control)", borderRadius: "8px" }} /></label>
+                <label className="reviewer-field"><span>Author / Judge / ALJ</span><input value={authorName} onChange={(e) => edit("authorName", e.target.value)} placeholder="Author / Judge / ALJ" style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border-control)", borderRadius: "8px" }} /></label>
+                <label className="reviewer-field"><span>Outcome</span><select value={outcomeLabel} onChange={(e) => edit("outcomeLabel", e.target.value)} style={{ width: "100%", marginBottom: "0.4rem", padding: "0.5rem", border: "1px solid var(--border-control)", borderRadius: "8px" }}>
                   <option value="unclear">Outcome unclear</option>
                   <option value="grant">Grant</option>
                   <option value="deny">Deny</option>
@@ -1101,7 +1101,7 @@ export default function IngestionAdminPage() {
                 <button disabled={!canMutate || metadataDirty || !detail.approvalReadiness?.eligible} onClick={onApprove} style={{ marginRight: "0.6rem", border: 0, background: "#1f6d4f", color: "#fff", padding: "0.55rem 0.8rem", borderRadius: "8px", cursor: "pointer" }}>
                   Approve for Search
                 </button>
-                <label className="reviewer-field"><span>Reject reason</span><input value={rejectReason} onChange={(e) => edit("rejectReason", e.target.value)} placeholder="Reject reason" style={{ marginRight: "0.4rem", padding: "0.45rem", border: "1px solid var(--border)", borderRadius: "8px", minWidth: "220px" }} /></label>
+                <label className="reviewer-field"><span>Reject reason</span><input value={rejectReason} onChange={(e) => edit("rejectReason", e.target.value)} placeholder="Reject reason" style={{ marginRight: "0.4rem", padding: "0.45rem", border: "1px solid var(--border-control)", borderRadius: "8px", minWidth: "220px" }} /></label>
                 <button disabled={!canMutate || metadataDirty || rejectReason.trim().length < 3} onClick={onReject} style={{ border: 0, background: "#8b2a2a", color: "#fff", padding: "0.55rem 0.8rem", borderRadius: "8px", cursor: "pointer" }}>
                   Reject
                 </button>

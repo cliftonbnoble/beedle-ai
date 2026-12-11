@@ -25,7 +25,6 @@
   --critical: #c44949;
   /* Surfaces are flat: a card is a hairline border on one page colour. Only overlays (dialogs) cast a shadow. */
   --shadow-lg: 0 18px 48px rgba(8, 12, 26, 0.22);
-  --shadow-md: 0 1px 2px rgba(18, 26, 47, 0.04);
   --border-control: rgba(24, 32, 51, 0.5);
 }
 
@@ -1022,7 +1021,6 @@ mark {
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   background: var(--panel);
-  box-shadow: var(--shadow-md);
 }
 
 .section-card {
@@ -1096,7 +1094,6 @@ mark {
   border-radius: 14px;
   background: var(--panel);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-md);
 }
 
 .feature-spotlight__content {
@@ -1170,13 +1167,18 @@ mark {
 .action-card {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   min-height: 250px;
   padding: 1.6rem;
   border-radius: 14px;
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-md);
   transition: border-color 160ms ease;
+}
+
+/* Icon, title and summary line up across the row; the link sits at the foot of each card. */
+.action-card .inline-link {
+  margin-top: auto;
+  padding-top: 0.75rem;
 }
 
 .action-card:hover {
@@ -1483,6 +1485,12 @@ mark {
   margin-top: 0.16rem;
   color: rgba(255, 255, 255, 0.76);
   line-height: 1.45;
+}
+
+/* Text on the dark review panel: the shared muted grey is 2.7:1 there. */
+.workspace-card p,
+.workspace-card .page-eyebrow--light {
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .workspace-card__footer {

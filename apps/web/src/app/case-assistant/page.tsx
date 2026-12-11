@@ -424,7 +424,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
       <section className="page-hero assistant-hero">
         <div>
           <p className="page-eyebrow">Corpus Research</p>
-          <h2 className="page-title assistant-hero__title">Assistant</h2>
+          <h1 className="page-title assistant-hero__title">Assistant</h1>
         </div>
         <p className="assistant-hero__note">Grounded answers with direct passage citations from published decisions</p>
       </section>

@@ -432,3 +432,26 @@ The review found that the Assistant hid each quotation behind a collapsed toggle
 - `apps/web/tests/e2e/assistant-history.spec.ts`: no longer opens a toggle before reading the quotation.
 
 **Verification**: API `test:behavior` 1,041 pass and 1 skipped (1,042), `test:source` 87/87, `lint` and `typecheck` clean; web `test:web` 95/95, `tsc --noEmit` clean; Playwright 35 of 36 pass (the one failure is the known dev-server font count in `critical-flows.spec.ts`). Ten rules were broken in turn to confirm a test fails without each. The upload page was checked by hand at 1440 and 375 px wide with two synthetic files (rows of 130 px on a desktop, no sideways scroll on a phone). Model answers were not run locally (the local stack has no model), so the omitted-claim lines were checked with recorded claim validations, not live answers.
+
+## Fix 26 — Polish Pass on the Remaining Pages: One Title per Page, Readable Dashboard Panel, Named Admin Controls
+After Fixes 23 to 25, an axe WCAG 2.2 A/AA audit and screenshots of every page at 1440 and 375 px wide covered the pages those fixes did not reach: Dashboard, Drafting, Add Decision, Uploads and the four admin pages. It found four failures and three visible flaws.
+
+**What changed**
+- **One title per page** (`components/app-shell.tsx` and each page). The sidebar brand "Beedle AI" was the page's `h1` on every screen, so page titles were `h2` (Dashboard, Drafting, Assistant, Uploads, Add Decision) or a second `h1` (Search, admin pages). The brand is now a paragraph inside its home link, and every page title is the page's only `h1`. Drafting and the Assistant had their titles shrunk to 1.45rem by `.drafting-layout h2` and `.case-assistant-layout h2`; they now use the same title size as the other pages.
+- **Readable dark panel on the Dashboard** (`globals.css`). The "Operational Views" label and the "Review surfaces" description used the shared muted grey on the dark panel: 2.73:1. They now use white at 78% (well above 4.5:1).
+- **An unknown count is not set as a number.** When the dashboard summary fails, the first metric showed "unavailable" in 3rem type. It now shows a dash, labelled "Decision count unavailable".
+- **Tool cards line up.** The Search, Assistant and Drafting cards spread their content over the card height, so each title sat at a different height. Content now stacks from the top (titles 93 px from each card's top at 1440, 1100 and 375 px) and each "Open …" link sits at the foot.
+- **No card shadows.** The last shadow token (`--shadow-md`, used by three card styles) is removed; only dialogs cast a shadow, as Fix 23 intended.
+- **Admin pages** (`admin/config`, `admin/retrieval`, `admin/ingestion`). The case-type resolver field and the six retrieval controls have names (`aria-label`). The wide ingestion table's scroll area is a named region that takes keyboard focus, so it can be scrolled without a mouse. Text fields and selects use the 3:1 control border instead of the 1.4:1 hairline.
+
+**Result**: axe reports no violations on any of the ten pages at either width (it reported four before), each page has one `h1`, and no page scrolls sideways.
+
+**Kept, with the reason**
+- The Search title stays "Open Search", and the dashboard's copy (including "Manual intake shell … backend wiring remains deferred") is unchanged: wording is a product decision.
+- The solid blue Assistant card and the dark Review panel stay as they are; they are the dashboard's only emphasis and pass contrast.
+
+**Tests**
+- `apps/web/tests/page-headings-and-contrast-source.test.mjs` (new, 4 tests): no heading in the shared shell and one `h1` with the page's title on each of nine pages; admin controls named and bordered at 3:1, the table region focusable; the dark-panel text colour, the dash for an unknown count, no shadow token; the card alignment rules.
+- `apps/web/tests/dashboard-product-signals-source.test.mjs`: the title and brand pins follow the new heading levels; the failed-summary pin now checks the dash and its label.
+
+**Verification**: web `test:web` 99/99, `tsc --noEmit` clean, `next build` succeeds; Playwright 35 of 36 pass (the one failure is the known dev-server font count in `critical-flows.spec.ts`; the production build loads no web fonts). axe WCAG 2.2 A/AA on the production build: 0 violations on ten pages at 1440 and 375 px.

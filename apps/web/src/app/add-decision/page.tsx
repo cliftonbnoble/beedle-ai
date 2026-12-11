@@ -10,7 +10,7 @@ export default function AddDecisionPage() {
       <section className="page-hero">
         <div>
           <p className="page-eyebrow">Document Intake</p>
-          <h2 className="page-title">Uploads</h2>
+          <h1 className="page-title">Uploads</h1>
           <p className="page-copy">
             Stage new court decisions for private extraction, side-by-side verification, and controlled corpus publication.
           </p>

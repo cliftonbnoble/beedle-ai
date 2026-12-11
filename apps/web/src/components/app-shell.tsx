@@ -30,7 +30,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <aside className="app-sidebar">
         <BrandLink href="/dashboard" className="app-sidebar__brand" aria-label="Go to Beedle AI home">
           <div className="app-sidebar__crest" aria-hidden="true"><Landmark /></div>
-          <h1 className="app-sidebar__title">Beedle AI</h1>
+          <p className="app-sidebar__title">Beedle AI</p>
         </BrandLink>
 
         <nav className="app-sidebar__nav" aria-label="Primary">

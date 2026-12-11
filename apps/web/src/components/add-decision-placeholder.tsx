@@ -8,7 +8,7 @@ export default function AddDecisionPlaceholder() {
       <section className="page-hero">
         <div>
           <p className="page-eyebrow">Manual Intake</p>
-          <h2 className="page-title">Add Decision</h2>
+          <h1 className="page-title">Add Decision</h1>
           <p className="page-copy">Browser uploads are planned and are not available yet.</p>
         </div>
         <StatusPill label="Decision upload" stateLabel="PLANNED" />

@@ -52,8 +52,8 @@ export default function RetrievalDebugPage() {
 
       <section className="card" style={{ padding: "1rem" }}>
         <form onSubmit={onSubmit} style={{ display: "grid", gap: "0.6rem" }}>
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Query" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border)" }} />
-          <select value={queryType} onChange={(e) => setQueryType(e.target.value as typeof queryType)} style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border)" }}>
+          <input aria-label="Query" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Query" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }} />
+          <select aria-label="Query type" value={queryType} onChange={(e) => setQueryType(e.target.value as typeof queryType)} style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }}>
             <option value="keyword">keyword</option>
             <option value="exact_phrase">exact_phrase</option>
             <option value="citation_lookup">citation_lookup</option>
@@ -61,10 +61,10 @@ export default function RetrievalDebugPage() {
             <option value="index_code">index_code</option>
             <option value="rules_ordinance">rules_ordinance</option>
           </select>
-          <input value={indexCode} onChange={(e) => setIndexCode(e.target.value)} placeholder="Index Code filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border)" }} />
-          <input value={rulesSection} onChange={(e) => setRulesSection(e.target.value)} placeholder="Rules section filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border)" }} />
-          <input value={ordinanceSection} onChange={(e) => setOrdinanceSection(e.target.value)} placeholder="Ordinance section filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border)" }} />
-          <input value={partyName} onChange={(e) => setPartyName(e.target.value)} placeholder="Party name filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border)" }} />
+          <input aria-label="Index code filter" value={indexCode} onChange={(e) => setIndexCode(e.target.value)} placeholder="Index Code filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }} />
+          <input aria-label="Rules section filter" value={rulesSection} onChange={(e) => setRulesSection(e.target.value)} placeholder="Rules section filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }} />
+          <input aria-label="Ordinance section filter" value={ordinanceSection} onChange={(e) => setOrdinanceSection(e.target.value)} placeholder="Ordinance section filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }} />
+          <input aria-label="Party name filter" value={partyName} onChange={(e) => setPartyName(e.target.value)} placeholder="Party name filter" style={{ padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }} />
           <button type="submit" disabled={loading} style={{ border: 0, borderRadius: "8px", padding: "0.65rem", background: "var(--accent)", color: "#fff", cursor: "pointer" }}>
             {loading ? "Running..." : "Run Diagnostics"}
           </button>
