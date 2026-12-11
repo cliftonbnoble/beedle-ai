@@ -3,7 +3,7 @@
 import { Suspense, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { assistantGenerationStatus, assistantChatRequestSchema, assistantContextWindow, assistantContextLimits, assistantQuestionError, boundAssistantRetrievalQuery, canonicalIndexCodeOptions } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
-import { ArrowUp, ExternalLink, MessageSquareText, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowUp, ExternalLink, SlidersHorizontal, X } from "lucide-react";
 import {
   acceptedChatTurns,
   createMessage,
@@ -573,9 +573,6 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           <div className={isEmpty ? "assistant-composer__inner assistant-composer__inner--start" : "assistant-composer__inner"}>
             {isEmpty ? (
               <div className="assistant-welcome">
-                <span className="assistant-welcome__emblem" aria-hidden="true">
-                  <MessageSquareText size={20} />
-                </span>
                 <label className="assistant-composer-label" htmlFor="assistant-question">Ask a question about the decisions</label>
                 <p className="assistant-welcome__copy">
                   Ask in plain language about outcomes, remedies, evidence, or specific cases. Every answer links back to exact passages.
@@ -628,8 +625,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                     setDraft(question);
                     composerRef.current?.focus();
                   }}>
-                    <Sparkles size={14} className="assistant-examples__icon" aria-hidden="true" />
-                    <span>{question}</span>
+                    {question}
                   </button>
                 ))}
               </div>
@@ -1073,17 +1069,6 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           margin-bottom: 1.15rem;
         }
 
-        .assistant-welcome__emblem {
-          width: 46px;
-          height: 46px;
-          border-radius: 15px;
-          display: grid;
-          place-items: center;
-          color: white;
-          background: var(--accent);
-          margin-bottom: 0.2rem;
-        }
-
         .assistant-composer-label {
           display: block;
           font-weight: 800;
@@ -1179,14 +1164,12 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
 
         .assistant-examples button {
           appearance: none;
-          display: flex;
-          align-items: flex-start;
-          gap: 0.5rem;
+          display: block;
           max-width: 100%;
           color: var(--accent-ink);
-          background: rgba(246, 244, 238, 0.72);
+          background: transparent;
           border: 1px solid var(--border-strong);
-          border-radius: 14px;
+          border-radius: 10px;
           padding: 0.68rem 0.85rem;
           font: inherit;
           font-size: 0.85rem;
@@ -1194,19 +1177,12 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           line-height: 1.42;
           text-align: left;
           cursor: pointer;
-          transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+          transition: background 140ms ease, border-color 140ms ease;
         }
 
         .assistant-examples button:hover {
-          background: rgba(43, 63, 143, 0.07);
-          border-color: rgba(43, 63, 143, 0.24);
-          transform: translateY(-1px);
-        }
-
-        .assistant-examples :global(.assistant-examples__icon) {
-          flex: 0 0 auto;
-          margin-top: 0.14rem;
-          color: var(--accent-strong);
+          background: var(--accent-tint);
+          border-color: var(--accent);
         }
 
         .assistant-toolbar {
@@ -1483,7 +1459,6 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
             margin-bottom: 0.75rem;
           }
 
-          .assistant-welcome__emblem,
           .assistant-welcome__copy {
             display: none;
           }

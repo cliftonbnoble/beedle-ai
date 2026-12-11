@@ -4,13 +4,14 @@ import { collectionCoverageText } from "@/lib/collection-coverage";
 
 import { FormEvent, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ArrowUpRight, ChevronDown, Search, SlidersHorizontal, Sparkles } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Search, SlidersHorizontal } from "lucide-react";
 import { canonicalIndexCodeOptions, canonicalJudgeNames, type SearchResponse } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
 import { ApiError, runSearch } from "@/lib/api";
 import { DecisionSearchLoader } from "@/components/decision-search-loader";
 import { StatusPill } from "@/components/status-pill";
 import { BrowseMatches } from "./browse-matches";
+import { bestDecisionScore, matchPercent } from "./match-percent";
 import { passageSectionLabel } from "./ui-helpers";
 import { repairDisplayText } from "./text-cleanup";
 import { locateFirstHighlight, renderHighlightedSearchText } from "./highlighting";
@@ -194,6 +195,7 @@ const SearchResultRow = memo(function SearchResultRow({
   index,
   response,
   decisionHref,
+  bestScore,
   isActiveReview,
   expanded,
   onTogglePreview
@@ -202,6 +204,7 @@ const SearchResultRow = memo(function SearchResultRow({
   index: number;
   response: SearchResponse;
   decisionHref: string;
+  bestScore: number;
   isActiveReview: boolean;
   expanded: boolean;
   onTogglePreview: (documentId: string, expanded: boolean) => void;
@@ -245,6 +248,7 @@ const SearchResultRow = memo(function SearchResultRow({
   const showFull = expanded || !canExpand;
   const titleId = `result-title-${group.documentId}`;
   const previewId = `result-preview-${group.documentId}`;
+  const match = matchPercent(group.top.score, bestScore);
 
   return (
     <article
@@ -322,18 +326,27 @@ const SearchResultRow = memo(function SearchResultRow({
         ) : null}
         {showFull && canExpand ? <p className="search-document-id">Document ID {group.documentId}</p> : null}
       </div>
-      {canExpand ? (
-        <button
-          type="button"
-          className="search-result-card__toggle"
-          aria-expanded={expanded}
-          aria-controls={previewId}
-          aria-describedby={titleId}
-          onClick={() => onTogglePreview(group.documentId, !expanded)}
-        >
-          {expanded ? "Show short preview" : "Show full preview"}
-          <ChevronDown size={14} aria-hidden="true" />
-        </button>
+      {canExpand || match !== null ? (
+        <div className="search-result-card__footer">
+          {canExpand ? (
+            <button
+              type="button"
+              className="search-result-card__toggle"
+              aria-expanded={expanded}
+              aria-controls={previewId}
+              aria-describedby={titleId}
+              onClick={() => onTogglePreview(group.documentId, !expanded)}
+            >
+              {expanded ? "Show short preview" : "Show full preview"}
+              <ChevronDown size={14} aria-hidden="true" />
+            </button>
+          ) : null}
+          {match !== null ? (
+            <span className="search-result-card__match" title="Compared with the best match in this search">
+              {match}% match
+            </span>
+          ) : null}
+        </div>
       ) : null}
     </article>
   );
@@ -418,6 +431,7 @@ function SearchPageInner() {
       })
       .filter((row): row is DecisionGroup => Boolean(row));
   }, [aggregatedResults]);
+  const bestScore = useMemo(() => bestDecisionScore(groupedByDecision), [groupedByDecision]);
   const canRequestDeeperResults = Boolean(response?.hasMore && response.nextCursor);
 
   const activeReviewedGroup = useMemo(
@@ -1157,13 +1171,10 @@ function SearchPageInner() {
           {!loading && !response && !error ? (
             <section className="card search-ready-card">
               <div className="search-ready-card__head">
-                <span className="search-ready-card__icon" aria-hidden="true"><Sparkles size={17} /></span>
-                <div>
-                  <strong>Ready to search.</strong>
-                  <p>
-                    Start with a natural research question, legal concept, or case citation and Beedle will rank the strongest decision matches across the corpus.
-                  </p>
-                </div>
+                <strong>Ready to search.</strong>
+                <p>
+                  Start with a natural research question, legal concept, or case citation and Beedle will rank the strongest decision matches across the corpus.
+                </p>
               </div>
               <div className="search-starter-chips" role="group" aria-label="Example searches">
                 <span className="search-starter-chips__label">Try:</span>
@@ -1270,6 +1281,7 @@ function SearchPageInner() {
                       index={index}
                       response={response}
                       decisionHref={buildDecisionHref(group.documentId, response.query, response.corpusMode, response.limit, resultFilterState)}
+                      bestScore={bestScore}
                       isActiveReview={activeResultDocumentId === group.documentId}
                       expanded={rowPreviewOverrides[group.documentId] ?? previewMode === "full"}
                       onTogglePreview={toggleRowPreview}

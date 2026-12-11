@@ -73,8 +73,14 @@ test("search results are compact rows whose short preview expands in place", asy
     fs.readFile(globalsPath, "utf8")
   ]);
 
-  // The row leads with the decision, not with a relevance meter or an internal identifier.
+  // The row leads with the decision, not with a relevance meter or an internal identifier; the match
+  // percentage is a small note in the footer, after the preview.
   assert.doesNotMatch(src, /Best score|scoreRatio|formatScore|Lead decision/);
+  assert.match(src, /const match = matchPercent\(group\.top\.score, bestScore\);/);
+  assert.match(src, /const bestScore = useMemo\(\(\) => bestDecisionScore\(groupedByDecision\), \[groupedByDecision\]\);/);
+  assert.ok(src.indexOf('className="search-result-card__footer"') > src.indexOf('className="search-result-card__body"'));
+  assert.match(src, /<span className="search-result-card__match" title="Compared with the best match in this search">\s*\{match\}% match\s*<\/span>/);
+  assert.match(css, /\.search-result-card__match\s*\{[^}]*margin-left: auto;[^}]*color: var\(--muted\);/);
   assert.match(src, /<h3 id=\{titleId\} className="search-result-card__title">/);
   assert.match(src, /\{showFull && canExpand \? <p className="search-document-id">Document ID \{group\.documentId\}<\/p> : null\}/);
   // The short preview is cut from the text the offsets were measured in.

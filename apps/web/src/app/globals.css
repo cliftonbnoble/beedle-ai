@@ -1347,7 +1347,8 @@ mark {
   margin-bottom: 0.2rem;
 }
 
-.upload-portal-spec span {
+/* The description only: the icon box is a span too and keeps its centred grid. */
+.upload-portal-spec > div > span {
   display: block;
   color: var(--muted);
   font-size: 0.84rem;
@@ -2076,21 +2077,7 @@ mark {
 }
 
 .search-ready-card__head {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.85rem;
-}
-
-.search-ready-card__icon {
-  width: 36px;
-  height: 36px;
-  flex: 0 0 auto;
-  border-radius: 10px;
   display: grid;
-  place-items: center;
-  color: var(--accent);
-  background: var(--accent-tint);
-  border: 1px solid rgba(43, 63, 143, 0.14);
 }
 
 .search-ready-card__head strong {
@@ -2550,12 +2537,31 @@ mark {
   overflow-wrap: anywhere;
 }
 
+/* Preview toggle on the left, the match percentage in the bottom-right corner. */
+.search-result-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0.35rem 0 0 2.2rem;
+  min-height: 1.75rem;
+}
+
+.search-result-card__match {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .search-result-card__toggle {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
   min-height: 1.75rem;
-  margin: 0.35rem 0 0 2.2rem;
+  margin: 0;
   padding: 0.2rem 0.1rem;
   border: 0;
   background: none;

@@ -456,6 +456,25 @@ After Fixes 23 to 25, an axe WCAG 2.2 A/AA audit and screenshots of every page a
 
 **Verification**: web `test:web` 99/99, `tsc --noEmit` clean, `next build` succeeds; Playwright 35 of 36 pass (the one failure is the known dev-server font count in `critical-flows.spec.ts`; the production build loads no web fonts). axe WCAG 2.2 A/AA on the production build: 0 violations on ten pages at 1440 and 375 px.
 
+## Fix 27 — Match Percentage Back on Search Results, No Sparkle Icons, Centred Uploads Icons
+Owner feedback after testing `new-style` on the preview (2026-12-11).
+
+**What changed**
+- **Match percentage on each result** (`app/search/match-percent.ts`, `app/search/page.tsx`, `globals.css`). Fix 23 removed the score from result rows. The owner found the ranking cue useful, so each row again shows how closely it matches, now as a small grey "92% match" in its bottom-right corner, on the same line as the preview toggle. It is the decision's best passage score as a share of the best decision loaded for this search, rounded (the same measure `main` showed as "Best overall match"). The best decision and anything tied with it read 100%; nothing reads above 100%, a tiny positive score reads 1%, and a row with no positive score shows no number. On the preview's 68 decisions the percentages fall in step with the ranked order for every query checked.
+- **No sparkle icons.** The "Ready to search" panel and the Assistant's example questions had sparkle icons, and the Assistant's first screen had a blue chat-bubble tile above its question. All three are gone; the examples are plain bordered buttons without the hover lift.
+- **Uploads icons centred** (`globals.css`). The rule for the description text under "Supported formats", "Side-by-side review" and "Controlled release" (`.upload-portal-spec span`) also matched the icon box, which is a `span`, and overrode its centring grid, so each icon sat in its box's top-left corner. The rule now targets only the description (`.upload-portal-spec > div > span`); the icons are centred to the pixel.
+
+**Known limit**: broad queries tie at the top (Fix 22's note: the first 12 results for "rent increase" share one score), so all of them read 100%. Separating them is a ranking change for the live ranking suites, not a display change.
+
+**Tests**
+- `apps/web/tests/search-match-percent.test.mjs` (new, 4 tests): ties and rounding, the 1% floor and 100% ceiling, no number for zero, negative or invalid scores, and the best score among loaded decisions.
+- `apps/web/tests/quiet-icons-source.test.mjs` (new, 3 tests): no sparkle icon anywhere in `src`; no icon tile on the search empty state or the Assistant's first screen; the Uploads description rule stays off the icon box.
+- `apps/web/tests/responsive-status-and-search-filters-source.test.mjs`: the row still has no "best score" meter, and the percentage is a muted note in the footer after the preview.
+- `apps/web/tests/e2e/search-layout.spec.ts`: three synthetic decisions with falling scores read 100%, 90% and 80%; the note sits within 24 px of the row's right and bottom edges, level with the preview toggle.
+- Each of the three new pins fails when its fix is undone.
+
+**Verification**: web `test:web` 106/106, `typecheck` clean; Playwright through the Pages adapter build 36/36. Checked by eye on the preview data: rows read 100%, 92%, 91%… for "habitability repairs" at 1440 px and at 375 px (no sideways scroll); the Uploads icons have zero offset from their boxes' centres in the preview build.
+
 ## Verification — Track 1 Items 3 and 4 Run Locally Against `main` (no deploy)
 The review's Track 1 asked for profiling on preview with all 32 partitions (item 3) and the live ranking suites against preview (item 4). Neither can run here: nothing may be deployed while the corpus restoration is paused. This records the closest local equivalent: `main` (`17ed070`) and `new-style` (`3e7493e`) running the same 22 queries in process over the same real data, with the production search code and the production partitioned work budget. Nothing in the repository changed for this; the scripts are kept outside it.
 

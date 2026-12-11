@@ -33,6 +33,8 @@ async function longPreviews(page: Page, count: number) {
       documentId: index === 0 ? template!.documentId : 'doc_layout_' + index,
       chunkId: String(template!.chunkId) + '_' + index,
       title: index === 0 ? template!.title : 'Layout decision ' + index,
+      // Falling scores, so the rows read 100%, 90%, 80%… of the best match.
+      score: 1 - index / 10,
       snippet: LONG_PREVIEW
     }));
     await route.fulfill({ response, json: { ...body, results, total: results.length, hasMore: false, nextCursor: null } });
@@ -61,10 +63,17 @@ test('filters sit beside the results, and a short preview expands in place', asy
   expect(railBox!.x + railBox!.width).toBeLessThanOrEqual(resultsBox!.x);
   expect(Math.abs(railBox!.y - resultsBox!.y)).toBeLessThan(4);
 
-  // A row leads with the decision: no relevance meter, and the internal id stays out of the list.
+  // A row leads with the decision; how closely it matches is a small note in its bottom-right corner,
+  // measured against the best decision in this search. The internal id stays out of the list.
   const first = cards.first();
   await expect(first.getByRole('heading', { level: 3 })).toHaveText(/^Rent Board case /);
   await expect(page.getByText(/best score/i)).toHaveCount(0);
+  await expect(cards.locator('.search-result-card__match')).toHaveText(['100% match', '90% match', '80% match']);
+  const [cardBox, matchBox, toggleBox] = await Promise.all([first.boundingBox(), first.locator('.search-result-card__match').boundingBox(),
+    first.getByRole('button', { name: 'Show full preview', exact: true }).boundingBox()]);
+  expect(cardBox!.x + cardBox!.width - (matchBox!.x + matchBox!.width)).toBeLessThan(24);
+  expect(cardBox!.y + cardBox!.height - (matchBox!.y + matchBox!.height)).toBeLessThan(24);
+  expect(Math.abs(matchBox!.y + matchBox!.height / 2 - (toggleBox!.y + toggleBox!.height / 2))).toBeLessThan(4);
   await expect(page.getByText(/Document ID doc_/)).toHaveCount(0);
 
   // The short preview shows highlighted words and stops before the end of the passage.
