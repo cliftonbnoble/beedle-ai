@@ -470,4 +470,10 @@ The review's Track 1 asked for profiling on preview with all 32 partitions (item
 - Direct comparison instead: for many multi-word queries `new-style` returns more decisions than `main` ("rat infestation repair" 13 → 130, "owner move in" 9 → 54) and a different top 10 (no decision in common for 8 of the 22 queries; "eviction", "T142342" and "buyout harassment pressure" are essentially unchanged).
 - A rough relevance measure, the share of the query's words shown in each top-10 result's passages, averages 0.75 on `main` and 0.83 on `new-style`. It is higher or equal on 20 of 22 queries and lower on "ant infestation" (more results, the extra ones weaker) and "service animal reasonable accommodation". This is word overlap, not judged relevance.
 
-**Still needed before merging** (unchanged): the same run on preview, with real D1 latency and the 23 partitions that have no local snapshot, and the live ranking suites with their trusted manifests. Decision C7 (`UPLOADS_ENABLED`) is still open.
+**Still needed before merging** (unchanged): the same run on preview, with real D1 latency and the 23 partitions that have no local snapshot, and the live ranking suites with their trusted manifests. Decision C7 is settled below.
+
+## Decision C7 — Pausing Uploads Keeps Draft Review Reachable (owner decision, 2026-12-10)
+The owner chose the `new-style` behaviour. With `UPLOADS_ENABLED` set to anything but `true`, the gateway refuses new uploads (`POST /ingest/decision-upload`) and new upload keys (`GET /ingest/upload-key`) with 503 "Upload intake is paused". Existing private drafts stay readable, downloadable, approvable and exportable, so a pause during a corpus restoration does not strand drafts already in review. `main` treated the flag as a total intake kill switch; that is not carried forward.
+
+No code changed: `apps/api/src/corpus-upload-gateway.ts` already behaves this way (Fix 10), and `tests/upload-and-parser-audit-behavior.test.mjs` ("C7: pausing UPLOADS_ENABLED blocks new uploads and upload keys while keeping draft review/approval reachable") pins it. To stop review and approval as well, `CORPUS_DRAFT_APPROVALS` controls approvals; there is no switch that hides existing drafts.
+
