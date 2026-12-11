@@ -11,7 +11,10 @@ function requireState(ok,message) { if(!ok) throw new Error(message); }
 const env=process.env;
 const target=env.TARGET;
 const sha=env.GITHUB_SHA;
-requireState(['preview','production'].includes(target) && env.GITHUB_REF==='refs/heads/main' && /^[a-f0-9]{40}$/.test(sha),'Protected main release required');
+// Production only from main; an isolated preview may also come from a branch (never usable as production evidence).
+requireState(['preview','production'].includes(target) && /^[a-f0-9]{40}$/.test(sha) &&
+  (env.GITHUB_REF==='refs/heads/main' || (target==='preview' && /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/.test(env.GITHUB_REF??''))),
+  'Protected main release required');
 const production=target==='production';
 const api=production?'beedle-api':'beedle-api-preview';
 const operator=production?'beedle-upload-operator':'beedle-upload-staging';

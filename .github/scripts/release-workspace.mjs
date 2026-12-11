@@ -11,6 +11,8 @@ const productionBranch = 'main';
 const previewBranch = 'codex/audit-remediation';
 const productionOrigin = `https://${subdomain}`;
 const previewOrigin = `https://codex-audit-remediation.${subdomain}`;
+// Releases from main keep the protected preview alias above; it is also the only preview production evidence can come from.
+const mainPreview = Object.freeze({ branch: previewBranch, origin: previewOrigin, protectedAlias: true });
 const projectPath = `/pages/projects/${projectName}`;
 const previewPageSize = 25;
 const maxPreviewPages = 12;
@@ -30,13 +32,25 @@ function requireState(ok, reason) {
     if (!ok) throw new Error(reason);
 }
 
-function environment(target) {
+// The preview a release publishes. From main: the protected alias. From another branch (preview only): that branch's own
+// Pages alias, named the way Pages names it (lowercase, other characters become "-", at most 28 characters).
+export function previewTarget(ref) {
+    if (ref === 'refs/heads/main') return mainPreview;
+    const branch = /^refs\/heads\/([A-Za-z0-9][A-Za-z0-9._/-]{0,99})$/.exec(ref ?? '')?.[1];
+    requireState(branch && branch !== productionBranch, 'A branch preview needs a named branch other than main.');
+    const alias = branch.toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 28).replace(/-+$/, '');
+    requireState(/^[a-z0-9][a-z0-9-]*$/.test(alias) && `https://${alias}.${subdomain}` !== previewOrigin,
+        'A branch preview cannot use the protected main preview alias.');
+    return Object.freeze({ branch, origin: `https://${alias}.${subdomain}`, protectedAlias: false });
+}
+
+function environment(target, preview = mainPreview) {
     requireState(target === 'preview' || target === 'production', 'Select an explicit Pages release environment.');
     const production = target === 'production';
     const api = production ? 'beedle-api' : 'beedle-api-preview';
     const operator = production ? 'beedle-upload-operator' : 'beedle-upload-staging';
-    return { target, api, operator, branch: production ? productionBranch : previewBranch,
-        origin: production ? productionOrigin : previewOrigin,
+    return { target, api, operator, branch: production ? productionBranch : preview.branch,
+        origin: production ? productionOrigin : preview.origin,
         apiOrigin: `https://${api}.clifton23.workers.dev`, upload: `https://${operator}.clifton23.workers.dev/ingest/upload` };
 }
 
@@ -85,8 +99,8 @@ export async function inspectWorkspaceBuild(directory, name) {
     return { artifactSha256: hash.digest('hex'), scripts };
 }
 
-export function checkPagesDeployment(deployment, projectId, name, revision, url) {
-    const { branch, origin } = environment(name);
+export function checkPagesDeployment(deployment, projectId, name, revision, url, preview = mainPreview) {
+    const { branch, origin } = environment(name, preview);
     const metadata = deployment?.deployment_trigger?.metadata;
     requireState(pagesId.test(deployment?.id ?? '') && deployment.project_id === projectId && deployment.project_name === projectName &&
         deployment.environment === name && deployment.url === url && previewVersionUrl.test(url) &&
@@ -117,7 +131,7 @@ async function readCloudflareEnvelope(fetchCloudflare, path, operation, signal) 
     return envelope;
 }
 
-export async function findPagesPreviewAlias(projectId, fetchCloudflare) {
+export async function findPagesPreviewAlias(projectId, fetchCloudflare, preview = mainPreview, { optional = false } = {}) {
     const signal = AbortSignal.timeout(30_000);
     for (let page = 1; page <= maxPreviewPages; page++) {
         const { result, result_info: info } = await readCloudflareEnvelope(fetchCloudflare,
@@ -128,11 +142,12 @@ export async function findPagesPreviewAlias(projectId, fetchCloudflare) {
         'Pages preview deployment pagination was invalid.');
         const aliases = result.filter(row => row?.project_id === projectId && row.project_name === projectName && row.environment === 'preview' &&
             pagesId.test(row.id ?? '') && previewVersionUrl.test(row.url ?? '') &&
-            Array.isArray(row.aliases) && row.aliases.includes(previewOrigin) && row.deployment_trigger?.metadata?.branch === previewBranch &&
+            Array.isArray(row.aliases) && row.aliases.includes(preview.origin) && row.deployment_trigger?.metadata?.branch === preview.branch &&
             row.latest_stage?.name === 'deploy' && row.latest_stage.status === 'success');
         requireState(aliases.length <= 1, 'Pages reported multiple deployments for the protected preview alias.');
         if (aliases.length === 1) return aliases[0].id;
         if (totalPages === undefined ? result.length < previewPageSize : page >= totalPages) {
+            if (optional) return null;
             throw new Error('Expected an existing protected Pages preview alias.');
         }
     }
@@ -192,9 +207,11 @@ async function verifyPublicPages(target, expected) {
 }
 
 async function main(mode, env) {
-    requireState(['preflight', 'prepare', 'deploy'].includes(mode) && env.GITHUB_REF === 'refs/heads/main' &&
+    requireState(['preflight', 'prepare', 'deploy'].includes(mode) &&
+        (env.GITHUB_REF === 'refs/heads/main' || env.TARGET === 'preview') &&
         revisionPattern.test(env.GITHUB_SHA ?? '') && env.RUNNER_TEMP, 'Protected main Pages release required.');
-    const target = environment(env.TARGET), revision = env.GITHUB_SHA;
+    const preview = previewTarget(env.GITHUB_REF);
+    const target = environment(env.TARGET, preview), revision = env.GITHUB_SHA;
     const tmp = env.RUNNER_TEMP;
     const read = async file => JSON.parse(await readFile(join(tmp, file), 'utf8'));
     const write = (file, result, flag = 'wx') => writeFile(join(tmp, file), JSON.stringify(result) + '\n', { flag, mode: 0o600 });
@@ -221,6 +238,7 @@ async function main(mode, env) {
         return result;
     };
     const previewAlias = projectId => findPagesPreviewAlias(projectId, fetchCloudflare);
+    const branchAlias = projectId => findPagesPreviewAlias(projectId, fetchCloudflare, preview, { optional: true });
     const info = await project();
     const productionId = info.canonical_deployment.id;
     const previewId = await previewAlias(info.id);
@@ -293,14 +311,21 @@ async function main(mode, env) {
         if (stage?.status === 'failure' || (stage?.name === 'deploy' && stage.status === 'success')) break;
         if (attempt < 2) await delay(1500);
     }
-    checkPagesDeployment(deployment, info.id, target.target, revision, record.deploymentUrl);
+    checkPagesDeployment(deployment, info.id, target.target, revision, record.deploymentUrl, preview);
     requireState(deployment.id === record.deploymentId, 'Pages returned an unexpected deployment identity.');
     const canonical = await project();
     requireState(canonical.id === info.id && canonical.canonical_deployment.id ===
         (target.target === 'production' ? record.deploymentId : productionId), 'Unexpected production Pages deployment after promotion.');
-    if (target.target === 'preview') {
+    if (target.target === 'preview' && preview.protectedAlias) {
         requireState(await previewAlias(info.id) === record.deploymentId, 'New Pages preview is missing from the protected alias.');
         await verifyAccess(previewOrigin);
+        await verifyAccess(record.deploymentUrl);
+        record.accessVerified = true;
+    } else if (target.target === 'preview') {
+        // A branch preview gets its own alias and must leave the protected main preview where it was.
+        requireState(await branchAlias(info.id) === record.deploymentId, 'New Pages preview is missing from its branch alias.');
+        requireState(await previewAlias(info.id) === previewId, 'The protected main preview moved during a branch preview.');
+        await verifyAccess(preview.origin);
         await verifyAccess(record.deploymentUrl);
         record.accessVerified = true;
     } else {

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { checkPagesDeployment, checkWorkspacePreview, findPagesPreviewAlias, inspectWorkspaceBuild } from '../../../.github/scripts/release-workspace.mjs';
+import { checkPagesDeployment, checkWorkspacePreview, findPagesPreviewAlias, inspectWorkspaceBuild, previewTarget } from '../../../.github/scripts/release-workspace.mjs';
 
 const revision = 'a'.repeat(40);
 const projectId = '00000000-1111-2222-3333-000000000004';
@@ -131,4 +131,36 @@ test('production promotion requires same-commit protected preview Pages proof', 
     assert.doesNotThrow(() => checkWorkspacePreview(proof, revision, projectId));
     assert.throws(() => checkWorkspacePreview(proof, 'b'.repeat(40), projectId), /same-revision/);
     assert.throws(() => checkWorkspacePreview({ ...proof, accessVerified: false }, revision, projectId), /same-revision/);
+});
+
+test('a preview from a branch gets that branch\'s own alias and never the protected main alias', () => {
+    assert.deepEqual({ ...previewTarget('refs/heads/main') }, { branch: previewBranch, origin: previewOrigin, protectedAlias: true });
+    assert.deepEqual({ ...previewTarget('refs/heads/new-style') },
+        { branch: 'new-style', origin: 'https://new-style.beedle-ai.pages.dev', protectedAlias: false });
+    assert.equal(previewTarget('refs/heads/Feature/Very_Long_Branch_Name_That_Keeps_Going').origin, 'https://feature-very-long-branch-nam.beedle-ai.pages.dev');
+    for (const ref of ['refs/heads/codex/audit-remediation', 'refs/heads/codex-audit-remediation'])
+        assert.throws(() => previewTarget(ref), /protected main preview alias/);
+    for (const ref of [undefined, '', 'refs/tags/new-style', 'refs/pull/1/merge', 'refs/heads/-x', 'refs/heads/a b'])
+        assert.throws(() => previewTarget(ref), /named branch other than main/);
+});
+
+test('a branch preview deployment must carry its own branch and alias', () => {
+    const branch = previewTarget('refs/heads/new-style');
+    const deployed = { ...previewDeployment(), aliases: [branch.origin],
+        deployment_trigger: { type: 'ad_hoc', metadata: { branch: 'new-style', commit_hash: revision, commit_dirty: false } } };
+    assert.doesNotThrow(() => checkPagesDeployment(deployed, projectId, 'preview', revision, deploymentUrl, branch));
+    assert.throws(() => checkPagesDeployment(deployed, projectId, 'preview', revision, deploymentUrl), /exact prepared release/);
+    assert.throws(() => checkPagesDeployment(previewDeployment(), projectId, 'preview', revision, deploymentUrl, branch), /exact prepared release/);
+});
+
+test('a branch alias may not exist before its first preview; the protected alias must', async () => {
+    const branch = previewTarget('refs/heads/new-style');
+    const only = Response.json({ success: true, result: [previewDeployment()], result_info: { page: 1, total_pages: 1 } });
+    assert.equal(await findPagesPreviewAlias(projectId, async () => only.clone(), branch, { optional: true }), null);
+    await assert.rejects(() => findPagesPreviewAlias(projectId, async () => only.clone(), branch), /existing protected Pages preview alias/);
+    assert.equal(await findPagesPreviewAlias(projectId, async () => only.clone()), deploymentId);
+    const own = { ...previewDeployment(), id: 'branch-deployment', aliases: [branch.origin],
+        deployment_trigger: { type: 'ad_hoc', metadata: { branch: 'new-style' } } };
+    const both = Response.json({ success: true, result: [previewDeployment(), own], result_info: { page: 1, total_pages: 1 } });
+    assert.equal(await findPagesPreviewAlias(projectId, async () => both.clone(), branch, { optional: true }), 'branch-deployment');
 });
