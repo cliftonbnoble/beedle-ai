@@ -13,6 +13,7 @@ import { RequestConflictError, RequestQuotaError, RequestValidationError, Servic
 import { boundedCompletion, ProviderOperationError, type OperationContext } from "../lib/provider-operation";
 import { reserveComputeBudget } from "./compute-budget";
 import {
+  assistantOmittedClaimsNote,
   assistantContextWindow, boundAssistantRetrievalQuery, searchRequestSchema,
   assistantChatRequestSchema,
   assistantChatResponseSchema,
@@ -158,7 +159,7 @@ export async function callAssistantModel(params: {
   resolvedRequest?:{query:string;resolution:string;referenceDocumentIds:string[];unrepresentedDocumentIds:string[]};
   context?: OperationContext;
   openRouter?: AssistantOpenRouterRoute | AssistantModelCompletion;
-}): Promise<{ answer: string; model: string; claims:AssistantChatResponse["claims"]; fallbackReason?: string }> {
+}): Promise<{ answer: string; model: string; claims:AssistantChatResponse["claims"]; fallbackReason?: string; omittedClaims?: AssistantChatResponse["omittedClaims"] }> {
   const { env, scopeLabel, messages, decisions } = params;
   const evidence=assistantEvidence(decisions);
   const grounded = (reason:string) => {
@@ -186,10 +187,10 @@ export async function callAssistantModel(params: {
       const result = typeof params.openRouter === "function"
         ? await params.openRouter(messages,params.context?.deadlineAt ?? Date.now()+assistantChatModelTimeoutMs)
         : await completeAssistantViaOpenRouter(params.openRouter,messages,{...params.context,telemetry:env.TELEMETRY});
-      const {claims,partial}=validateAssistantQuoteClaims(result.content,quoteChoices,evidence,decisions);
+      const {claims,partial,omittedClaims}=validateAssistantQuoteClaims(result.content,quoteChoices,evidence,decisions);
       const answer=renderAssistantClaims(claims,false,scopeLabel);
-      return {answer:partial ? `${answer}\n\nSome generated claims were omitted after evidence checks.` : answer,
-        model:result.model,claims,...(claims.length ? {} : {fallbackReason:"no_evidence"})};
+      return {answer:partial ? `${answer}\n\n${assistantOmittedClaimsNote}` : answer,
+        model:result.model,claims,omittedClaims,...(claims.length ? {} : {fallbackReason:"no_evidence"})};
     } catch (error) {
       const reason = error instanceof AssistantEvidenceError || error instanceof ProviderOperationError ? error.reason
         : error instanceof RequestQuotaError ? "compute_limited"
@@ -445,6 +446,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
       retainedChars:contextWindow.retainedChars,requestMessagesOmitted:contextWindow.omittedMessages},
     evidenceStatus:llm.claims.length?(noticeUnit || llm.model==="grounded-extractive-fallback" || llm.model==="deterministic-named-order"?"retrieved_excerpts":"unverified_claims"):"no_evidence",
     citations:sourceRows.filter(source=>used.has(source.documentId)),retrievedSources:llm.claims.length?sourceRows:[],scopeLabel,
-    model:llm.model,fallbackReason:llm.fallbackReason??null,retrievedCount:decisions.length
+    model:llm.model,fallbackReason:llm.fallbackReason??null,retrievedCount:decisions.length,
+    omittedClaims:"omittedClaims" in llm ? llm.omittedClaims ?? [] : []
   });
 }

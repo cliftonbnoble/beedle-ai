@@ -1,4 +1,6 @@
+import { assistantOmittedClaimsNote } from "@beedle/shared";
 import type { ChatMessage } from "@/components/assistant-thread-store";
+import { omittedClaimLines } from "./omitted-claims";
 
 type Claim = NonNullable<ChatMessage["claims"]>[number];
 
@@ -25,9 +27,10 @@ function ClaimPassages({ claim, message, decisionHref }: {
     ? `Quoted ${claim.evidence.length === 1 ? "passage" : "passages"} · ${caseNumbers.map(number => `Case ${number}`).join(", ")}`
     : `Quoted ${claim.evidence.length === 1 ? "passage" : "passages"}`;
 
+  // The quotation sits with its claim, open, so the claim can be checked without a click.
   return (
-    <details className="assistant-claim-passages">
-      <summary>{label}</summary>
+    <div className="assistant-claim-passages">
+      <p className="assistant-claim-passages__label">{label}</p>
       {claim.evidence.map(span => {
         const source = message.citations?.find(citation => citation.documentId === span.documentId)
           ?? message.retrievedSources?.find(citation => citation.documentId === span.documentId);
@@ -46,7 +49,7 @@ function ClaimPassages({ claim, message, decisionHref }: {
           </figure>
         );
       })}
-    </details>
+    </div>
   );
 }
 
@@ -66,10 +69,14 @@ export function AssistantAnswer({ message, decisionHref }: {
     };
   });
   const shown = new Set<Claim>();
+  const omitted = omittedClaimLines(message.omittedClaims ?? []);
+  const omittedCount = omitted.reduce((total, line) => total + line.count, 0);
 
   return (
     <div className="assistant-answer">
-      {message.content.split("\n\n").filter(paragraph => !responseIntroductions.has(paragraph)).map((paragraph, index) => {
+      {message.content.split("\n\n").filter(paragraph => !responseIntroductions.has(paragraph))
+        // The answer text's general note gives way to the reasons below when they are known.
+        .filter(paragraph => !(omittedCount > 0 && paragraph === assistantOmittedClaimsNote)).map((paragraph, index) => {
         const match = citedClaims.find(entry => !shown.has(entry.claim) && (paragraph.endsWith(entry.fullCited) || paragraph.endsWith(entry.tailCited)));
         if (!match) return <div key={index} className="assistant-answer-paragraph">{paragraph}</div>;
 
@@ -78,14 +85,23 @@ export function AssistantAnswer({ message, decisionHref }: {
         const cleanedText = paragraph.endsWith(fullCited)
           ? `${paragraph.slice(0, -fullCited.length)}${claim.text}`
           : paragraph.slice(0, -(marker.length + 1));
-        return <div key={index} className="assistant-answer-paragraph">
-          <div>{cleanedText}</div>
+        return <div key={index} className="assistant-answer-paragraph has-quote">
+          <div className="assistant-claim-text">{cleanedText}</div>
           <ClaimPassages claim={claim} message={message} decisionHref={decisionHref} />
         </div>;
       })}
       {claims.filter(claim => !shown.has(claim)).map(claim =>
         <ClaimPassages key={claim.id} claim={claim} message={message} decisionHref={decisionHref} />
       )}
+      {omittedCount > 0 ? (
+        <details className="assistant-omitted-claims">
+          <summary>{omittedCount} generated {omittedCount === 1 ? "claim was" : "claims were"} left out after evidence checks</summary>
+          <ul>
+            {omitted.map(line => <li key={line.text}>{line.count > 1 ? `${line.count} claims: ` : ""}{line.text}</li>)}
+          </ul>
+          <p>Claims that fail a check are not shown. Ask again, or read the retrieved decisions, if the answer seems incomplete.</p>
+        </details>
+      ) : null}
       {message.evidenceStatus === "unverified_claims" ? (
         <small>Check the answer against the quoted passages.</small>
       ) : null}

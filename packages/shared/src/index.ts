@@ -636,8 +636,13 @@ export const assistantChatResponseSchema = z.object({
   scopeLabel: z.string(),
   model: z.string(),
   retrievedCount: z.number().int().nonnegative(),
-  fallbackReason: z.string().nullable().default(null)
+  fallbackReason: z.string().nullable().default(null),
+  /** Generated claims the evidence checks left out, counted by the check that failed. Their text is never returned. */
+  omittedClaims: z.array(z.object({ reason: z.string().max(64), count: z.number().int().positive() })).max(16).default([])
 });
+
+/** The sentence the answer text carries when evidence checks left generated claims out. */
+export const assistantOmittedClaimsNote = "Some generated claims were omitted after evidence checks.";
 
 export const draftSectionSchema = z.object({
   id: z.string(),

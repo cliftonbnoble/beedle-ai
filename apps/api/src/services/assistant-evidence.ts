@@ -87,11 +87,21 @@ export function assistantAdjudicatedOutcomes(text:string,order=false) {
  return outcomes;
 }
 
+/**
+ * True when an excerpt begins inside a sentence: after an ellipsis, at a comma or closing bracket, or at a lowercase
+ * word that is not a list marker ("i)", "a."). Its first "sentence" is then the tail of one, not a sentence.
+ */
+export function startsMidSentence(text:string) {
+ const value=text.trimStart();
+ return /^(?:…|\.{3})/u.test(value) || /^[,;:)\]]/.test(value) || (/^[a-z]/.test(value) && !/^[a-z]{1,4}[.)]\s/.test(value));
+}
+
 export function assistantQuoteChoices(evidence:AssistantEvidence[]):AssistantQuoteChoice[] {
  return evidence.flatMap(source=>{
   // Keep decimals and section numbers inside their sentence. Attach short
   // fragments to a neighbor so each source word only travels to the model once.
-  const sentences=completeAssistantSentences(source.text);
+  // A quotation is offered as a complete sentence, so the tail of one at the start of the excerpt is left out.
+  const sentences=completeAssistantSentences(source.text).filter(sentence=>sentence.start>0 || !startsMidSentence(source.text));
   const spans:string[]=[];
   let pending='';
   for(const sentence of sentences){
@@ -121,6 +131,7 @@ export function validateAssistantQuoteClaims(content:string,choices:AssistantQuo
 
  const claims:AssistantChatResponse['claims']=[];
  let rejection:AssistantEvidenceError|undefined;
+ const omitted:string[]=[];
  for(const candidate of selection.claims) {
   try {
    const resolved=resolveAssistantQuoteSelections(JSON.stringify({claims:[candidate]}),choices);
@@ -129,10 +140,18 @@ export function validateAssistantQuoteClaims(content:string,choices:AssistantQuo
   } catch(error) {
    if(!(error instanceof AssistantEvidenceError))throw error;
    rejection ??= error;
+   omitted.push(error.reason);
   }
  }
  if(rejection && !claims.length)throw rejection;
- return {claims,partial:Boolean(rejection)};
+ return {claims,partial:Boolean(rejection),omittedClaims:assistantOmittedClaims(omitted)};
+}
+
+/** How many generated claims each evidence check left out, in the order the checks first failed. */
+export function assistantOmittedClaims(reasons:string[]) {
+ const counts=new Map<string,number>();
+ for(const reason of reasons)counts.set(reason,(counts.get(reason)??0)+1);
+ return [...counts].map(([reason,count])=>({reason,count}));
 }
 
 export function assistantEvidence(decisions:AssistantDecision[], onePerChunk=true):AssistantEvidence[] {

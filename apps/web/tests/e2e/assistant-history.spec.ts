@@ -78,8 +78,8 @@ test("a temporary answer limit keeps the exact passage, original and optional fo
   const source = body.citations.find((citation: { documentId: string }) => citation.documentId === exact.documentId);
 
   await expect(page.getByRole("status").filter({ hasText: "The answer service is temporarily rate limited" })).toBeVisible();
+  // The quotation is open beside its claim.
   const passage = page.locator(".assistant-claim-passages").first();
-  await passage.locator("summary").press("Enter");
   await expect(passage.locator("blockquote")).toHaveText(exact.quote);
   const jump = passage.getByRole("link", { name: "Read passage in decision" });
   expect((await jump.getAttribute("href"))?.endsWith("#" + encodeURIComponent(exact.paragraphAnchor))).toBe(true);

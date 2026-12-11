@@ -11,10 +11,19 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
         ['jurisdiction', 'Jurisdiction', 200],
         ['decisionDate', 'Decision date (optional)', 10],
     ];
+    // Every decision in the corpus so far comes from this board; the field stays editable.
+    const defaultJurisdiction = 'San Francisco Rent Board';
+    // Rent Board files are usually named after their case number ("T181894 Decision.docx", "L240642.md").
+    const caseNumber = /(?<![A-Za-z0-9])((?:AL|[TL])\d{6})(?!\d)/i;
+    function citationFromFilename(name) {
+        const match = caseNumber.exec(name);
+        return match ? match[1].toUpperCase() : '';
+    }
     const files = new Map();
     const form = document.getElementById('upload-form');
     const picker = document.getElementById('decision-file');
     const list = document.getElementById('upload-items');
+    const summary = document.getElementById('picker-summary');
     const submit = document.getElementById('submit-upload');
     let items = [];
     let busy = false;
@@ -45,11 +54,14 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
     }
     function rowControls(row) {
         const container = make('li');
+        const head = make('div');
+        head.className = 'upload-row-head';
         const name = make('h2', row.filename);
         const details = make('div');
         details.className = 'upload-details';
         for (const [key, title, size] of fields) {
             const label = make('label', title);
+            label.className = 'upload-field upload-field--' + key;
             const input = make('input');
             input.name = key;
             input.type = key === 'decisionDate' ? 'date' : 'text';
@@ -92,11 +104,17 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
         dismiss.disabled = busy;
         dismiss.addEventListener('click', () => void run(() => remove(row)));
         actions.append(dismiss);
-        container.append(name, details, state, actions);
+        const status = make('div');
+        status.className = 'upload-row-status';
+        status.append(state, actions);
+        head.append(name, status);
+        container.append(head, details);
         return container;
     }
     function render() {
         list.replaceChildren(...items.map(rowControls));
+        // The browser's own picker resets to "No file chosen" after each choice, so the queue states its size here.
+        summary.textContent = items.length ? items.length + (items.length === 1 ? ' file' : ' files') + ' in the queue' : 'No files in the queue';
         picker.disabled = busy;
         submit.disabled = busy || !items.some(canSend);
     }
@@ -146,8 +164,10 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
                 break;
             }
             items.push({ digest, filename: file.name, mime: file.type || 'application/octet-stream',
-                title: file.name.replace(/\.[^.]+$/, '').slice(0, 1000), citation: '', jurisdiction: '',
-                decisionDate: '', state: 'queued', message: 'Ready for document details.', slot: null });
+                title: file.name.replace(/\.[^.]+$/, '').slice(0, 1000), citation: citationFromFilename(file.name),
+                jurisdiction: defaultJurisdiction,
+                decisionDate: '', state: 'queued', slot: null,
+                message: caseNumber.test(file.name) ? 'Details filled from the file name. Check them before sending.' : 'Add the citation or case number.' });
             files.set(digest, file);
         }
         save();

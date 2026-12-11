@@ -393,7 +393,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           retrievalContext:response.retrievalContext,
           citations: response.citations, claims: response.claims, retrievedSources: response.retrievedSources, evidenceStatus: response.evidenceStatus,assessmentVersion:response.assessmentVersion,
           evidenceCapturedAt: response.evidenceCapturedAt,evidenceCorpusRevision: response.evidenceCorpusRevision,
-          model: response.model,fallbackReason:response.fallbackReason,
+          model: response.model,fallbackReason:response.fallbackReason,omittedClaims:response.omittedClaims,
           scopeLabel: response.scopeLabel,
           query: response.retrievalContext?.query || boundAssistantRetrievalQuery(trimmed).query,
           indexCodes: thread.indexCodes,
@@ -810,9 +810,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
 
         .assistant-stage.is-empty {
           grid-template-rows: minmax(0, 1fr) auto;
-          background:
-            radial-gradient(circle at 50% 0%, rgba(62, 99, 221, 0.06) 0%, transparent 55%),
-            var(--panel);
+          background: var(--panel);
         }
 
         .assistant-scroller {
@@ -823,7 +821,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           align-items: stretch;
           gap: 0.95rem;
           overflow-wrap: anywhere;
-          background: linear-gradient(180deg, rgba(246, 244, 238, 0.58) 0%, rgba(255, 254, 251, 0.96) 100%);
+          background: var(--panel);
         }
 
         .assistant-interrupted-banner {
@@ -858,7 +856,6 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           border: 1px solid var(--border-strong);
           background: var(--panel);
           padding: 1.05rem 1.2rem;
-          box-shadow: 0 10px 28px rgba(18, 26, 47, 0.055);
         }
 
         .assistant-bubble--user {
@@ -866,10 +863,9 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           max-width: min(100%, 42rem);
           border-radius: 20px 20px 6px 20px;
           border: 1px solid rgba(43, 63, 143, 0.16);
-          background: linear-gradient(135deg, #2b3f8f 0%, #3652ba 100%);
+          background: var(--accent);
           color: white;
           padding: 0.68rem 1rem 0.76rem;
-          box-shadow: 0 10px 24px rgba(43, 63, 143, 0.18);
         }
 
         .assistant-bubble__head {
@@ -1084,8 +1080,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           display: grid;
           place-items: center;
           color: white;
-          background: linear-gradient(180deg, var(--accent) 0%, var(--accent-strong) 100%);
-          box-shadow: 0 12px 26px rgba(43, 63, 143, 0.24);
+          background: var(--accent);
           margin-bottom: 0.2rem;
         }
 
@@ -1120,17 +1115,16 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           display: flex;
           align-items: flex-end;
           gap: 0.65rem;
-          border: 1px solid rgba(43, 63, 143, 0.16);
+          border: 1px solid var(--border-control);
           border-radius: 18px;
           background: #ffffff;
-          box-shadow: 0 14px 36px rgba(18, 26, 47, 0.08);
           padding: 0.5rem 0.55rem 0.5rem 0.85rem;
           transition: border-color 140ms ease, box-shadow 140ms ease;
         }
 
         .assistant-composer-box:focus-within {
           border-color: var(--accent-strong);
-          box-shadow: 0 0 0 3px rgba(62, 99, 221, 0.14), 0 16px 38px rgba(18, 26, 47, 0.09);
+          box-shadow: 0 0 0 3px rgba(62, 99, 221, 0.14);
         }
 
         .assistant-composer-input {
@@ -1167,15 +1161,13 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         }
 
         .assistant-send-btn.is-ready {
-          background: linear-gradient(180deg, var(--accent) 0%, var(--accent-strong) 100%);
+          background: var(--accent);
           color: white;
           cursor: pointer;
-          box-shadow: 0 10px 20px rgba(43, 63, 143, 0.26);
         }
 
         .assistant-send-btn.is-ready:hover {
-          transform: translateY(-1px);
-          box-shadow: 0 12px 24px rgba(43, 63, 143, 0.32);
+          background: var(--accent-ink);
         }
 
         .assistant-examples {
@@ -1318,18 +1310,61 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
 
         :global(.assistant-claim-passages) {
           margin-top: 0.35rem;
+          min-width: 0;
         }
 
-        :global(.assistant-claim-passages summary) {
+        :global(.assistant-claim-passages__label) {
+          margin: 0;
+          color: var(--accent-ink);
+          font-size: 0.78rem;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          white-space: normal;
+        }
+
+        /* A claim and its quotation side by side when the answer is wide enough, stacked otherwise. */
+        :global(.assistant-answer) {
+          container-type: inline-size;
+        }
+
+        @container (min-width: 44rem) {
+          :global(.assistant-answer-paragraph.has-quote) {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+            gap: 1.1rem;
+            align-items: start;
+          }
+
+          :global(.assistant-answer-paragraph.has-quote .assistant-claim-passages) {
+            margin-top: 0;
+          }
+        }
+
+        :global(.assistant-omitted-claims) {
+          margin: 0.4rem 0 0.6rem;
+          padding: 0.55rem 0.8rem;
+          border: 1px solid var(--border-strong);
+          border-radius: 10px;
+          font-size: 0.88rem;
+          line-height: 1.5;
+        }
+
+        :global(.assistant-omitted-claims summary) {
           width: fit-content;
           cursor: pointer;
-          color: var(--accent);
-          font-size: 0.83rem;
-          font-weight: 700;
-          padding: 0.2rem 0.55rem;
-          border-radius: 999px;
-          background: rgba(43, 63, 143, 0.07);
-          border: 1px solid rgba(43, 63, 143, 0.14);
+          font-weight: 650;
+          color: var(--ink);
+        }
+
+        :global(.assistant-omitted-claims ul) {
+          margin: 0.45rem 0 0.35rem;
+          padding-left: 1.2rem;
+        }
+
+        :global(.assistant-omitted-claims p) {
+          margin: 0;
+          color: var(--muted);
         }
 
         :global(.assistant-claim-passages figure) {
