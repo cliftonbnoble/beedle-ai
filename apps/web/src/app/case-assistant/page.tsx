@@ -3,7 +3,7 @@
 import { Suspense, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { assistantGenerationStatus, assistantChatRequestSchema, assistantContextWindow, assistantContextLimits, assistantQuestionError, boundAssistantRetrievalQuery, canonicalIndexCodeOptions } from "@beedle/shared";
 import { dedupeIndexCodeOptions } from "@/lib/ui-helpers";
-import { ArrowUp, X } from "lucide-react";
+import { ArrowUp, ExternalLink, SlidersHorizontal, X } from "lucide-react";
 import {
   acceptedChatTurns,
   createMessage,
@@ -17,6 +17,7 @@ import type { AssistantSnapshot } from "@/components/assistant-live-store";
 import { ApiError, runAssistantChat } from "@/lib/api";
 import { protectedAssistant } from "@/lib/deployment";
 import { useAssistantNavigation } from "@/lib/assistant-navigation";
+import { distinctCitedPassages } from "@/lib/citation-passages";
 import { AssistantAnswer } from "./assistant-answer";
 
 const exampleQuestions = [
@@ -25,7 +26,8 @@ const exampleQuestions = [
 ];
 
 function buildDecisionHref(documentId: string, message: ChatMessage, paragraphAnchor?: string) {
-  if (protectedAssistant) return `/ingest/assistant/decisions/${encodeURIComponent(documentId)}`;
+  const fragment = paragraphAnchor ? `#${encodeURIComponent(paragraphAnchor)}` : "";
+  if (protectedAssistant) return `/ingest/assistant/decisions/${encodeURIComponent(documentId)}${fragment}`;
   const scope = message.effectiveScope;
   const source = message.citations?.find(citation => citation.documentId === documentId)
     ?? message.retrievedSources?.find(citation => citation.documentId === documentId);
@@ -43,7 +45,6 @@ function buildDecisionHref(documentId: string, message: ChatMessage, paragraphAn
   for (const key of ["jurisdiction", "rulesSection", "ordinanceSection", "partyName", "decisionSeries", "fromDate", "toDate"] as const) {
     if (scope?.[key]) params.set(key, scope[key]);
   }
-  const fragment = paragraphAnchor ? `#${encodeURIComponent(paragraphAnchor)}` : "";
   return `/search/decision/${encodeURIComponent(documentId)}?${params.toString()}${fragment}`;
 }
 
@@ -73,15 +74,15 @@ function publicGenerationStatus(message: ChatMessage) {
 
 function thinkingDots() {
   return (
-    <span style={{ display: "inline-flex", gap: "0.28rem", alignItems: "center" }}>
+    <span style={{ display: "inline-flex", gap: "0.3rem", alignItems: "center", padding: "0.2rem 0" }}>
       {[0, 1, 2].map((index) => (
         <span
           key={index}
           style={{
-            width: "0.42rem",
-            height: "0.42rem",
+            width: "0.44rem",
+            height: "0.44rem",
             borderRadius: "999px",
-            background: "rgba(23, 77, 130, 0.45)",
+            background: "var(--accent-strong)",
             animation: `assistant-thinking 1.1s ${index * 0.12}s infinite ease-in-out`
           }}
         />
@@ -392,7 +393,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           retrievalContext:response.retrievalContext,
           citations: response.citations, claims: response.claims, retrievedSources: response.retrievedSources, evidenceStatus: response.evidenceStatus,assessmentVersion:response.assessmentVersion,
           evidenceCapturedAt: response.evidenceCapturedAt,evidenceCorpusRevision: response.evidenceCorpusRevision,
-          model: response.model,fallbackReason:response.fallbackReason,
+          model: response.model,fallbackReason:response.fallbackReason,omittedClaims:response.omittedClaims,
           scopeLabel: response.scopeLabel,
           query: response.retrievalContext?.query || boundAssistantRetrievalQuery(trimmed).query,
           indexCodes: thread.indexCodes,
@@ -420,38 +421,25 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
 
   return (
     <main className="page-shell case-assistant-layout assistant-workspace" data-assistant-surface={protectedAssistant ? "operator" : "app"}>
-      <section className="page-hero" style={{ marginBottom: "0.08rem", alignItems: "start" }}>
+      <section className="page-hero assistant-hero">
         <div>
-          <h2 className="page-title" style={{ fontSize: "clamp(1.55rem, 2.7vw, 2.1rem)" }}>Assistant</h2>
+          <p className="page-eyebrow">Corpus Research</p>
+          <h1 className="page-title assistant-hero__title">Assistant</h1>
         </div>
+        <p className="assistant-hero__note">Grounded answers with direct passage citations from published decisions</p>
       </section>
 
       <section
-        className="card"
-        style={{
-          padding: 0,
-          overflow: "hidden",
-          minHeight: 0,
-          height: "100%",
-          display: "grid",
-          gridTemplateRows: isEmpty ? "auto minmax(0, 1fr)" : "minmax(0, 1fr) auto auto"
-        }}
+        className={`card assistant-stage${isEmpty ? " is-empty" : ""}`}
       >
         <div
           ref={scrollerRef}
+          className="assistant-scroller"
           style={{
-            overflowY: "auto",
-            minHeight: 0,
-            padding: "0.22rem 0.52rem 0.02rem",
-            display: isEmpty ? "none" : "flex",
-            flexDirection: "column",
-            alignItems: "stretch",
-            gap: "0.42rem",
-            overflowWrap: "anywhere",
-            background: "linear-gradient(180deg, rgba(246, 248, 251, 0.72), rgba(255, 255, 255, 0.98))"
+            display: isEmpty ? "none" : "flex"
           }}
         >
-          {activeThread?.interrupted?<p role="status">A response was pending when this chat was saved. Only its original tab can finish that request. Restate the question if that tab was closed.</p>:null}
+          {activeThread?.interrupted?<p role="status" className="assistant-interrupted-banner">A response was pending when this chat was saved. Only its original tab can finish that request. Restate the question if that tab was closed.</p>:null}
           {messages.map((message) => {
             const isAssistant = message.role === "assistant";
             const isStreaming = message.streaming && streamingState?.messageId === message.id;
@@ -469,34 +457,17 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
             return (
               <div
                 key={message.id}
-                style={{
-                  display: "grid",
-                  justifyItems: isAssistant ? "start" : "end"
-                }}
+                className={`assistant-turn${isAssistant ? " is-assistant" : " is-user"}`}
               >
                 <article
-                  style={{
-                    width: isAssistant ? "min(100%, 56rem)" : "fit-content",
-                    maxWidth: isAssistant ? "100%" : "min(100%, 42rem)",
-                    borderRadius: isAssistant ? "18px 18px 18px 8px" : "18px 18px 8px 18px",
-                    border: isAssistant ? "1px solid rgba(24, 38, 56, 0.08)" : "1px solid rgba(20, 93, 160, 0.12)",
-                    background: isAssistant ? "white" : "rgba(20, 93, 160, 0.09)",
-                    padding: isAssistant ? "0.82rem 0.95rem" : "0.42rem 0.72rem 0.5rem",
-                    boxShadow: isAssistant ? "0 10px 24px rgba(24, 38, 56, 0.05)" : "none"
-                  }}
+                  className={`assistant-bubble${isAssistant ? " assistant-bubble--assistant" : " assistant-bubble--user"}`}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: "0.55rem", marginBottom: isAssistant ? "0.36rem" : "0.08rem", alignItems: "center", flexWrap: "wrap" }}>
-                    <strong
-                      style={{
-                        fontSize: isAssistant ? "0.79rem" : "0.72rem",
-                        letterSpacing: isAssistant ? "0.02em" : "0.08em",
-                        color: isAssistant ? "#174d82" : "var(--muted)"
-                      }}
-                    >
+                  <div className="assistant-bubble__head">
+                    <strong className="assistant-bubble__role">
                       {isAssistant ? "ASSISTANT" : "YOU"}
                     </strong>
                     {isAssistant && message.scopeLabel ? (
-                      <span style={{ color: "var(--muted)", fontSize: "0.76rem" }}>{message.scopeLabel}</span>
+                      <span className="assistant-bubble__scope">{message.scopeLabel}</span>
                     ) : null}
                   </div>
 
@@ -505,22 +476,22 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                     <AssistantAnswer message={message} decisionHref={(id, anchor) => buildDecisionHref(id, message, anchor)} />
                   ) : (
                     <div role={completed && failedAssistantRequest(message) ? "alert" : undefined}
-                      style={{ whiteSpace: "pre-wrap", lineHeight: 1.68, fontSize: isAssistant ? "0.98rem" : "0.95rem" }}>
+                      className="assistant-bubble__body">
                       {message.pending ? <span role="status" aria-label="Finding decisions">{thinkingDots()}</span> : renderedContent}
                       {isStreaming ? <span className="assistant-stream-cursor" /> : null}
                     </div>
                   )}
                   {isAssistant && !message.pending && !message.streaming && message.assessmentVersion!=="claims-1" ? (
-                    <p>Saved legacy response. Its claims and source links were not checked by the current evidence checks.</p>
+                    <p className="assistant-meta-note">Saved legacy response. Its claims and source links were not checked by the current evidence checks.</p>
                   ):null}
                   {isAssistant && !message.pending && !message.streaming && message.retrievalContext?.queryTruncated ? (
-                    <details><summary>Search used a shortened question</summary>
+                    <details className="assistant-disclosure"><summary>Search used a shortened question</summary>
                       <p>The full question was retained for the answer. Restate specific issues if these search terms missed important facts.</p>
                       <p style={{whiteSpace:"pre-wrap"}}>{message.retrievalContext.query}</p>
                     </details>
                   ):null}
                   {isAssistant && !message.pending && !message.streaming && message.retrievalContext ? (
-                    <details><summary>Applied search and case scope</summary>
+                    <details className="assistant-disclosure"><summary>Applied search and case scope</summary>
                       <p>{message.scopeLabel}</p><p>Resolution: {message.retrievalContext.resolution.replaceAll("_"," ")}</p>
                       {message.retrievalContext.clarification?<p>{message.retrievalContext.clarification}</p>:<p>{message.retrievalContext.query}</p>}
                       {message.retrievalContext.scopeChanged?<p>Filters changed since the preceding answer.</p>:null}
@@ -528,61 +499,46 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                     </details>
                   ):null}
                   {protectedAssistant && completed && message.claims?.length ? (
-                    <details><summary>Claims and quoted evidence — review required</summary>
+                    <details className="assistant-disclosure"><summary>Claims and quoted evidence — review required</summary>
                       {message.evidenceCapturedAt?<p>Evidence retrieved {new Date(message.evidenceCapturedAt).toLocaleString()}. Review the current original decision before relying on this saved response.</p>:null}
                       {message.claims.map(claim=><article key={claim.id} style={{padding:"0.5rem 0"}}>
                         <p>{claim.status === "source_excerpt" ? "Retrieved excerpt; relevance requires review." : "Unverified claim; quote occurrence does not establish support."}</p>
                         <p>{claim.text}</p>
                         {claim.evidence.map(span=><blockquote key={span.evidenceId+":"+span.start+":"+span.end}>
                           <strong>{span.evidenceId} · {span.sectionLabel}</strong><p>{span.quote}</p>
-                          <a href={buildDecisionHref(span.documentId, message)} target="_blank" rel="noopener noreferrer">Review original decision</a>
+                          <a href={buildDecisionHref(span.documentId, message, span.paragraphAnchor)} target="_blank" rel="noopener noreferrer">Review original decision</a>
                         </blockquote>)}
                       </article>)}
                     </details>
                   ):null}
                   {isAssistant && !message.pending && !message.streaming && message.retrievedSources?.length ? (
-                    <details className="assistant-more-sources"><summary>All retrieved decisions ({message.retrievedSources.length})</summary>
-                      {message.retrievedSources.map(source=><p key={source.documentId}>
-                        <a href={buildDecisionHref(source.documentId, message)} target="_blank" rel="noopener noreferrer">{source.referenceNumber?`Case ${source.referenceNumber}: `:""}{source.title} · {source.citation}</a>
-                        <label style={{marginLeft:"0.5rem"}}><input type="checkbox" aria-label={`Focus ${source.title}`} checked={Boolean(activeThread?.selectedDocumentIds?.includes(source.documentId))}
-                          onChange={event=>setFocusedDecision(source.documentId,event.target.checked)} /> Focus this decision</label>
-                      </p>)}
+                    <details className="assistant-disclosure assistant-more-sources"><summary>All retrieved decisions ({message.retrievedSources.length})</summary>
+                      <div className="assistant-more-sources__list">
+                        {message.retrievedSources.map(source=><div key={source.documentId} className="assistant-more-sources__row">
+                          <a href={buildDecisionHref(source.documentId, message)} target="_blank" rel="noopener noreferrer">{source.referenceNumber?`Case ${source.referenceNumber}: `:""}{source.title} · {source.citation}</a>
+                          <label className="assistant-focus-check"><input type="checkbox" aria-label={`Focus ${source.title}`} checked={Boolean(activeThread?.selectedDocumentIds?.includes(source.documentId))}
+                            onChange={event=>setFocusedDecision(source.documentId,event.target.checked)} /> Focus this decision</label>
+                        </div>)}
+                      </div>
                     </details>
                   ):null}
                   {isAssistant && !message.pending && !message.streaming && message.citations && message.citations.length > 0 ? (
                     <details
                       className="assistant-citations"
-                      style={{
-                        borderTop: "1px solid rgba(24, 38, 56, 0.08)"
-                      }}
                     >
-                      <summary
-                        style={{
-                          cursor: "pointer",
-                          listStyle: "none",
-                          fontSize: "0.8rem",
-                          fontWeight: 700,
-                          letterSpacing: "0.02em",
-                          color: "var(--muted)"
-                        }}
-                      >
+                      <summary className="assistant-citations__summary">
                         {message.evidenceStatus === "retrieved_excerpts" ? "Quoted decisions" : "Cited decisions"} ({message.citations.length})
                       </summary>
-                      <div style={{ display: "grid", gap: "0.7rem", marginTop: "0.8rem" }}>
+                      <div className="assistant-citations__list">
                         {message.citations.map((citation) => (
                           <article
                             key={citation.documentId}
-                            style={{
-                              border: "1px solid rgba(24, 38, 56, 0.08)",
-                              borderRadius: "14px",
-                              padding: "0.78rem 0.86rem",
-                              background: "rgba(248, 250, 252, 0.92)"
-                            }}
+                            className="assistant-citation-card"
                           >
-                            <div style={{ display: "flex", justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
-                              <div style={{ display: "grid", gap: "0.2rem" }}>
+                            <div className="assistant-citation-card__head">
+                              <div className="assistant-citation-card__title">
                                 <strong>{citation.referenceNumber?`Case ${citation.referenceNumber}: `:""}{citation.title}</strong>
-                                <span style={{ color: "var(--muted)", fontSize: "0.84rem" }}>
+                                <span>
                                   {citation.citation} · Judge {citation.authorName || "Unknown"}
                                 </span>
                               </div>
@@ -590,28 +546,17 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
                                 href={buildDecisionHref(citation.documentId, message)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                style={{
-                                  textDecoration: "none",
-                                  color: "#174d82",
-                                  fontWeight: 700,
-                                  fontSize: "0.86rem"
-                                }}
+                                className="assistant-citation-card__link"
                               >
-                                Open Decision
+                                Open Decision <ExternalLink size={13} aria-hidden="true" />
                               </a>
                             </div>
-                            <div style={{ display: "grid", gap: "0.42rem", marginTop: "0.7rem" }}>
-                              {citation.additionalPassages?.map(passage=><p key={passage.chunkId}><strong>{passage.sectionLabel}:</strong> {passage.snippet}</p>)}
-                              {citation.primaryAuthorityPassage?.snippet ? (
-                                <p style={{ margin: 0, lineHeight: 1.55, fontSize: "0.9rem" }}>
-                                  <strong>Conclusions:</strong> {citation.primaryAuthorityPassage.snippet}
+                            <div className="assistant-citation-card__passages">
+                              {distinctCitedPassages(citation).map((passage) => (
+                                <p key={passage.key}>
+                                  <strong>{passage.label}:</strong> {passage.snippet}
                                 </p>
-                              ) : null}
-                              {citation.supportingFactPassage?.snippet ? (
-                                <p style={{ margin: 0, lineHeight: 1.55, fontSize: "0.9rem" }}>
-                                  <strong>Findings:</strong> {citation.supportingFactPassage.snippet}
-                                </p>
-                              ) : null}
+                              ))}
                             </div>
                           </article>
                         ))}
@@ -625,93 +570,71 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         </div>
 
         <div className={isEmpty ? "assistant-composer assistant-composer--start" : "assistant-composer"}>
-          {isEmpty ? <label className="assistant-composer-label" htmlFor="assistant-question">Ask a question about the decisions</label> : null}
-          {error ? (
-            <p role="alert" style={{ margin: "0 0 0.7rem", color: "#8b2a2a", fontSize: "0.9rem" }}>{error}</p>
-          ) : null}
-          {historyContext.omittedMessages>0||historyContext.legacyMessageClipped?<p>Older messages remain visible here. Restate any earlier facts needed for this question.</p>:null}
-          {showQuestionCount ? <p id="assistant-question-count" className="assistant-question-feedback">{draftLength.toLocaleString()} / {assistantContextLimits.messageChars.toLocaleString()} characters</p> : null}
-          {visibleQuestionError ? <p id="assistant-question-error" className="assistant-question-feedback assistant-question-error" role="status">{visibleQuestionError}</p> : null}
-          <form
-            onSubmit={onSubmit}
-            style={{
-              display: "flex",
-              alignItems: "flex-end",
-              gap: "0.65rem",
-              border: "1px solid rgba(24, 38, 56, 0.1)",
-              borderRadius: "18px",
-              background: "rgba(255, 255, 255, 0.98)",
-              boxShadow: "0 16px 44px rgba(24, 38, 56, 0.08)",
-              padding: "0.42rem 0.48rem 0.42rem 0.7rem"
-            }}
-          >
-            <textarea
-              ref={composerRef}
-              id="assistant-question"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  void sendMessage(draft);
-                }
-              }}
-              rows={1}
-              disabled={!activeThread}
-              placeholder={isEmpty ? undefined : "Ask a follow-up…"}
-              aria-label="Ask a question about the decisions"
-              aria-describedby={questionDescription}
-              aria-invalid={Boolean(visibleQuestionError)}
-              style={{
-                resize: "none",
-                minHeight: "1.6rem",
-                maxHeight: "8.75rem",
-                borderRadius: "12px",
-                border: "none",
-                padding: "0.35rem 0",
-                font: "inherit",
-                lineHeight: 1.5,
-                background: "transparent",
-                flex: 1,
-                minWidth: 0,
-                overflowY: composerOverflow
-              }}
-            />
-            <button
-              type="submit"
-              disabled={!canSend}
-              aria-label={loading ? "Thinking" : "Send"}
-              style={{
-                width: "2rem",
-                height: "2rem",
-                borderRadius: "999px",
-                border: "none",
-                background: canSend ? "#174d82" : "rgba(24, 38, 56, 0.12)",
-                color: "white",
-                display: "grid",
-                placeItems: "center",
-                cursor: canSend ? "pointer" : "not-allowed",
-                flex: "0 0 auto",
-                boxShadow: canSend ? "0 10px 18px rgba(23, 77, 130, 0.22)" : "none"
-              }}
+          <div className={isEmpty ? "assistant-composer__inner assistant-composer__inner--start" : "assistant-composer__inner"}>
+            {isEmpty ? (
+              <div className="assistant-welcome">
+                <label className="assistant-composer-label" htmlFor="assistant-question">Ask a question about the decisions</label>
+                <p className="assistant-welcome__copy">
+                  Ask in plain language about outcomes, remedies, evidence, or specific cases. Every answer links back to exact passages.
+                </p>
+              </div>
+            ) : null}
+            {error ? (
+              <p role="alert" className="assistant-inline-error">{error}</p>
+            ) : null}
+            {historyContext.omittedMessages>0||historyContext.legacyMessageClipped?<p className="assistant-meta-note">Older messages remain visible here. Restate any earlier facts needed for this question.</p>:null}
+            {showQuestionCount ? <p id="assistant-question-count" className="assistant-question-feedback">{draftLength.toLocaleString()} / {assistantContextLimits.messageChars.toLocaleString()} characters</p> : null}
+            {visibleQuestionError ? <p id="assistant-question-error" className="assistant-question-feedback assistant-question-error" role="status">{visibleQuestionError}</p> : null}
+            <form
+              onSubmit={onSubmit}
+              className="assistant-composer-box"
             >
-              <ArrowUp size={16} />
-            </button>
-          </form>
-          {isEmpty && !protectedAssistant ? (
-            <div className="assistant-examples" role="group" aria-label="Example questions">
-              {exampleQuestions.map(question => (
-                <button key={question} type="button" disabled={!activeThread} onClick={() => {
-                  setDraft(question);
-                  composerRef.current?.focus();
-                }}>{question}</button>
-              ))}
-            </div>
-          ) : null}
+              <textarea
+                ref={composerRef}
+                id="assistant-question"
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void sendMessage(draft);
+                  }
+                }}
+                rows={1}
+                disabled={!activeThread}
+                placeholder={isEmpty ? "e.g., What kinds of repair problems have led to rent reductions?" : "Ask a follow-up…"}
+                aria-label="Ask a question about the decisions"
+                aria-describedby={questionDescription}
+                aria-invalid={Boolean(visibleQuestionError)}
+                className="assistant-composer-input"
+                style={{ overflowY: composerOverflow }}
+              />
+              <button
+                type="submit"
+                disabled={!canSend}
+                aria-label={loading ? "Thinking" : "Send"}
+                className={`assistant-send-btn${canSend ? " is-ready" : ""}`}
+              >
+                <ArrowUp size={16} />
+              </button>
+            </form>
+            {isEmpty && !protectedAssistant ? (
+              <div className="assistant-examples" role="group" aria-label="Example questions">
+                {exampleQuestions.map(question => (
+                  <button key={question} type="button" disabled={!activeThread} onClick={() => {
+                    setDraft(question);
+                    composerRef.current?.focus();
+                  }}>
+                    {question}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
         </div>
         <div className="assistant-toolbar">
           <details className="assistant-filters">
-            <summary>Research filters{activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ""}</summary>
+            <summary><SlidersHorizontal size={13} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: "0.35rem" }} />Research filters{activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ""}</summary>
             <div className="assistant-filter-controls">
               <label className="assistant-judge-filter">Judges
                 <input aria-label="Judge filters" aria-describedby="assistant-judge-help" value={judgeFilterText} disabled={!activeThread} onChange={event=>{
@@ -845,57 +768,421 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
 
       <style jsx>{`
         .assistant-workspace {
-          margin-top: -1.32rem;
-          margin-bottom: -2.55rem;
-          height: calc(100dvh - 3.35rem);
-          min-height: 35rem;
+          margin-top: -1rem;
+          margin-bottom: -2.2rem;
+          height: calc(100dvh - 2.6rem);
+          min-height: 36rem;
           grid-template-rows: auto minmax(0, 1fr);
-          gap: 0.7rem;
+          gap: 0.75rem;
           min-width: 0;
+        }
+
+        .assistant-hero {
+          margin-bottom: 0;
+          align-items: flex-end;
+          gap: 0.5rem 1rem;
+        }
+
+        .assistant-hero__title {
+          font-size: clamp(1.6rem, 2.7vw, 2.15rem);
+        }
+
+        .assistant-hero__note {
+          margin: 0;
+          color: var(--muted);
+          font-size: 0.88rem;
+          line-height: 1.4;
+        }
+
+        .assistant-stage {
+          padding: 0;
+          overflow: hidden;
+          min-height: 0;
+          height: 100%;
+          display: grid;
+          grid-template-rows: minmax(0, 1fr) auto auto;
+          background: var(--panel);
+        }
+
+        .assistant-stage.is-empty {
+          grid-template-rows: minmax(0, 1fr) auto;
+          background: var(--panel);
+        }
+
+        .assistant-scroller {
+          overflow-y: auto;
+          min-height: 0;
+          padding: 1.15rem 1.35rem 1rem;
+          flex-direction: column;
+          align-items: stretch;
+          gap: 0.95rem;
+          overflow-wrap: anywhere;
+          background: var(--panel);
+        }
+
+        .assistant-interrupted-banner {
+          margin: 0;
+          padding: 0.75rem 0.95rem;
+          border-radius: 12px;
+          background: var(--gold-soft);
+          border: 1px solid var(--gold-border);
+          color: #6f5200;
+          font-size: 0.88rem;
+        }
+
+        .assistant-turn {
+          display: grid;
+        }
+
+        .assistant-turn.is-assistant {
+          justify-items: start;
+        }
+
+        .assistant-turn.is-user {
+          justify-items: end;
+        }
+
+        .assistant-bubble {
+          max-width: 100%;
+        }
+
+        .assistant-bubble--assistant {
+          width: min(100%, 56rem);
+          border-radius: 20px 20px 20px 6px;
+          border: 1px solid var(--border-strong);
+          background: var(--panel);
+          padding: 1.05rem 1.2rem;
+        }
+
+        .assistant-bubble--user {
+          width: fit-content;
+          max-width: min(100%, 42rem);
+          border-radius: 20px 20px 6px 20px;
+          border: 1px solid rgba(43, 63, 143, 0.16);
+          background: var(--accent);
+          color: white;
+          padding: 0.68rem 1rem 0.76rem;
+        }
+
+        .assistant-bubble__head {
+          display: flex;
+          justify-content: space-between;
+          gap: 0.55rem;
+          align-items: center;
+          flex-wrap: wrap;
+          margin-bottom: 0.42rem;
+        }
+
+        .assistant-bubble--user .assistant-bubble__head {
+          margin-bottom: 0.18rem;
+        }
+
+        .assistant-bubble__role {
+          font-size: 0.72rem;
+          font-weight: 800;
+          letter-spacing: 0.1em;
+          color: var(--accent);
+        }
+
+        .assistant-bubble--user .assistant-bubble__role {
+          color: rgba(255, 255, 255, 0.8);
+        }
+
+        .assistant-bubble__scope {
+          color: var(--muted);
+          font-size: 0.74rem;
+          padding: 0.16rem 0.52rem;
+          border-radius: 999px;
+          background: rgba(24, 32, 51, 0.045);
+          border: 1px solid var(--border);
+        }
+
+        .assistant-bubble__body {
+          white-space: pre-wrap;
+          line-height: 1.68;
+          font-size: 0.97rem;
+        }
+
+        .assistant-bubble--user .assistant-bubble__body {
+          color: white;
+          font-size: 0.95rem;
+        }
+
+        .assistant-meta-note {
+          margin: 0.6rem 0 0;
+          color: var(--muted);
+          font-size: 0.82rem;
+        }
+
+        .assistant-disclosure {
+          margin-top: 0.65rem;
+          padding: 0.55rem 0.75rem;
+          border-radius: 12px;
+          border: 1px solid var(--border);
+          background: rgba(246, 244, 238, 0.55);
+          font-size: 0.86rem;
+        }
+
+        .assistant-disclosure summary {
+          cursor: pointer;
+          font-size: 0.8rem;
+          font-weight: 700;
+          color: var(--muted);
+        }
+
+        .assistant-disclosure p {
+          margin: 0.4rem 0 0;
+          font-size: 0.84rem;
+        }
+
+        .assistant-more-sources__list {
+          display: grid;
+          gap: 0.45rem;
+          margin-top: 0.55rem;
+        }
+
+        .assistant-more-sources__row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.65rem;
+          flex-wrap: wrap;
+          padding: 0.45rem 0.55rem;
+          border-radius: 9px;
+          background: var(--panel);
+          border: 1px solid var(--border);
+        }
+
+        .assistant-focus-check {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.35rem;
+          font-size: 0.78rem;
+          font-weight: 600;
+          color: var(--muted);
+          cursor: pointer;
+          white-space: nowrap;
+        }
+
+        .assistant-citations__summary {
+          cursor: pointer;
+          font-size: 0.81rem;
+          font-weight: 700;
+          letter-spacing: 0.02em;
+          color: var(--accent-ink);
+        }
+
+        .assistant-citations__list {
+          display: grid;
+          gap: 0.7rem;
+          margin-top: 0.75rem;
+        }
+
+        .assistant-citation-card {
+          border: 1px solid var(--border-strong);
+          border-radius: 14px;
+          padding: 0.85rem 0.95rem;
+          background: rgba(246, 244, 238, 0.55);
+        }
+
+        .assistant-citation-card__head {
+          display: flex;
+          justify-content: space-between;
+          gap: 0.75rem;
+          flex-wrap: wrap;
+          align-items: center;
+        }
+
+        .assistant-citation-card__title {
+          display: grid;
+          gap: 0.18rem;
+        }
+
+        .assistant-citation-card__title span {
+          color: var(--muted);
+          font-size: 0.83rem;
+        }
+
+        .assistant-citation-card__link {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.3rem;
+          text-decoration: none;
+          color: var(--accent);
+          font-weight: 700;
+          font-size: 0.84rem;
+          padding: 0.32rem 0.62rem;
+          border-radius: 999px;
+          background: rgba(43, 63, 143, 0.08);
+          border: 1px solid rgba(43, 63, 143, 0.16);
+        }
+
+        .assistant-citation-card__link:hover {
+          background: rgba(43, 63, 143, 0.14);
+          text-decoration: none;
+        }
+
+        .assistant-citation-card__passages {
+          display: grid;
+          gap: 0.45rem;
+          margin-top: 0.7rem;
+        }
+
+        .assistant-citation-card__passages p {
+          margin: 0;
+          line-height: 1.56;
+          font-size: 0.89rem;
+          color: var(--ink);
         }
 
         .assistant-composer {
           border-top: 1px solid var(--border);
-          background: var(--surface, white);
-          padding: 0.55rem 0.65rem;
+          background: var(--panel);
+          padding: 0.72rem 1rem;
           min-width: 0;
         }
 
         .assistant-composer--start {
           border-top: 0;
-          padding: clamp(0.7rem, 2.4vw, 1.65rem);
+          background: transparent;
+          display: grid;
+          align-content: center;
+          justify-items: center;
+          padding: clamp(1rem, 3vw, 2.25rem) clamp(0.85rem, 2.5vw, 1.75rem);
+          overflow-y: auto;
+        }
+
+        .assistant-composer__inner {
+          width: 100%;
+          margin: 0 auto;
+        }
+
+        .assistant-composer__inner--start {
+          width: min(46rem, 100%);
+        }
+
+        .assistant-welcome {
+          display: grid;
+          justify-items: center;
+          text-align: center;
+          gap: 0.42rem;
+          margin-bottom: 1.15rem;
         }
 
         .assistant-composer-label {
           display: block;
-          font-weight: 700;
-          font-size: clamp(1rem, 2.2vw, 1.25rem);
-          margin-bottom: 0.65rem;
+          font-weight: 800;
+          font-size: clamp(1.18rem, 2.4vw, 1.5rem);
+          letter-spacing: -0.02em;
+          color: var(--ink);
+          margin: 0;
+        }
+
+        .assistant-welcome__copy {
+          margin: 0;
+          max-width: 34rem;
+          color: var(--muted);
+          font-size: 0.92rem;
+          line-height: 1.5;
+        }
+
+        .assistant-inline-error {
+          margin: 0 0 0.65rem;
+          padding: 0.55rem 0.75rem;
+          border-radius: 10px;
+          background: rgba(196, 73, 73, 0.08);
+          border: 1px solid rgba(196, 73, 73, 0.2);
+          color: #8b2a2a;
+          font-size: 0.88rem;
+        }
+
+        .assistant-composer-box {
+          display: flex;
+          align-items: flex-end;
+          gap: 0.65rem;
+          border: 1px solid var(--border-control);
+          border-radius: 18px;
+          background: #ffffff;
+          padding: 0.5rem 0.55rem 0.5rem 0.85rem;
+          transition: border-color 140ms ease, box-shadow 140ms ease;
+        }
+
+        .assistant-composer-box:focus-within {
+          border-color: var(--accent-strong);
+          box-shadow: 0 0 0 3px rgba(62, 99, 221, 0.14);
+        }
+
+        .assistant-composer-input {
+          resize: none;
+          min-height: 1.6rem;
+          max-height: 8.75rem;
+          border-radius: 10px;
+          border: none;
+          padding: 0.35rem 0;
+          font: inherit;
+          line-height: 1.5;
+          background: transparent;
+          color: var(--ink);
+          flex: 1;
+          min-width: 0;
+        }
+
+        .assistant-composer-input::placeholder {
+          color: #7c8598;
+        }
+
+        .assistant-send-btn {
+          width: 2.2rem;
+          height: 2.2rem;
+          border-radius: 12px;
+          border: none;
+          background: rgba(24, 32, 51, 0.1);
+          color: rgba(24, 32, 51, 0.45);
+          display: grid;
+          place-items: center;
+          cursor: not-allowed;
+          flex: 0 0 auto;
+          transition: transform 140ms ease, box-shadow 140ms ease, background 140ms ease;
+        }
+
+        .assistant-send-btn.is-ready {
+          background: var(--accent);
+          color: white;
+          cursor: pointer;
+        }
+
+        .assistant-send-btn.is-ready:hover {
+          background: var(--accent-ink);
         }
 
         .assistant-examples {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 0.45rem;
-          margin-top: 0.7rem;
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 0.6rem;
+          margin-top: 0.9rem;
         }
 
         .assistant-examples button {
           appearance: none;
+          display: block;
           max-width: 100%;
-          color: #174d82;
-          background: #f6f9fc;
+          color: var(--accent-ink);
+          background: transparent;
           border: 1px solid var(--border-strong);
-          border-radius: 0.6rem;
-          padding: 0.46rem 0.65rem;
+          border-radius: 10px;
+          padding: 0.68rem 0.85rem;
           font: inherit;
-          font-size: 0.86rem;
+          font-size: 0.85rem;
+          font-weight: 550;
+          line-height: 1.42;
           text-align: left;
           cursor: pointer;
+          transition: background 140ms ease, border-color 140ms ease;
         }
 
         .assistant-examples button:hover {
-          background: #eaf2fa;
+          background: var(--accent-tint);
+          border-color: var(--accent);
         }
 
         .assistant-toolbar {
@@ -904,8 +1191,9 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           align-content: start;
           align-items: start;
           gap: 0.35rem 0.65rem;
-          padding: 0.4rem 0.65rem;
+          padding: 0.55rem 0.95rem;
           border-top: 1px solid var(--border);
+          background: rgba(246, 244, 238, 0.56);
           overflow: auto;
         }
 
@@ -936,7 +1224,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         }
 
         .assistant-active-filters li button {
-          color: #174d82;
+          color: var(--accent);
           flex: 0 0 auto;
           width: 1.5rem;
           height: 1.5rem;
@@ -947,7 +1235,7 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         .assistant-default-scope {
           grid-column: 1 / -1;
           color: var(--muted);
-          font-size: 0.8rem;
+          font-size: 0.79rem;
         }
 
         .assistant-index-dialog {
@@ -965,8 +1253,13 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         }
 
         .assistant-generation-status {
-          margin: 0.4rem 0 0.75rem;
-          font-size: 0.88rem;
+          margin: 0.35rem 0 0.75rem;
+          padding: 0.55rem 0.75rem;
+          border-radius: 10px;
+          background: var(--gold-soft);
+          border: 1px solid var(--gold-border);
+          color: #6f5200;
+          font-size: 0.86rem;
         }
 
         .assistant-more-sources summary {
@@ -977,61 +1270,123 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         }
 
         :global(.assistant-answer) {
-          line-height: 1.68;
+          line-height: 1.7;
         }
 
         :global(.assistant-answer-paragraph) {
-          margin-bottom: 0.55rem;
+          margin-bottom: 0.65rem;
           white-space: pre-wrap;
         }
 
         :global(.assistant-answer small) {
+          display: block;
+          margin-top: 0.5rem;
           color: var(--muted);
         }
 
-        :global(.assistant-claim-passages summary) {
+        :global(.assistant-claim-passages) {
+          margin-top: 0.35rem;
+          min-width: 0;
+        }
+
+        :global(.assistant-claim-passages__label) {
+          margin: 0;
+          color: var(--accent-ink);
+          font-size: 0.78rem;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          white-space: normal;
+        }
+
+        /* A claim and its quotation side by side when the answer is wide enough, stacked otherwise. */
+        :global(.assistant-answer) {
+          container-type: inline-size;
+        }
+
+        @container (min-width: 44rem) {
+          :global(.assistant-answer-paragraph.has-quote) {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+            gap: 1.1rem;
+            align-items: start;
+          }
+
+          :global(.assistant-answer-paragraph.has-quote .assistant-claim-passages) {
+            margin-top: 0;
+          }
+        }
+
+        :global(.assistant-omitted-claims) {
+          margin: 0.4rem 0 0.6rem;
+          padding: 0.55rem 0.8rem;
+          border: 1px solid var(--border-strong);
+          border-radius: 10px;
+          font-size: 0.88rem;
+          line-height: 1.5;
+        }
+
+        :global(.assistant-omitted-claims summary) {
           width: fit-content;
           cursor: pointer;
-          color: #174d82;
-          font-size: 0.85rem;
-          font-weight: 700;
+          font-weight: 650;
+          color: var(--ink);
+        }
+
+        :global(.assistant-omitted-claims ul) {
+          margin: 0.45rem 0 0.35rem;
+          padding-left: 1.2rem;
+        }
+
+        :global(.assistant-omitted-claims p) {
+          margin: 0;
+          color: var(--muted);
         }
 
         :global(.assistant-claim-passages figure) {
-          margin: 0.25rem 0 0.6rem;
-          padding: 0.55rem 0.65rem;
-          background: #f6f9fc;
-          border-left: 2px solid #a8c0dc;
+          margin: 0.45rem 0 0.65rem;
+          padding: 0.75rem 0.9rem;
+          background: rgba(246, 244, 238, 0.68);
+          border: 1px solid var(--border);
+          border-left: 3px solid var(--accent-strong);
+          border-radius: 0 12px 12px 0;
           font-size: 0.88rem;
         }
 
         :global(.assistant-claim-passages figcaption) {
           font-weight: 700;
+          color: var(--accent-ink);
+          font-size: 0.84rem;
         }
 
         :global(.assistant-claim-passages blockquote) {
-          margin: 0.3rem 0;
+          margin: 0.42rem 0 0.55rem;
+          line-height: 1.62;
+          color: var(--ink);
         }
 
         :global(.assistant-claim-passages figure div) {
           display: flex;
           flex-wrap: wrap;
-          gap: 0.3rem 0.85rem;
+          gap: 0.35rem 0.9rem;
+          font-size: 0.83rem;
+          font-weight: 650;
         }
 
         .assistant-filters summary {
           width: fit-content;
           padding: 0.2rem 0;
           cursor: pointer;
-          font-size: 0.85rem;
-          font-weight: 600;
+          font-size: 0.84rem;
+          font-weight: 650;
+          color: var(--ink);
         }
 
         .assistant-save-status {
           align-self: start;
           padding: 0.24rem 0;
           color: var(--muted);
-          font-size: 0.77rem;
+          font-size: 0.76rem;
         }
 
         .assistant-storage-feedback {
@@ -1040,13 +1395,13 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
         }
 
         .assistant-filter-controls {
-          padding: 0.42rem 0.18rem;
+          padding: 0.5rem 0.18rem;
           max-height: 30dvh;
           overflow-y: auto;
           display: flex;
           flex-wrap: wrap;
           align-items: center;
-          gap: 0.45rem;
+          gap: 0.5rem;
           font-size: 0.85rem;
         }
 
@@ -1054,19 +1409,22 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           display: flex;
           align-items: center;
           flex-wrap: wrap;
-          gap: 0.35rem;
+          gap: 0.38rem;
           max-width: 100%;
+          font-weight: 600;
         }
 
         .assistant-judge-filter input {
           max-width: 100%;
           border: 1px solid var(--border-strong);
-          border-radius: 0.5rem;
-          padding: 0.26rem 0.5rem;
+          border-radius: 9px;
+          background: #fff;
+          padding: 0.32rem 0.6rem;
         }
 
         .assistant-judge-filter span {
           color: var(--muted);
+          font-weight: 400;
         }
 
         .assistant-question-feedback {
@@ -1087,6 +1445,22 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
             margin-block: 0;
             height: calc(100dvh - 19rem);
             min-height: 22rem;
+          }
+
+          .assistant-hero__note {
+            display: none;
+          }
+
+          .assistant-examples {
+            grid-template-columns: 1fr;
+          }
+
+          .assistant-welcome {
+            margin-bottom: 0.75rem;
+          }
+
+          .assistant-welcome__copy {
+            display: none;
           }
         }
 
@@ -1123,18 +1497,19 @@ function AssistantThreadView({ chatStore, activeThread, initialDraft, onDraftCha
           margin-left: 0.08rem;
           vertical-align: -0.18em;
           border-radius: 2px;
-          background: rgba(23, 77, 130, 0.55);
+          background: var(--accent-strong);
           animation: assistant-cursor 0.9s infinite ease-in-out;
         }
 
         :global(.assistant-citations) {
-          margin-top: 0.5rem;
-          padding-top: 0.45rem;
+          margin-top: 0.65rem;
+          padding-top: 0.6rem;
+          border-top: 1px solid var(--border);
         }
 
         :global(.assistant-citations[open]) {
-          margin-top: 0.8rem;
-          padding-top: 0.72rem;
+          margin-top: 0.85rem;
+          padding-top: 0.75rem;
         }
       `}</style>
     </main>

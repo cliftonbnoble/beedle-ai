@@ -51,7 +51,7 @@ export function buildLexicalRankExpr(
 
 function normalizedWholeWordExpr(expr: string): string {
   return `(' ' || lower(
-    replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(coalesce(${expr}, ''), char(10), ' '), char(13), ' '), '.', ' '), ',', ' '), ';', ' '), ':', ' '), '(', ' '), ')', ' '), '-', ' '), '/', ' ')
+    replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(coalesce(${expr}, ''), char(10), ' '), char(13), ' '), char(9), ' '), '.', ' '), ',', ' '), ';', ' '), ':', ' '), '(', ' '), ')', ' '), '-', ' '), '/', ' '), '"', ' '), '''', ' '), '’', ' '), '?', ' '), '!', ' '), '[', ' '), ']', ' ')
   ) || ' ')`;
 }
 

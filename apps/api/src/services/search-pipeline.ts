@@ -398,6 +398,7 @@ export async function runSearchInternal(
         docFrequencies.size > 0
           ? ladderGroups
               .map((group, position) => ({ group, position, df: docFrequencies.get(group[0] ?? "") ?? 0 }))
+              .filter((entry) => entry.df > 0)
               .sort((a, b) => a.df - b.df || a.position - b.position)
           : null;
       for (const keepGroups of [4, 3, 2]) {
@@ -406,7 +407,7 @@ export async function runSearchInternal(
         // NL benchmark was tuned and eval-verified against — DF-reordering those tiers measurably
         // starved it of a judged doc.
         const relaxedFtsQuery =
-          keepGroups === 2 && rarityRankedGroups && ladderGroups.length > keepGroups
+          keepGroups === 2 && rarityRankedGroups && rarityRankedGroups.length >= keepGroups && ladderGroups.length > keepGroups
             ? andOfGroupsFtsQuery(
                 rarityRankedGroups
                   .slice(0, keepGroups)
@@ -450,11 +451,14 @@ export async function runSearchInternal(
       }
     }
   }
-  if(!skipLexicalForVectorFirstIssueSearch && literalQuotedSpans.length===0) {
-    const indexedRows=await indexedLexicalSearch(env,where,params,keywordTermsOverride?.length?keywordTermsOverride:[effectiveQuery],recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch});
+  const phraseFtsRowCount = lexicalRows.length;
+  const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
+  const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
+  if(!skipLexicalForVectorFirstIssueSearch && literalQuotedSpans.length===0 && hasIndexedTrigramTerm) {
+    const indexedRows=await indexedLexicalSearch(env,where,params,indexedLexicalTerms,recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch});
     const seen=new Set(lexicalRows.map(row=>row.chunkId));
     lexicalRows=[...lexicalRows,...indexedRows.filter(row=>!seen.has(row.chunkId))];
-  } else if(!skipLexicalForVectorFirstIssueSearch && lexicalRows.length===0) {
+  } else if(!skipLexicalForVectorFirstIssueSearch && lexicalRows.length===0 && hasIndexedTrigramTerm) {
     lexicalRows=await lexicalSearch(env,where,params,retrievalQuery,recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch,termsOverride:keywordTermsOverride});
   }
   lexicalRowCount = lexicalRows.length;
@@ -464,7 +468,7 @@ export async function runSearchInternal(
   const vectorSearchStartedAt = Date.now();
   const phraseFtsHasEnoughEvidence =
     phraseFtsEligible &&
-    lexicalRows.length >= Math.min(Math.max(parsed.limit, 8), 18) &&
+    phraseFtsRowCount >= Math.min(Math.max(parsed.limit, 8), 18) &&
     !activeStructuredKinds.length;
   // Quoted queries are literal intent: every result must actually contain the quoted spans, and the
   // literal FTS arm is the complete answer set for that. Vector neighbors are topical look-alikes
@@ -1134,7 +1138,7 @@ export async function runSearchInternal(
       : /\b(?:rodent|rodents|rat|rats|mouse|mice)\b/.test(queryDerived.normalizedQuery) && requestedCodes.includes("G76")
         ? "rodent infestation"
         : "";
-  const relaxedLegacyPestParsed = legacyPestSeedQuery && !parsed.filters.indexCodeOperator
+  const relaxedLegacyPestParsed = legacyPestSeedQuery && useSoftIndexCodeScope
     ? { ...parsed, filters: { ...parsed.filters, indexCodes: [] } }
     : null;
   const relaxedLegacyPestScope = relaxedLegacyPestParsed
@@ -1181,7 +1185,7 @@ export async function runSearchInternal(
                   (diagnostics.vectorScore > 0 ||
                     diagnostics.lexicalScore >= 0.12 ||
                     diagnostics.sectionBoost >= 0.1 ||
-                    /\b(?:reasonable accommodation|service animal|support animal|emotional support animal|assistance animal\b)/.test(
+                    /\b(?:reasonable accommodation|service animal|support animal|emotional support animal|assistance animal)\b/.test(
                       normalizedText
                     ))
                 );
@@ -1402,7 +1406,8 @@ export async function runSearchInternal(
   if (literalSpanChunkTextByDocument.size > 0) {
     decisionScopeDocumentIds = decisionScopeDocumentIds.filter((documentId) => literalSpanChunkTextByDocument.has(documentId));
   }
-  if (!bypassScopedKeywordRecall && recallConfig.fallbackDocumentLimit > 0 && literalSpanChunkTextByDocument.size === 0) {
+  const useMergedOnlyDecisionScope = recallConfig.issueGuidedSearch || queryType === "keyword";
+  if (!useMergedOnlyDecisionScope && !bypassScopedKeywordRecall && recallConfig.fallbackDocumentLimit > 0 && literalSpanChunkTextByDocument.size === 0) {
     const fallbackFetchStartedAt = Date.now();
     const fallbackDocumentIds = await fetchScopedDocumentIds(env, where, params, recallConfig.fallbackDocumentLimit);
     for (const documentId of fallbackDocumentIds) {
@@ -1421,7 +1426,6 @@ export async function runSearchInternal(
   const decisionScopeDocumentIdSet = new Set(decisionScopeDocumentIds);
   const decisionScopeFetchStartedAt = Date.now();
   logStage("decision_scope_fetch_start", { decisionScopeDocumentCount });
-  const useMergedOnlyDecisionScope = recallConfig.issueGuidedSearch || queryType === "keyword";
   let decisionScopeRows = useMergedOnlyDecisionScope
     ? Array.from(merged.values()).filter((row) => decisionScopeDocumentIdSet.has(row.documentId))
     : await fetchChunksByDocumentIds(env, decisionScopeDocumentIds, where, params);
@@ -1499,6 +1503,7 @@ export async function runSearchInternal(
   }
   decisionScopeChunkCount = decisionScopeMerged.size;
 
+  const preScoredByChunkId = new Map(scored.map((item) => [item.row.chunkId, item.diagnostics]));
   const decisionScopeBuildStartedAt = Date.now();
   logStage("decision_scope_build_start", { decisionScopeChunkCount });
   let decisionScoped = buildDecisionScopedCandidates(
@@ -1506,7 +1511,8 @@ export async function runSearchInternal(
     vectorScores,
     context,
     decisionScopeDocumentIds,
-    explicitJudgeFilters
+    explicitJudgeFilters,
+    { preScoredByChunkId }
   );
   const usedCombinedFilterZeroHitRecovery = decisionScoped.length === 0 && recallConfig.hasCombinedStructuredFilters;
   if (usedCombinedFilterZeroHitRecovery) {
@@ -1516,7 +1522,7 @@ export async function runSearchInternal(
       context,
       decisionScopeDocumentIds,
       explicitJudgeFilters,
-      { relaxedCombinedFilterRecovery: true }
+      { relaxedCombinedFilterRecovery: true, preScoredByChunkId }
     );
   }
 
@@ -1591,10 +1597,14 @@ export async function runSearchInternal(
     decisionLayerMap.set(documentId, buildDecisionDisplayLayers(candidates, context));
   }
   const decisionLayerChunkCache = new Map<string, ChunkRow[]>();
+  const decisionLayerFallbackLimit = Math.min(
+    60,
+    Math.max(parsed.limit + parsed.offset + 10, searchSessionPolicy.candidatePageSize * 3)
+  );
   const authorityFallbackDocumentIds = Array.from(decisionLayerMap.entries())
     .filter(([, layers]) => !isConclusionsLikeSectionLabel(layers.primaryAuthorityPassage?.sectionLabel || ""))
     .map(([documentId]) => documentId)
-    .slice(0, parsed.limit + parsed.offset + 10);
+    .slice(0, decisionLayerFallbackLimit);
   if (authorityFallbackDocumentIds.length > 0) {
     const authorityFallbackRows = await fetchAuthorityChunksByDocumentIds(
       env,
@@ -1631,7 +1641,7 @@ export async function runSearchInternal(
   const missingSupportingFactDocumentIds = Array.from(decisionLayerMap.entries())
     .filter(([, layers]) => shouldRetrySupportingFactFallback(layers, context))
     .map(([documentId]) => documentId)
-    .slice(0, parsed.limit + parsed.offset + 10);
+    .slice(0, decisionLayerFallbackLimit);
   if (missingSupportingFactDocumentIds.length > 0) {
     const supportingFactFallbackRows = await fetchSupportingFactChunksByDocumentIds(
       env,
@@ -1673,8 +1683,8 @@ export async function runSearchInternal(
     }
   }
   const decisionFirstLayerAware = orderDecisionFirst(decisionFirst, context, decisionLayerMap);
-  const diversified = diversify(decisionFirstLayerAware, context, pageWindow * 2);
-  let guarded = applyLowSignalStructuralGuard(diversified, context, pageWindow);
+  const diversified = diversify(decisionFirstLayerAware, context, searchSessionPolicy.maxResults);
+  let guarded = applyLowSignalStructuralGuard(diversified, context, searchSessionPolicy.maxResults);
   // PROD-SEARCH-01 (zero-hit contract): bge cosines never reach zero, so a query matching NOTHING
   // lexically still collects vector "neighbors" — measured in production, gibberish scores 0.505 to
   // 0.528 against effectively random decisions, while genuine semantic-only matches measure 0.64+
@@ -1691,12 +1701,14 @@ export async function runSearchInternal(
       guarded = [];
     }
   }
-  const inferredJudgeNamesByDocument = inferDocumentJudgeNames(decisionScopeRows);
+  // An inferred judge name is only shown on a result row, so only those decisions are read for one.
+  const resultDocumentIds = new Set(guarded.map(({ row }) => row.documentId));
+  const inferredJudgeNamesByDocument = inferDocumentJudgeNames(decisionScopeRows.filter((row) => resultDocumentIds.has(row.documentId)));
 
   // Revalidate the final candidate documents. Scoped-ID fast paths and a long
   // retrieval request must not retain a document whose publication was revoked.
   const eligible = new Map<string, {trusted: number; revision: number; retrievalRevision: number}>();
-  const candidateIds = Array.from(new Set(guarded.map(item => item.row.documentId)));
+  const candidateIds = Array.from(resultDocumentIds);
   for (let at = 0; at < candidateIds.length; at += 80) {
     const ids = candidateIds.slice(at, at + 80);
     const current = await env.DB.prepare(`SELECT d.id, d.document_revision as revision, d.retrieval_revision as retrievalRevision, ${trustLabelSql()} AS trusted FROM documents d
@@ -1707,7 +1719,7 @@ export async function runSearchInternal(
   // Every passage used in a result must come from the same still-current revision.
   // A switch during the multiple retrieval queries drops that document for this request.
   const changedDocuments = new Set(decisionScopeRows.filter(row => row.documentRevision !== eligible.get(row.documentId)?.revision || row.retrievalRevision !== eligible.get(row.documentId)?.retrievalRevision).map(row => row.documentId));
-  const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics }) => {
+  const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics, documentScore }) => {
     const layers = decisionLayerMap.get(row.documentId);
     const primaryAuthorityPassage = layers?.primaryAuthorityPassage;
     return {
@@ -1736,7 +1748,7 @@ export async function runSearchInternal(
       retrievalReason: diagnostics.why.slice(0, 4),
       matchedPassage: toSearchResultPassage({ row, diagnostics }, context),
       ...layers,
-      score: diagnostics.rerankScore,
+      score: documentScore ?? diagnostics.rerankScore,
       lexicalScore: diagnostics.lexicalScore,
       vectorScore: diagnostics.vectorScore,
       ...(includeDiagnostics ? { diagnostics } : {})

@@ -4,7 +4,14 @@ import { assistantContextLimits, assistantQuestionError } from "./assistant-cont
 export { assistantContextLimits, assistantQuestionError, assistantContextWindow, boundAssistantRetrievalQuery } from "./assistant-context";
 import { canonicalIndexCodeOptions } from "./index-codes";
 export { canonicalIndexCodeOptions, type CanonicalIndexCodeOption } from "./index-codes";
-export { conceptVariantsForToken, searchConceptVariantRules, searchIrregularTokenVariants, type SearchConceptVariantPurpose } from "./search-concepts";
+export {
+  conceptVariantsForToken,
+  searchConceptVariantRules,
+  searchIrregularTokenVariants,
+  SHORT_SEARCH_DOMAIN_TOKENS,
+  SHORT_SEARCH_FILLER_TOKENS,
+  type SearchConceptVariantPurpose
+} from "./search-concepts";
 
 export function knownCalendarDate(value:unknown):string|null {
  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith("0000"))return null;
@@ -629,8 +636,13 @@ export const assistantChatResponseSchema = z.object({
   scopeLabel: z.string(),
   model: z.string(),
   retrievedCount: z.number().int().nonnegative(),
-  fallbackReason: z.string().nullable().default(null)
+  fallbackReason: z.string().nullable().default(null),
+  /** Generated claims the evidence checks left out, counted by the check that failed. Their text is never returned. */
+  omittedClaims: z.array(z.object({ reason: z.string().max(64), count: z.number().int().positive() })).max(16).default([])
 });
+
+/** The sentence the answer text carries when evidence checks left generated claims out. */
+export const assistantOmittedClaimsNote = "Some generated claims were omitted after evidence checks.";
 
 export const draftSectionSchema = z.object({
   id: z.string(),

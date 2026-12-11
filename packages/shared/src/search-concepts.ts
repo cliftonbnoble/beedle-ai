@@ -32,7 +32,63 @@ export const searchIrregularTokenVariants: Record<string, string[]> = {
   supply: ["supplies"],
   supplies: ["supply"],
   allergy: ["allergies"],
-  allergies: ["allergy"]
+  allergies: ["allergy"],
+  evict: ["evicted", "evicting", "eviction", "evictions"],
+  evicted: ["evict", "evicting", "eviction", "evictions"],
+  evicting: ["evict", "evicted", "eviction", "evictions"],
+  eviction: ["evictions", "evict", "evicted", "evicting"],
+  evictions: ["eviction", "evict", "evicted", "evicting"],
+  mold: ["moldy", "mildew"],
+  moldy: ["mold", "mildew"],
+  repair: ["repairs", "repaired", "repairing"],
+  repairs: ["repair", "repaired", "repairing"],
+  repaired: ["repair", "repairs", "repairing"],
+  repairing: ["repair", "repairs", "repaired"],
+  harass: ["harasses", "harassed", "harassing", "harassment"],
+  harassed: ["harass", "harassing", "harassment"],
+  harassing: ["harass", "harassed", "harassment"],
+  harassment: ["harass", "harassed", "harassing"],
+  retaliate: ["retaliated", "retaliating", "retaliatory", "retaliation"],
+  retaliated: ["retaliate", "retaliatory", "retaliation"],
+  retaliatory: ["retaliate", "retaliated", "retaliation"],
+  retaliation: ["retaliate", "retaliated", "retaliatory"],
+  occupy: ["occupies", "occupied", "occupying", "occupancy", "occupant", "occupants"],
+  occupied: ["occupy", "occupying", "occupancy", "occupant", "occupants"],
+  occupying: ["occupy", "occupied", "occupancy"],
+  occupancy: ["occupy", "occupied", "occupying", "occupant", "occupants"],
+  habitable: ["habitability"],
+  habitability: ["habitable", "uninhabitable"],
+  uninhabitable: ["habitability"],
+  reduce: ["reduces", "reduced", "reducing", "reduction", "reductions"],
+  reduced: ["reduce", "reducing", "reduction", "reductions"],
+  reduction: ["reductions", "reduce", "reduced"],
+  reductions: ["reduction", "reduce", "reduced"],
+  terminate: ["terminated", "terminating", "termination"],
+  terminated: ["terminate", "terminating", "termination"],
+  termination: ["terminate", "terminated", "terminating"],
+  infest: ["infested", "infesting", "infestation", "infestations"],
+  infested: ["infest", "infestation", "infestations"],
+  infestation: ["infestations", "infest", "infested"],
+  infestations: ["infestation", "infest", "infested"],
+  sublet: ["sublets", "subletting", "sublease", "subtenant", "subtenants"],
+  sublease: ["subleased", "subleasing", "sublet", "subtenant", "subtenants"],
+  subtenant: ["subtenants", "sublet", "sublease"],
+  subtenants: ["subtenant", "sublet", "sublease"],
+  relocate: ["relocated", "relocating", "relocation"],
+  relocated: ["relocate", "relocation"],
+  relocation: ["relocate", "relocated"],
+  buyout: ["buyouts"],
+  buyouts: ["buyout"],
+  rat: ["rats", "rodent", "rodents"],
+  rats: ["rat", "rodent", "rodents"],
+  rodent: ["rodents", "rat", "rats", "mouse", "mice"],
+  rodents: ["rodent", "rat", "rats", "mouse", "mice"],
+  cockroach: ["cockroaches", "roach", "roaches"],
+  cockroaches: ["cockroach", "roach", "roaches"],
+  roach: ["roaches", "cockroach", "cockroaches"],
+  roaches: ["roach", "cockroach", "cockroaches"],
+  bedbug: ["bedbugs"],
+  bedbugs: ["bedbug"]
 };
 
 type SearchConceptVariantRule = {
@@ -75,12 +131,12 @@ export const searchConceptVariantRules: SearchConceptVariantRule[] = [
     highlight: ["winter", "cold", "cold weather", "minimum room temperature", "room temperature"]
   },
   {
-    pattern: /^mold$/,
-    search: ["mold", "mildew"]
+    pattern: /^moldy?$/,
+    search: ["mold", "moldy", "mildew"]
   },
   {
     pattern: /^mildew$/,
-    search: ["mildew", "mold"]
+    search: ["mildew", "mold", "moldy"]
   },
   {
     pattern: /^leak(?:s|y|ing|age)?$/,
@@ -185,6 +241,22 @@ export const searchConceptVariantRules: SearchConceptVariantRule[] = [
 function normalizeConceptToken(value: string) {
   return String(value || "").toLowerCase().replace(/\s+/g, " ").trim();
 }
+
+// Shared 3-letter domain allowlist and generic 3-letter filler denylist used by both
+// API lexical scoring and Web search highlighting so short-token policy stays identical.
+export const SHORT_SEARCH_DOMAIN_TOKENS = [
+  "act", "ada", "adu", "air", "alj", "ant", "awe", "bed", "box", "bug",
+  "car", "cat", "dbi", "dog", "dry", "fan", "fee", "fha", "gas", "gym",
+  "hoa", "hot", "hud", "key", "law", "lot", "nov", "omi", "pet", "rat",
+  "rot", "sro", "tax", "tub", "wet"
+] as const;
+
+export const SHORT_SEARCH_FILLER_TOKENS = [
+  "all", "any", "ask", "big", "day", "due", "end", "etc", "far", "few",
+  "get", "got", "let", "man", "men", "new", "now", "off", "old", "one",
+  "out", "own", "per", "put", "run", "saw", "say", "see", "set", "too",
+  "try", "two", "use", "via", "way", "yet", "you"
+] as const;
 
 export function conceptVariantsForToken(token: string, purpose: SearchConceptVariantPurpose = "search"): string[] {
   const normalized = normalizeConceptToken(token);

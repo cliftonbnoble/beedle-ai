@@ -116,6 +116,16 @@ export function assistantRefundAntecedent(previousQuestion:string|undefined,subj
     return assistantAsksForRefund(previousQuestion ?? subject);
 }
 
+// "If the landlord appealed it, what happened?": the question opens with what a named party did to "it"
+// or "them", so nothing in the question can be what the pronoun stands for. It points at the earlier answer.
+const assistantParty = '(?:landlords?|owners?|tenants?|petitioners?|respondents?|property managers?|subtenants?|occupants?|residents?|parties|board|judge|alj|hearing officer)';
+const assistantPastVerb = '(?:[a-z]+ed|paid|sent|gave|made|took|withdrew|withheld|brought|sought|lost|won|left|kept|sold|bought|built|got|did|wrote|found|held|broke|began)';
+const pastEventPronounPattern = new RegExp(
+    `^(?:(?:and|but|so)\\s+)?(?:if|when|after|once|since|because|before)\\s+the\\s+${assistantParty}\\s+(?:(?:had|has|have|never|ever|later|then|also|already)\\s+)*${assistantPastVerb}\\s+(it|them)\\b`, 'i');
+// "And the 2 cases you mentioned?" names the decisions already listed, with or without their number.
+const mentionedCasesPattern = /\b(?:the|those|these)\s+(?:(two|three|four|five|six|seven|eight|[2-8])\s+)?(?:cases|decisions|examples|rulings)\s+(?:(?:that|which)\s+)?(?:you|we)\s+(?:(?:just|already)\s+)?(?:mentioned|cited|listed|found|showed|described|discussed|referenced|named|gave|quoted|summarized)\b/i;
+const cardinalWords = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
+
 export function resolveAssistantRetrieval(question: string, filters: Filters, scopeKey: string, previous?: Previous, previousQuestion?: string): AssistantRetrievalPlan {
     const selected = filters.documentIds || [];
     const scopeChanged = Boolean(previous && previous.scopeKey !== scopeKey);
@@ -130,9 +140,10 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
     const subject = previous?.subjectQuery || historySubject;
     const base = { subjectQuery: subject, filters, scopeChanged, preserveReferences: false };
     const clarify = (message: string): AssistantRetrievalPlan => ({ ...base, query: '', queryTruncated: false, resolution: 'clarification', clarification: message });
-    const ordinal = question.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?)\s+(?:cases?|decisions?|examples?|one)\b/i)
+    const ordinal = question.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\s+(?:cases?|decisions?|examples?|one)\b/i)
         || question.match(/\b(?:case|decision|example)\s*(?:number\s*)?#?\s*([1-8])\b/i)
-        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?)\s*[?.!]*$/i);
+        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?)\s*[?.!]*$/i)
+        || question.match(/^(?:(?:what|how)\s+about\s+)?(?:#|number\s*)([1-8])\s*[?.!]*$/i);
     const ordinalWords = question.match(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th))\b/gi) || [];
     const caseNumbers = [...question.matchAll(/\b(?:case|decision|example)\s*(?:number\s*)?#?\s*([1-8])\b/gi)].map(match => match[1]);
     const ordinalNames = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth'];
@@ -143,9 +154,31 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
     const unitFollowup = assistantUnitScheduleFollowup(question);
     const refundFollowup = (assistantRefundNonpaymentFollowup(question) && (assistantAsksForRefund(question) || assistantRefundAntecedent(previousQuestion,subject)))
         || (/\b(?:this|that) (?:rent )?increase\b/i.test(question) && assistantAsksForRefund(question));
-    const singular = unitFollowup || refundFollowup || /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question)
-        || (!explicitTopic && /\b(?:it|its)\b/i.test(question) && question.split(/\s+/).length <= 14);
-    const plural = /\b(?:them|both cases|both decisions|these cases|those cases|these decisions|those decisions)\b/i.test(question);
+    const standaloneHypothetical =
+        /\b(?:what happens (?:if|when)|if|when)\s+(?:a|an|the)?\s*(?:landlords?|owners?|tenants?|petitioners?|respondents?|property managers?|subtenants?|occupants?|residents?|buildings?|units?|leases?)\b/i.test(question)
+        || /^(?:can|could|may|must|should|does|do|when (?:can|do|does|is)|how (?:does|do|can))\s+(?:a|an)\s+(?:landlords?|owners?|tenants?|subtenants?|occupants?|property managers?)\b/i.test(question);
+    const impersonalIt =
+        /\b(?:is|was|would|does|can)\s+it\s+(?:legal|lawful|possible|permissible|necessary|required|reasonable|appropriate|true|allowed|fair|valid)\s+to\b/i.test(question)
+        || /\b(?:how long does it take|what does it (?:take|mean))\b/i.test(question)
+        || (/\b(?:a|an)\s+[a-z]{3,}\b[\s\S]*\b(?:fix|repair|remediate|clean|replace|remove|restore|cure|remedy|report|ignore|pay|withhold|pass|sign|renew|terminate|cancel|evict|disclose|deliver|serve|file|mail|post)\s+it\b/i.test(question));
+    const pluralNounBeforeThem = /\b(?:tenants|landlords|owners|petitioners|respondents|occupants|residents|subtenants|neighbors|guests|children|pets|repairs|leaks|windows|pipes|notices|fees|costs|expenses|increases|reductions|passthroughs|violations|conditions|services|utilities|units|rooms|locks|rats|mice|roaches|pests|packages|rules|ordinances|clauses|charges|deposits|improvements)\b[\s\S]*\bthem\b/i.test(question);
+    const explicitSingularDeictic = /\b(?:this case|that case|the case|this decision|that decision)\b/i.test(question);
+    const pastEventPronoun = question.trim().match(pastEventPronounPattern)?.[1]?.toLowerCase();
+    const contextualItFollowup =
+        !explicitTopic
+        && (pastEventPronoun === 'it' || (!standaloneHypothetical && !impersonalIt))
+        && /\b(?:it|its)\b/i.test(question)
+        && question.split(/\s+/).length <= 12;
+    const singular = unitFollowup || refundFollowup || explicitSingularDeictic || contextualItFollowup;
+    const mentionedCases = question.match(mentionedCasesPattern);
+    const mentionedCaseWord = mentionedCases?.[1]?.toLowerCase();
+    const mentionedCaseCount = !mentionedCaseWord ? undefined : cardinalWords.includes(mentionedCaseWord) ? cardinalWords.indexOf(mentionedCaseWord) + 2 : Number(mentionedCaseWord);
+    const explicitPluralDeictic = /\b(?:both cases|both decisions|these cases|those cases|these decisions|those decisions)\b/i.test(question) || Boolean(mentionedCases);
+    const contextualThemFollowup =
+        !explicitTopic
+        && (pastEventPronoun === 'them' || (!standaloneHypothetical && !pluralNounBeforeThem))
+        && /\bthem\b/i.test(question);
+    const plural = explicitPluralDeictic || contextualThemFollowup;
     const generic = /^(?:why|how so|tell me more|more detail|continue|what happened next)[?.!\s]*$/i.test(question.trim());
     const more = (!explicitTopic || asciiLower(explicitTopic) === asciiLower(subject))
         && /\b(?:more|other|additional|another)\s+(?:cases?|decisions?|examples?)\b/i.test(question);
@@ -208,7 +241,9 @@ export function resolveAssistantRetrieval(question: string, filters: Filters, sc
     }
     if (!subject)
         return clarify('Restate the issue for this case.');
-    const residual = question.replace(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?|case|cases|decision|decisions|example|examples|one|it|its|this|that|these|those|them|both|what|how|why|about|the|did|does|was|is|and|also|tell|me|more|continue)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (mentionedCaseCount && targets.length !== mentionedCaseCount)
+        return clarify('Select the intended decisions; the preceding reference list does not identify that number of cases.');
+    const residual = question.replace(mentionedCasesPattern, ' ').replace(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|last|[1-8](?:st|nd|rd|th)?|case|cases|decision|decisions|example|examples|one|it|its|this|that|these|those|them|both|what|how|why|about|the|did|does|was|is|and|also|tell|me|more|continue)\b/gi, ' ').replace(/\s+/g, ' ').trim();
     const bounded = boundAssistantRetrievalQuery(`${residual} ${subject}`);
     const effective = { ...filters, ...(targets.length ? { documentIds: unique(targets) } : {}) };
     return { ...base, query: bounded.query, queryTruncated: bounded.truncated, filters: effective, resolution, clarification: null,

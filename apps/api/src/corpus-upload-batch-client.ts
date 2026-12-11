@@ -11,10 +11,19 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
         ['jurisdiction', 'Jurisdiction', 200],
         ['decisionDate', 'Decision date (optional)', 10],
     ];
+    // Every decision in the corpus so far comes from this board; the field stays editable.
+    const defaultJurisdiction = 'San Francisco Rent Board';
+    // Rent Board files are usually named after their case number ("T181894 Decision.docx", "L240642.md").
+    const caseNumber = /(?<![A-Za-z0-9])((?:AL|[TL])\d{6})(?!\d)/i;
+    function citationFromFilename(name) {
+        const match = caseNumber.exec(name);
+        return match ? match[1].toUpperCase() : '';
+    }
     const files = new Map();
     const form = document.getElementById('upload-form');
     const picker = document.getElementById('decision-file');
     const list = document.getElementById('upload-items');
+    const summary = document.getElementById('picker-summary');
     const submit = document.getElementById('submit-upload');
     let items = [];
     let busy = false;
@@ -45,16 +54,20 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
     }
     function rowControls(row) {
         const container = make('li');
+        const head = make('div');
+        head.className = 'upload-row-head';
         const name = make('h2', row.filename);
         const details = make('div');
         details.className = 'upload-details';
         for (const [key, title, size] of fields) {
             const label = make('label', title);
+            label.className = 'upload-field upload-field--' + key;
             const input = make('input');
             input.name = key;
             input.type = key === 'decisionDate' ? 'date' : 'text';
             input.value = row[key];
             input.maxLength = size;
+            if (key !== 'decisionDate') input.setAttribute('aria-required', 'true');
             input.disabled = busy || Boolean(row.slot);
             input.addEventListener('input', () => {
                 row[key] = input.value;
@@ -91,11 +104,17 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
         dismiss.disabled = busy;
         dismiss.addEventListener('click', () => void run(() => remove(row)));
         actions.append(dismiss);
-        container.append(name, details, state, actions);
+        const status = make('div');
+        status.className = 'upload-row-status';
+        status.append(state, actions);
+        head.append(name, status);
+        container.append(head, details);
         return container;
     }
     function render() {
         list.replaceChildren(...items.map(rowControls));
+        // The browser's own picker resets to "No file chosen" after each choice, so the queue states its size here.
+        summary.textContent = items.length ? items.length + (items.length === 1 ? ' file' : ' files') + ' in the queue' : 'No files in the queue';
         picker.disabled = busy;
         submit.disabled = busy || !items.some(canSend);
     }
@@ -114,6 +133,9 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
     }
     function read(path, options) {
         return fetchLocal(path, { signal: AbortSignal.timeout(15000), ...options });
+    }
+    async function readJsonSafe(response) {
+        try { return await response.json(); } catch { return null; }
     }
     async function addFiles(selected) {
         if (selected.length > limit) {
@@ -142,8 +164,10 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
                 break;
             }
             items.push({ digest, filename: file.name, mime: file.type || 'application/octet-stream',
-                title: file.name.replace(/\.[^.]+$/, '').slice(0, 1000), citation: '', jurisdiction: '',
-                decisionDate: '', state: 'queued', message: 'Ready for document details.', slot: null });
+                title: file.name.replace(/\.[^.]+$/, '').slice(0, 1000), citation: citationFromFilename(file.name),
+                jurisdiction: defaultJurisdiction,
+                decisionDate: '', state: 'queued', slot: null,
+                message: caseNumber.test(file.name) ? 'Details filled from the file name. Check them before sending.' : 'Add the citation or case number.' });
             files.set(digest, file);
         }
         save();
@@ -167,8 +191,8 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             return true;
         }
         if (!reply.ok) throw new Error('Receipt unavailable');
-        const receipt = await reply.json();
-        if (receipt.requestId !== row.slot.requestId) throw new Error('Receipt identity mismatch');
+        const receipt = await readJsonSafe(reply);
+        if (!receipt || receipt.requestId !== row.slot.requestId) throw new Error('Receipt identity mismatch');
         if (receipt.state === 'complete' && matchedResult(row, receipt.result)) {
             complete(row, receipt.result);
         } else if (receipt.state === 'processing') {
@@ -190,8 +214,9 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
         } else {
             const allocation = await read('/ingest/upload-key');
             if (!allocation.ok) throw new Error('Upload slot unavailable');
-            const { key, requestId } = await allocation.json();
-            if (!keyShape.test(key) || !digestShape.test(requestId)) throw new Error('Invalid upload identity');
+            const allocated = await readJsonSafe(allocation);
+            const { key, requestId } = allocated || {};
+            if (!keyShape.test(key || '') || !digestShape.test(requestId || '')) throw new Error('Invalid upload identity');
             row.slot = { key, requestId };
             save();
         }
@@ -216,15 +241,24 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
                 change(row, 'retryable', 'Intake is busy. Use Upload ready files to retry.');
                 return;
             }
-            const result = await response.json();
-            if (response.status === 201 && matchedResult(row, result)) {
+            const result = await readJsonSafe(response);
+            if (response.status === 201 && result && matchedResult(row, result)) {
                 complete(row, result);
-            } else if (response.status === 202 && result.requestId === row.slot.requestId) {
+            } else if (response.status === 202 && result && result.requestId === row.slot.requestId) {
                 change(row, 'pending', 'Processing. Check this receipt again shortly.');
             } else if (response.status === 409) {
                 change(row, 'conflict', 'The upload conflicts with this receipt. Check the original upload.');
             } else if ([400, 413, 415, 422].includes(response.status)) {
-                change(row, 'rejected', typeof result.error === 'string' ? result.error.slice(0, 300) : 'The file or details were rejected.');
+                if (result && result.code === 'pre_admission_rejected' && typeof result.error === 'string' && result.error.trim()) {
+                    // Confirmed pre-admission validation rejection: release the slot so the operator
+                    // can edit the metadata fields inline and resubmit with a fresh upload key.
+                    row.slot = null;
+                    change(row, 'queued', result.error.slice(0, 300));
+                } else {
+                    // Ambiguous or unreadable 4xx response: keep the receipt key so the operator
+                    // can reconcile whether the server admitted the upload before allocating another.
+                    change(row, 'pending', 'Upload validation outcome could not be confirmed. Check this receipt before retrying.');
+                }
             } else {
                 throw new Error('Upload outcome uncertain');
             }
@@ -269,8 +303,9 @@ export const corpusUploadBatchClient = String.raw`function(maxBytes, fetchLocal,
             }
             const completeCount = items.filter(row => row.state === 'complete').length;
             const extractionCount = items.filter(row => row.needsExtraction).length;
+            const hasIncomplete = completeCount < items.length;
             announce(completeCount + ' of ' + items.length + ' private drafts saved.' +
-                (extractionCount ? ' ' + extractionCount + ' need manual extraction review.' : ''));
+                (extractionCount ? ' ' + extractionCount + ' need manual extraction review.' : ''), hasIncomplete);
         });
     });
     render();

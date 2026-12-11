@@ -3,17 +3,7 @@
 export function DecisionSearchLoader() {
   return (
     <section
-      className="card"
-      style={{
-        padding: "0.95rem 1rem",
-        marginTop: "1rem",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: "0.95rem",
-        background: "rgba(20, 93, 160, 0.035)",
-        borderColor: "rgba(20, 93, 160, 0.12)"
-      }}
+      className="card search-loader-card"
     >
       <div style={{ width: 94, height: 94, flex: "0 0 auto", overflow: "visible", marginTop: "0.15rem" }} aria-hidden="true">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="30 102 280 186" width="100%" height="100%" style={{ overflow: "visible" }}>
@@ -69,6 +59,13 @@ export function DecisionSearchLoader() {
                   opacity: 0;
                   transform: scale(1.28);
                   stroke-width: 1px;
+                }
+              }
+
+              @media (prefers-reduced-motion: reduce) {
+                .gavel-loader-gavel,
+                .gavel-loader-wave {
+                  animation: none;
                 }
               }
             `}

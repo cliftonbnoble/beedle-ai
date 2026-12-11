@@ -27,10 +27,11 @@ test("browse is opt-in and pages independently of ranked search", async ({ page,
   await page.goto("/search?query=repair%20notice&corpusMode=trusted_plus_provisional");
   const browse = page.getByRole("region", { name: "Browse all matches" });
   const open = browse.getByRole("button", { name: "Browse all matches" });
-  await page.getByRole("button", { name: "Search", exact: true }).click();
+  // The address already carries the query, so the page runs the ranked search itself.
   await expect(open).toBeVisible();
   expect(browseCursors).toEqual([]);
   const initialRanked = rankedCalls;
+  expect(initialRanked).toBeGreaterThan(0);
   await open.click();
   await expect(browse.getByRole("status")).toContainText("Showing 1–25 of 26");
   await expect(browse.getByRole("link", { name: "Browse decision 0", exact: true })).toHaveAttribute("href", /\/search\/decision\/browse-case-0\?/);

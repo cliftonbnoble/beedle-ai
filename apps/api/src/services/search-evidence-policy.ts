@@ -1,18 +1,21 @@
 // Shared pure evidence and ranking policies; request-owned caches stay on SearchContext.
 import { canonicalizeJudgeName, inferJudgeFromTextFragments, judgeSearchTerms, normalizeJudgeLookupKey, queryReferencesJudge, sanitizeDisplayJudgeName } from "./judges";
 import { normalizeFilterValue } from "./legal-references";
-import { meaningfulPhraseTokens, phraseConceptCoverage, phraseConceptVariantsForToken, wholePhraseIndexInNormalizedText } from "./search-concepts";
+import { meaningfulPhraseTokens, normalizedPhraseConceptVariantsForToken, phraseConceptCoverage, wholePhraseIndexInNormalizedText } from "./search-concepts";
 import { buildAdaptiveRecallConfig, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel, requiredHabitabilityPrimarySignals, sentenceIssueAnchorTerms, sentenceSecondaryFactTokens, textContainsIssueSignal } from "./search-query-analysis";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBathroomLocationContext, hasBathroomWindowContext, hasBuyoutContext, hasBuyoutPressureContext, hasCameraPrivacyContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasCommonAreasContext, hasCoolingProxyDrift, hasDivorceContext, hasDogContext, hasGarageSpaceContext, hasHarassmentContext, hasHomeownersExemptionContext, hasIntercomContext, hasLeakWindowContext, hasMootContext, hasNuisanceContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasOwnerMoveInPhrase, hasPackageDeliverySecurityContext, hasPetPolicyDrift, hasPoopContext, hasRemoteWorkContext, hasRentReductionContext, hasRepairNoticeContext, hasSection827RentIncreaseDrift, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasStairsContext, hasUnlawfulDetainerContext, hasWrongfulEvictionContext, hasWrongfulEvictionLockoutContext, hasWrongfulEvictionPhrase, isAccommodationQuery, isAdjudicatedQuery, isBuyoutQuery, isCapitalImprovementBoilerplate, isCaregiverQuery, isCollegeQuery, isCoolingIssueQuery, isDivorceQuery, isDogQuery, isEvictionProtectionQuery, isLeakWindowQuery, isMootQuery, isNuisanceQuery, isPackageSecurityQuery, isPoopQuery, isRemoteWorkQuery, isRentReductionQuery, isSection8UnlawfulDetainerQuery, isSelfEmployedQuery, isShortAlphabeticQuery, isSocialMediaQuery } from "./search-query-classification";
-import { containsWholeWord, meaningfulLexicalTokens, normalize, normalizeWhitespace, uniq, wholeWordCountRegex, wholeWordRegex } from "./search-text";
+import { containsWholeWord, meaningfulLexicalTokens, memoizedForText, normalize, normalizeWhitespace, uniq, wholeWordCountRegex, wholeWordRegex } from "./search-text";
 import type { ChunkRow, QueryIntent, RankingDiagnostics, RowMetadata, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 
 
 
 export function inferDocumentJudgeNames(rows: ChunkRow[]): Map<string, string> {
   const fragmentsByDocument = new Map<string, string[]>();
+  const namedAuthors = new Map<string | null | undefined, boolean>();
   for (const row of rows) {
-    if (sanitizeDisplayJudgeName(row.authorName)) continue;
+    let named = namedAuthors.get(row.authorName);
+    if (named === undefined) namedAuthors.set(row.authorName, (named = Boolean(sanitizeDisplayJudgeName(row.authorName))));
+    if (named) continue;
     const current = fragmentsByDocument.get(row.documentId) || [];
     current.push(row.chunkText || "");
     fragmentsByDocument.set(row.documentId, current);
@@ -76,25 +79,30 @@ export function exactMultiWordPhraseScore(
   const tokens = precomputed?.phraseTokens ?? meaningfulPhraseTokens(query);
   if (tokens.length < 2) return 0;
   const normalizedCoverageText = precomputed?.normalizedText ?? normalize(text);
-  const normalizedText = normalizedCoverageText.replace(/[^a-z0-9]+/g, " ");
   const normalizedPhrase = tokens.join(" ");
-  if (!normalizedText || !normalizedPhrase) return 0;
-  if (wholePhraseIndexInNormalizedText(normalizedText, normalizedPhrase) >= 0) return 0.68;
-  const coverage = phraseConceptCoverage(query, text, {
-    normalizedGroups: precomputed?.normalizedGroups,
-    normalizedQuery: precomputed?.normalizedQuery,
-    normalizedText: normalizedCoverageText
-  });
-  if (coverage.totalCount < 2) return 0;
-  if (
-    isLeakWindowQuery(query, precomputed?.normalizedQuery ? { normalizedQuery: precomputed.normalizedQuery } : undefined) &&
-    !hasLeakWindowContext(text, { normalizedText: normalizedCoverageText })
-  ) {
-    return coverage.matchedCount >= 2 ? 0.02 : 0;
-  }
-  if (coverage.matchedCount >= coverage.totalCount) return 0.2 + coverage.proximityBoost;
-  if (coverage.matchedCount >= 2) return 0.08 + coverage.proximityBoost;
-  return 0;
+  const score = () => {
+    const normalizedText = normalizedCoverageText.replace(/[^a-z0-9]+/g, " ");
+    if (!normalizedText || !normalizedPhrase) return 0;
+    if (wholePhraseIndexInNormalizedText(normalizedText, normalizedPhrase) >= 0) return 0.68;
+    const coverage = phraseConceptCoverage(query, text, {
+      normalizedGroups: precomputed?.normalizedGroups,
+      normalizedQuery: precomputed?.normalizedQuery,
+      normalizedText: normalizedCoverageText
+    });
+    if (coverage.totalCount < 2) return 0;
+    if (
+      isLeakWindowQuery(query, precomputed?.normalizedQuery ? { normalizedQuery: precomputed.normalizedQuery } : undefined) &&
+      !hasLeakWindowContext(text, { normalizedText: normalizedCoverageText })
+    ) {
+      return coverage.matchedCount >= 2 ? 0.02 : 0;
+    }
+    if (coverage.matchedCount >= coverage.totalCount) return 0.2 + coverage.proximityBoost;
+    if (coverage.matchedCount >= 2) return 0.08 + coverage.proximityBoost;
+    return 0;
+  };
+  // Given the groups, a non-empty normalized query and the normalized text, `query` and `text` are never read.
+  if (!precomputed?.normalizedGroups || !precomputed.normalizedQuery || precomputed.normalizedText === undefined) return score();
+  return memoizedForText(precomputed.normalizedGroups, "exactMultiWordPhraseScore", `${normalizedPhrase}\u0000${precomputed.normalizedQuery}`, normalizedCoverageText, score);
 }
 
 
@@ -192,6 +200,13 @@ function rowHasLiteralKeywordMatch(
 
 
 export function rowMatchesQueryGuard(row: ChunkRow, query: string, context: SearchContext): boolean {
+  const normalizedText = cachedNormalizedSearchableText(row, context);
+  const queryDerived = getQueryDerivedContext(context);
+  // The guard reads the query and the row's normalized text alone, and runs before scoring and again for decision scope.
+  return memoizedForText(queryDerived, "rowMatchesQueryGuard", query, normalizedText, () => queryGuardAdmitsRow(row, query, context));
+}
+
+function queryGuardAdmitsRow(row: ChunkRow, query: string, context: SearchContext): boolean {
   const searchableText = cachedCombinedSearchableText(row, context);
   const normalizedText = cachedNormalizedSearchableText(row, context);
   const queryDerived = getQueryDerivedContext(context);
@@ -253,6 +268,14 @@ export function sentenceFactualTokenMetrics(
     return { matchedCount: 0, totalCount: 0, coverageRatio: 0, proximityBoost: 0 };
   }
 
+  return {
+    ...memoizedForText(precomputedFactualTokens, "sentenceFactualTokenMetrics", "", normalizedText, () =>
+      measureSentenceFactualTokens(factualTokens, normalizedText)
+    )
+  };
+}
+
+function measureSentenceFactualTokens(factualTokens: string[], normalizedText: string) {
   const matchedPositions = factualTokens
     .map((token) => ({ token, index: normalizedText.indexOf(token) }))
     .filter((item) => item.index >= 0)
@@ -283,12 +306,17 @@ export function sentenceFactualTokenMetrics(
 
 
 export function issueSignalHitCount(text: string, signals: string[], precomputed?: { normalizedText?: string; normalizedSignals?: string[] }): number {
-  return signals.filter((signal, index) =>
-    textContainsIssueSignal(text, signal, {
-      normalizedText: precomputed?.normalizedText,
-      normalizedSignal: precomputed?.normalizedSignals?.[index]
-    })
-  ).length;
+  const count = () =>
+    signals.filter((signal, index) =>
+      textContainsIssueSignal(text, signal, {
+        normalizedText: precomputed?.normalizedText,
+        normalizedSignal: precomputed?.normalizedSignals?.[index]
+      })
+    ).length;
+  // With the text and every signal already normalized, those alone decide the count.
+  const normalizedSignals = precomputed?.normalizedSignals;
+  if (precomputed?.normalizedText === undefined || !normalizedSignals || normalizedSignals.length !== signals.length) return count();
+  return memoizedForText(normalizedSignals, "issueSignalHitCount", "", precomputed.normalizedText, count);
 }
 
 
@@ -442,7 +470,7 @@ export function hasStrongIssueEvidence(
   if (queryDerived.accommodationQuery) return hasAccommodationContext(searchableText, { normalizedText });
   if (queryDerived.buyoutPressureQuery) return hasBuyoutPressureContext(searchableText, { normalizedText });
   if (queryDerived.buyoutQuery) return hasBuyoutContext(searchableText, { normalizedText });
-  if (/\b(?:repair notice|notice\b)/.test(normalizedQuery)) return hasRepairNoticeContext(searchableText, { normalizedText });
+  if (/\b(?:repair notice|notice)\b/.test(normalizedQuery)) return hasRepairNoticeContext(searchableText, { normalizedText });
   if (queryDerived.rentReductionQuery) return hasRentReductionContext(searchableText, { normalizedText });
   if (queryDerived.nuisanceQuery) return hasNuisanceContext(searchableText, { normalizedText });
   if (
@@ -634,6 +662,10 @@ export function intentBoostForChunkType(intent: QueryIntent, chunkType: string):
 }
 
 
+// A result list holds at most this many caption, appearance and issue-statement passages:
+// each partition applies it to its own list, and the merge applies it again to the combined one.
+export const MAX_LOW_SIGNAL_STRUCTURAL_RESULTS = 8;
+
 export function isLowSignalStructuralChunkType(chunkType: string): boolean {
   const t = normalizeChunkTypeLabel(chunkType);
   if (!t) return false;
@@ -721,12 +753,9 @@ export function lexicalScore(
   let hits = 0;
   let occurrences = 0;
   for (const term of terms) {
-    const variants = phraseConceptVariantsForToken(term);
     let termOccurrences = 0;
-    for (const variant of variants) {
-      const normalizedVariant = normalize(variant);
-      if (normalizedVariant)
-        termOccurrences += lower.match(wholeWordCountRegex(normalizedVariant))?.length ?? 0;
+    for (const normalizedVariant of normalizedPhraseConceptVariantsForToken(term)) {
+      termOccurrences += lower.match(wholeWordCountRegex(normalizedVariant))?.length ?? 0;
     }
     if (termOccurrences > 0) {
       hits += 1;
@@ -759,16 +788,16 @@ export function phraseFtsSearchLimit(recallConfig: ReturnType<typeof buildAdapti
 export function hasHeatApplianceDrift(query: string, text: string, precomputed?: { normalizedQuery?: string; normalizedText?: string }): boolean {
   const normalizedQuery = precomputed?.normalizedQuery ?? normalize(query || "");
   const normalizedText = precomputed?.normalizedText ?? normalize(text || "");
-  if (!/\b(?:heat|heating|heater|boiler|radiator\b)/.test(normalizedQuery)) return false;
-  if (!/\b(?:oven|stove|range\b)/.test(normalizedText)) return false;
+  if (!/\b(?:heat|heating|heater|boiler|radiator)\b/.test(normalizedQuery)) return false;
+  if (!/\b(?:oven|stove|range)\b/.test(normalizedText)) return false;
   return !/\bheater\b|\bboiler\b|\bradiator\b|\bsteam heat\b|\bheating system\b|\bpermanent heat\b|\broom temperature\b/.test(normalizedText);
 }
 
 
 export function hasWaterHeaterDrift(query: string, text: string, precomputed?: { normalizedQuery?: string; normalizedText?: string }): boolean {
   const normalizedQuery = precomputed?.normalizedQuery ?? normalize(query || "");
-  if (!/\b(?:heat|heating|heater|boiler|radiator|winter|cold\b)/.test(normalizedQuery)) return false;
-  if (/\b(?:hot water|water heater|water heaters\b)/.test(normalizedQuery)) return false;
+  if (!/\b(?:heat|heating|heater|boiler|radiator|winter|cold)\b/.test(normalizedQuery)) return false;
+  if (/\b(?:hot water|water heater|water heaters)\b/.test(normalizedQuery)) return false;
   const normalizedText = precomputed?.normalizedText ?? normalize(text || "");
   if (!/\bwater heaters?\b|\bhot water heaters?\b/.test(normalizedText)) return false;
   return !/\bspace heaters?\b|\broom temperature\b|\bpermanent heat\b|\bheating system\b|\bradiator\b|\bsteam heat\b|\bminimum room temperature\b/.test(
@@ -810,7 +839,7 @@ export function leakWindowContextAdjustment(
 export function hasCapitalImprovementCostDrift(query: string, text: string, precomputed?: { normalizedQuery?: string; normalizedText?: string }): boolean {
   const normalizedQuery = precomputed?.normalizedQuery ?? normalize(query || "");
   const normalizedText = precomputed?.normalizedText ?? normalize(text || "");
-  if (!/\b(?:heat|heating|heater|boiler|radiator|window|windows|leak|leaky|mold\b)/.test(normalizedQuery)) return false;
+  if (!/\b(?:heat|heating|heater|boiler|radiator|window|windows|leak|leaky|mold)\b/.test(normalizedQuery)) return false;
   return /\bcapital improvement\b|\bamortiz(?:e|ed|ation)?\b|\bcost of\b|\bcosts\b|\bcertified\b|\bpassthrough\b/.test(normalizedText);
 }
 

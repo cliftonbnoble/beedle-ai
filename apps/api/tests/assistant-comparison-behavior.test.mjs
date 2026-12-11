@@ -124,3 +124,35 @@ test('positive examples match the affirmative reason and ignore contrasted condi
   const selected=completeAssistantComparison([], [candidate],mice,['favorable']);
   assert.deepEqual(selected,{claims:[],missing:['favorable']});
 });
+
+test('a request for examples lists every decision with a matching ruling when the model supplies none',()=>{
+  const mice=positiveRentExampleMatcher('Are there cases where rent was reduced for mice?');
+  const first='The Board awarded a rent reduction for mice.';
+  const second='A rent reduction is granted because of mice in the unit.';
+  const third='The Board awarded a rent reduction for mice in the kitchen.';
+  const twoRulings=decision('T950133',third);
+  twoRulings.primaryAuthorityPassage.snippet+=' The Board awarded a further rent reduction for mice in the hallway.';
+  twoRulings.primaryAuthorityPassage.quoteSource.chunkText+=' The Board awarded a further rent reduction for mice in the hallway.';
+  const decisions=[
+    decision('T950130','No rent reduction is warranted for mice.'),
+    decision('T950131',first),
+    decision('T950134','The Board awarded a rent reduction for loss of parking.'),
+    decision('T950132',second),
+    decision('T950135','If mice are present, a rent reduction may be awarded.'),
+    twoRulings
+  ];
+  const selected=completeAssistantComparison([],decisions,mice,['favorable']);
+  assert.deepEqual(selected.missing,[]);
+  assert.deepEqual(selected.claims.map(claim=>claim.id),['C1','C2','C3']);
+  assert.deepEqual(selected.claims.map(claim=>claim.status),['source_excerpt','source_excerpt','source_excerpt']);
+  assert.deepEqual(selected.claims.map(claim=>claim.text),[`T950131: “${first}”`,`T950132: “${second}”`,`T950133: “${third}”`]);
+  // One excerpt per decision, each quoted from its own decision.
+  assert.deepEqual(selected.claims.map(claim=>claim.evidence.map(span=>span.documentId)),[['T950131'],['T950132'],['T950133']]);
+  const anchored=anchorAssistantQuotes(selected.claims,decisions);
+  for(const claim of anchored)for(const span of claim.evidence)assert.equal(span.excerpt.slice(span.start,span.end),span.quote);
+
+  // A comparison still shows one ruling per side.
+  const compared=completeAssistantComparison([],decisions,text=>/\bmice\b/.test(text));
+  assert.deepEqual(compared.missing,[]);
+  assert.deepEqual(compared.claims.map(claim=>claim.evidence[0].documentId),['T950131','T950130']);
+});

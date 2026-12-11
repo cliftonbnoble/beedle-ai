@@ -1,12 +1,26 @@
 import type { CSSProperties, ReactNode } from "react";
-import { conceptVariantsForToken } from "@beedle/shared";
+import {
+  conceptVariantsForToken,
+  searchIrregularTokenVariants,
+  SHORT_SEARCH_DOMAIN_TOKENS,
+  SHORT_SEARCH_FILLER_TOKENS
+} from "@beedle/shared";
 import { repairDisplayText } from "./text-cleanup";
 
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-const HIGHLIGHT_STOPWORDS = new Set(["a", "an", "and", "are", "as", "at", "by", "for", "from", "in", "into", "is", "of", "on", "or", "the", "to", "with"]);
+const HIGHLIGHT_STOPWORDS = new Set([
+  "a", "about", "am", "an", "and", "are", "as", "at", "be", "been", "being",
+  "but", "by", "can", "could", "did", "do", "does", "done", "for", "from",
+  "had", "has", "have", "having", "her", "him", "his", "how", "if", "in",
+  "into", "is", "it", "its", "may", "might", "must", "my", "no", "not", "of",
+  "on", "or", "our", "shall", "she", "should", "such", "that", "the", "their",
+  "then", "there", "these", "they", "this", "to", "was", "were", "what",
+  "when", "where", "which", "who", "whom", "whose", "why", "will", "with",
+  "without", "would", "your"
+]);
 
 function tokenizeHighlightQuery(query: string) {
   return String(query || "")
@@ -17,9 +31,16 @@ function tokenizeHighlightQuery(query: string) {
 
 function tokenSurfaceVariants(token: string) {
   const normalized = token.toLowerCase();
-  const variants = new Set([normalized]);
-  if (normalized.endsWith("y")) variants.add(`${normalized.slice(0, -1)}ies`);
-  if (!normalized.endsWith("s")) variants.add(`${normalized}s`);
+  const variants = new Set([normalized, ...(searchIrregularTokenVariants[normalized] || [])]);
+  if (normalized.endsWith("ies") && normalized.length > 4) variants.add(`${normalized.slice(0, -3)}y`);
+  if (/[^aeiou]y$/.test(normalized) && normalized.length > 3) variants.add(`${normalized.slice(0, -1)}ies`);
+  if (normalized.endsWith("es") && normalized.length > 4) variants.add(normalized.slice(0, -2));
+  if (normalized.endsWith("s") && normalized.length > 3) variants.add(normalized.slice(0, -1));
+  const skipNaivePlural =
+    normalized.endsWith("s") ||
+    /[^aeiou]y$/.test(normalized) ||
+    /(?:ed|ing|ly|ous|ful|less)$/.test(normalized);
+  if (!skipNaivePlural) variants.add(`${normalized}s`);
   return Array.from(variants).filter(Boolean);
 }
 
@@ -34,16 +55,22 @@ function highlightConceptVariantsForToken(token: string) {
   return Array.from(variants).filter(Boolean);
 }
 
+const SHORT_HIGHLIGHT_DOMAIN_TOKENS = new Set<string>(SHORT_SEARCH_DOMAIN_TOKENS);
+const SHORT_HIGHLIGHT_FILLER_TOKENS = new Set<string>(SHORT_SEARCH_FILLER_TOKENS);
+
 function meaningfulHighlightTerms(query: string) {
-  const rawTerms = tokenizeHighlightQuery(query);
-  const hasLongTerm = rawTerms.some((term) => term.length >= 4 && !/^\d+$/.test(term));
+  const rawTerms = tokenizeHighlightQuery(query).filter(
+    (term) =>
+      term.length >= 3 &&
+      !HIGHLIGHT_STOPWORDS.has(term.toLowerCase()) &&
+      !SHORT_HIGHLIGHT_FILLER_TOKENS.has(term.toLowerCase())
+  );
+  const hasLongTerm = rawTerms.some((term) => (term.length >= 4 || SHORT_HIGHLIGHT_DOMAIN_TOKENS.has(term.toLowerCase())) && !/^\d+$/.test(term));
   return Array.from(
     new Set(
       rawTerms.filter(
         (term) =>
-          term.length >= 3 &&
-          !HIGHLIGHT_STOPWORDS.has(term.toLowerCase()) &&
-          (term.length >= 4 || !hasLongTerm || /\d/.test(term))
+          term.length >= 4 || SHORT_HIGHLIGHT_DOMAIN_TOKENS.has(term.toLowerCase()) || !hasLongTerm || /\d/.test(term)
       )
     )
   );
@@ -83,6 +110,26 @@ function buildHighlightPattern(query: string) {
   }
 
   return patterns.length > 0 ? new RegExp(patterns.join("|"), "gi") : null;
+}
+
+/**
+ * The text as it is displayed, and where its first mark sits (null when nothing would be marked).
+ * The offsets count in the returned text, so a caller that cuts the text must cut that one.
+ */
+export function locateFirstHighlight(
+  text: string,
+  query: string
+): { text: string; firstMatch: { start: number; end: number } | null } {
+  const cleanedText = repairDisplayText(text, query);
+  const pattern = buildHighlightPattern(query);
+  if (cleanedText && pattern) {
+    for (const match of cleanedText.matchAll(pattern)) {
+      if (match.index !== undefined && match[0]) {
+        return { text: cleanedText, firstMatch: { start: match.index, end: match.index + match[0].length } };
+      }
+    }
+  }
+  return { text: cleanedText, firstMatch: null };
 }
 
 export function renderHighlightedSearchText(text: string, query: string, options: { markStyle?: CSSProperties } = {}): ReactNode {

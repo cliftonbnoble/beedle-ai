@@ -57,34 +57,44 @@ export function BrowseMatches({ input, decisionHref }: { input: SearchRequest; d
   }
 
   return (
-    <section className="card" aria-label="Browse all matches" aria-busy={loading} style={{ padding: "1rem" }}>
-      <button type="button" className="button-secondary" disabled={loading} onClick={() => page ? setPage(null) : void load(0)}>
-        {loading && !page ? "Finding matches…" : page ? "Close browse results" : "Browse all matches"}
-      </button>
-      {error ? <p role="alert">{error}</p> : null}
+    <section className="card browse-matches-card" aria-label="Browse all matches" aria-busy={loading}>
+      <div className="browse-matches-card__bar">
+        <button type="button" className="button-secondary browse-matches-card__toggle" disabled={loading} onClick={() => page ? setPage(null) : void load(0)}>
+          {loading && !page ? "Finding matches…" : page ? "Close browse results" : "Browse all matches"}
+        </button>
+        {!page && !loading ? (
+          <span className="browse-matches-card__hint">View every indexed keyword match newest first</span>
+        ) : null}
+      </div>
+      {error ? <p role="alert" className="feedback-error" style={{ margin: "0.75rem 0 0" }}>{error}</p> : null}
       {page ? (
-        <>
-          <p role="status">
+        <div className="browse-matches-card__body">
+          <p role="status" className="browse-matches-card__status">
             {page.total
               ? `Showing ${page.offset + 1}–${page.offset + page.results.length} of ${page.total} indexed matches, newest first.`
               : "No indexed keyword matches for this search."}
           </p>
           {page.results.length ? (
-            <ol start={page.offset + 1}>
+            <ol start={page.offset + 1} className="browse-matches-list">
               {page.results.map(result => (
-                <li key={result.documentId}>
-                  <a href={decisionHref(result.documentId)}>{result.title || result.citation || "View decision"}</a>
-                  {result.citation && result.citation !== result.title ? ` · ${result.citation}` : ""}
-                  {result.decisionDate ? ` · ${result.decisionDate}` : ""}
+                <li key={result.documentId} className="browse-matches-list__item">
+                  <a href={decisionHref(result.documentId)} className="browse-matches-list__link">{result.title || result.citation || "View decision"}</a>
+                  <span className="browse-matches-list__meta">
+                    {result.citation && result.citation !== result.title ? result.citation : ""}
+                    {result.citation && result.citation !== result.title && result.decisionDate ? " · " : ""}
+                    {result.decisionDate ? result.decisionDate : ""}
+                  </span>
                 </li>
               ))}
             </ol>
           ) : null}
-          <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
-            {index > 0 ? <button type="button" className="button-secondary" disabled={loading} onClick={previous}>Previous matches</button> : null}
-            {page.nextCursor ? <button type="button" className="button-secondary" disabled={loading} onClick={() => void load(index + 1, page.nextCursor ?? undefined)}>Next matches</button> : null}
-          </div>
-        </>
+          {(index > 0 || page.nextCursor) ? (
+            <div className="browse-matches-card__pager">
+              {index > 0 ? <button type="button" className="button-secondary" disabled={loading} onClick={previous}>Previous matches</button> : null}
+              {page.nextCursor ? <button type="button" className="button-secondary" disabled={loading} onClick={() => void load(index + 1, page.nextCursor ?? undefined)}>Next matches</button> : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </section>
   );

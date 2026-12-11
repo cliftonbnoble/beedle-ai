@@ -2,11 +2,12 @@
 
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
+import { ArrowLeft, ExternalLink } from "lucide-react";
 import type { FileType, SearchResponse } from "@beedle/shared";
 import { getDecisionRetrievalPreview, runSearch, type RetrievalPreviewResponse } from "@/lib/api";
-import { friendlySectionLabel } from "../../ui-helpers";
-import { renderHighlightedSearchText } from "../../highlighting";
 import { matchedPreviewChunks, parseParagraphAnchor } from "@/lib/decision-passages";
+import { buildReaderBlocks, type ReaderSection } from "@/lib/decision-reader-model";
+import { DecisionReader } from "./decision-reader";
 
 function toSearchHref(searchParams: URLSearchParams) {
   const next = new URLSearchParams(searchParams.toString());
@@ -76,15 +77,15 @@ function buildUniqueDisplayParagraphs(sectionChunks: RetrievalPreviewChunk[], ma
 
 function badgeStyle(tone: "gold" | "blue" | "green" | "neutral") {
   if (tone === "gold") {
-    return { border: "1px solid #d6bf82", background: "rgba(184, 137, 0, 0.12)", color: "#6f5200" } as const;
+    return { border: "1px solid rgba(180, 132, 24, 0.3)", background: "rgba(196, 148, 28, 0.11)", color: "#755106" } as const;
   }
   if (tone === "blue") {
-    return { border: "1px solid #a8c0dc", background: "rgba(20, 93, 160, 0.09)", color: "#174d82" } as const;
+    return { border: "1px solid rgba(43, 63, 143, 0.22)", background: "rgba(43, 63, 143, 0.08)", color: "#1e3275" } as const;
   }
   if (tone === "green") {
-    return { border: "1px solid #a8cda6", background: "rgba(42, 125, 70, 0.10)", color: "#255e37" } as const;
+    return { border: "1px solid rgba(31, 138, 91, 0.24)", background: "rgba(31, 138, 91, 0.09)", color: "#17643f" } as const;
   }
-  return { border: "1px solid var(--border)", background: "rgba(80, 80, 80, 0.06)", color: "inherit" } as const;
+  return { border: "1px solid var(--border-strong)", background: "rgba(24, 32, 51, 0.045)", color: "var(--ink)" } as const;
 }
 
 export default function DecisionDetailPage() {
@@ -196,28 +197,39 @@ function DecisionDetailPageInner({ documentId }: { documentId: string }) {
     }
     return grouped;
   }, [previewChunks]);
-  const matchedSectionCount = useMemo(
-    () =>
-      (preview?.document.sections || []).filter((section) => {
-        const sectionChunks = previewChunksBySection.get(section.sectionId) || [];
-        return sectionChunks.some((chunk) => matchedChunkIds.has(chunk.chunkId));
-      }).length,
-    [matchedChunkIds, preview?.document.sections, previewChunksBySection]
-  );
+  const readerBlocks = useMemo(() => {
+    const sections: ReaderSection[] = (preview?.document.sections || []).map((section) => ({
+      sectionId: section.sectionId,
+      canonicalKey: section.canonicalKey,
+      heading: section.heading,
+      paragraphs: buildUniqueDisplayParagraphs(previewChunksBySection.get(section.sectionId) || [], matchedChunkIds)
+    }));
+    return buildReaderBlocks(sections, { authorName: preview?.document.authorName });
+  }, [matchedChunkIds, preview?.document.authorName, preview?.document.sections, previewChunksBySection]);
+  const matchedSectionCount = useMemo(() => readerBlocks.filter((block) => block.matchedCount > 0).length, [readerBlocks]);
 
   return (
     <main className="page-shell page-decision">
-      <section className="card" style={{ padding: "1.25rem" }}>
-        <p style={{ marginTop: 0, marginBottom: "0.75rem" }}>
-          <a href={toSearchHref(searchParams)}>Back to search</a>
-        </p>
-        <h1 style={{ marginTop: 0, marginBottom: "0.35rem" }}>{preview?.document.title || "Decision detail"}</h1>
-        <p style={{ color: "var(--muted)", margin: 0 }}>
-          {preview?.document.citation || "No citation available"}
-        </p>
-        <p style={{ color: "var(--muted)", margin: "0.35rem 0 0" }}>
-          Judge: <strong>{displayJudgeName}</strong> · Decision date: <strong>{preview?.document.decisionDate || "n/a"}</strong>
-        </p>
+      <section className="card decision-header-card">
+        <div className="decision-header-card__top">
+          <a href={toSearchHref(searchParams)} className="decision-back-link">
+            <ArrowLeft size={15} aria-hidden="true" /> Back to search
+          </a>
+          {preview?.document.sourceLink ? (
+            <a href={preview.document.sourceLink} target="_blank" rel="noreferrer" className="button-secondary decision-source-link">
+              Open source document <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          ) : null}
+        </div>
+        <h1 className="decision-header-card__title">{preview?.document.title || "Decision detail"}</h1>
+        <div className="decision-header-card__meta">
+          <span className="decision-meta-chip" style={badgeStyle("blue")}>
+            {preview?.document.citation || "No citation available"}
+          </span>
+          <span className="decision-meta-text">
+            Judge: <strong>{displayJudgeName}</strong> · Decision date: <strong>{preview?.document.decisionDate || "n/a"}</strong>
+          </span>
+        </div>
         {preview && (
           <details className="decision-review-status">
             <summary>Review status</summary>
@@ -228,133 +240,56 @@ function DecisionDetailPageInner({ documentId }: { documentId: string }) {
             }</p>
           </details>
         )}
-        {preview?.document.sourceLink ? (
-          <p style={{ margin: "0.45rem 0 0" }}>
-            <a href={preview.document.sourceLink} target="_blank" rel="noreferrer">
-              Open source document
-            </a>
-          </p>
-        ) : null}
       </section>
 
       {loading ? (
-        <section className="card" style={{ padding: "1rem", marginTop: "1rem" }}>
+        <section className="card decision-status-card">
           <strong role="status">Loading full decision...</strong>
         </section>
       ) : null}
 
       {error ? (
-        <section className="card" style={{ padding: "1rem", marginTop: "1rem", borderColor: "#f3a4a4" }}>
-          <p role="alert"><strong>Decision detail failed:</strong> {error}</p>
-          <button type="button" onClick={() => setPreviewAttempt(value => value + 1)}>Retry decision</button>
+        <section className="card feedback-error decision-status-card">
+          <p role="alert" style={{ margin: "0 0 0.65rem" }}><strong>Decision detail failed:</strong> {error}</p>
+          <button type="button" className="button-secondary" onClick={() => setPreviewAttempt(value => value + 1)}>Retry decision</button>
         </section>
       ) : null}
 
-      {preview && query.trim() ? <section className="card" aria-label="Search context" style={{padding:"1rem",marginTop:"1rem"}}>
-        <p role="status">{!activeContext || activeContext.loading ? "Loading search matches… The full decision is available below." :
+      {preview && query.trim() ? <section className="card decision-context-card" aria-label="Search context">
+        <p role="status" className="decision-context-card__status">{!activeContext || activeContext.loading ? "Loading search matches… The full decision is available below." :
           activeContext.error ? `Search matches are unavailable. You can still read the full decision. ${activeContext.error}` :
           matchedChunkIds.size ? "Search matches loaded for the current query and filters." : "No passages matched the current query and filters. The full decision is available below."}</p>
         {activeContext?.error ? activeContext.stale ?
-          <button type="button" onClick={() => setPreviewAttempt(value => value + 1)}>Reload decision</button> :
-          <button type="button" onClick={() => setContextAttempt(value => value + 1)}>Retry search matches</button> : null}
+          <button type="button" className="button-secondary" onClick={() => setPreviewAttempt(value => value + 1)}>Reload decision</button> :
+          <button type="button" className="button-secondary" onClick={() => setContextAttempt(value => value + 1)}>Retry search matches</button> : null}
       </section> : null}
 
       {preview && !loading && !error ? (
-        <section className="card" style={{ padding: "1rem", marginTop: "1rem" }}>
-          <div style={{ display: "grid", gap: "0.5rem", marginBottom: "1rem" }}>
-            <h2 style={{ margin: 0, fontSize: "1rem" }}>Full decision</h2>
-            <p style={{ margin: 0, color: "var(--muted)" }}>
-              {query.trim() ? <>Search-term highlighting for <strong>{query.length <= 2000 ? query : "an invalid query"}</strong>. Matched-passage indicators load separately.</> : "Reading the published decision without search context."}
-            </p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem" }}>
+        <section className="card decision-body-card">
+          <div className="decision-body-card__header">
+            <div>
+              <h2 className="decision-body-card__title">Full decision</h2>
+              <p className="decision-body-card__subtitle">
+                {query.trim() ? <>Search-term highlighting for <strong>{query.length <= 2000 ? query : "an invalid query"}</strong>. Matched-passage indicators load separately.</> : "Reading the published decision without search context."}
+              </p>
+            </div>
+            <div className="decision-body-card__badges">
               {response ? <span
-                style={{
-                  ...badgeStyle("gold"),
-                  borderRadius: "999px",
-                  padding: "0.24rem 0.5rem",
-                  fontSize: "0.76rem",
-                  fontWeight: 600
-                }}
+                className="search-result-pill"
+                style={badgeStyle("gold")}
               >
                 {matchedSectionCount} matched section{matchedSectionCount === 1 ? "" : "s"}
               </span> : null}
               <span
-                style={{
-                  ...badgeStyle("neutral"),
-                  borderRadius: "999px",
-                  padding: "0.24rem 0.5rem",
-                  fontSize: "0.76rem",
-                  fontWeight: 600
-                }}
+                className="search-result-pill"
+                style={badgeStyle("neutral")}
               >
-                {(preview?.document.sections || []).length} total section{(preview?.document.sections || []).length === 1 ? "" : "s"}
+                {readerBlocks.length} section{readerBlocks.length === 1 ? "" : "s"}
               </span>
             </div>
           </div>
 
-          {matchedChunkIds.size > 0 ? <nav aria-label="Matched passages"><ul>
-            {previewChunks.filter(chunk => matchedChunkIds.has(chunk.chunkId)).map(chunk => <li key={chunk.chunkId}>
-              <a href={`#${encodeURIComponent(splitChunkIntoParagraphs(chunk)[0]?.anchor || chunk.paragraphAnchorStart)}`}>Jump to {friendlySectionLabel(chunk.sectionLabel || "matched passage")}</a>
-            </li>)}
-          </ul></nav> : null}
-
-          <div className="decision-reader">
-            {(preview?.document.sections || []).map((section) => {
-              const sectionChunks = previewChunksBySection.get(section.sectionId) || [];
-              const hasMatchedChunk = sectionChunks.some((chunk) => matchedChunkIds.has(chunk.chunkId));
-              const displayParagraphs = buildUniqueDisplayParagraphs(sectionChunks, matchedChunkIds);
-
-              return (
-                <article
-                  key={section.sectionId}
-                  id={section.sectionId}
-                  className={`decision-reader__section${hasMatchedChunk ? " is-matched" : ""}`}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.55rem" }}>
-                    <div>
-                      <p style={{ margin: 0, color: "var(--muted)", fontSize: "0.8rem" }}>
-                        Section {section.sectionOrder + 1}
-                      </p>
-                      <h3 style={{ margin: "0.15rem 0 0", fontSize: "1rem" }}>
-                        {friendlySectionLabel(section.heading || "Untitled section")}
-                      </h3>
-                    </div>
-                    {hasMatchedChunk ? (
-                      <span
-                        style={{
-                          ...badgeStyle("gold"),
-                          borderRadius: "999px",
-                          padding: "0.24rem 0.5rem",
-                          fontSize: "0.76rem",
-                          fontWeight: 600
-                        }}
-                      >
-                        Matched by your search
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="decision-reader__paragraphs">
-                    {displayParagraphs.map((paragraph) => {
-                      return (
-                        <div
-                          key={paragraph.key}
-                          id={paragraph.key}
-                          className={`decision-reader__paragraph-frame${paragraph.isMatched ? " is-matched" : ""}`}
-                        >
-                          <p className="decision-reader__paragraph">
-                            {renderHighlightedSearchText(paragraph.text, query.length <= 2000 ? query : "", {
-                              markStyle: { background: "rgba(239, 210, 88, 0.55)", padding: "0 0.08rem", borderRadius: "0.2rem" }
-                            })}
-                          </p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+          <DecisionReader blocks={readerBlocks} query={query} hasMatchedPassages={matchedChunkIds.size > 0} />
         </section>
       ) : null}
     </main>

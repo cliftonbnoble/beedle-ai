@@ -65,7 +65,6 @@ function chooseSnippet(text: string, context: SearchContext): string {
 
   const targets = preparedSnippetTargets(context, "default", () => [
     context.query,
-    context.retrievalQuery,
     context.filters.indexCode,
     ...(context.filters.indexCodes || []),
     context.filters.rulesSection,
@@ -105,6 +104,40 @@ function preparedSnippetTargets(context: SearchContext, key: string, build: () =
 }
 
 
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[a-z0-9]/i.test(ch));
+}
+
+function snapSnippetWindow(normalized: string, rawStart: number, rawEnd: number): string {
+  let start = Math.max(0, rawStart);
+  let end = Math.min(normalized.length, rawEnd);
+  if (start > 0 && isWordChar(normalized[start - 1]) && isWordChar(normalized[start])) {
+    const nextSpace = normalized.indexOf(" ", start);
+    if (nextSpace > start && nextSpace - start <= 24 && nextSpace < end) {
+      start = nextSpace + 1;
+    }
+  }
+  if (end < normalized.length && isWordChar(normalized[end - 1]) && isWordChar(normalized[end])) {
+    const prevSpace = normalized.lastIndexOf(" ", end);
+    if (prevSpace > start && end - prevSpace <= 24) {
+      end = prevSpace;
+    }
+  }
+  const core = normalized.slice(start, end).trim();
+  if (!core) return normalized.slice(rawStart, rawEnd).trim();
+  return `${start > 0 ? "…" : ""}${core}${end < normalized.length ? "…" : ""}`;
+}
+
+function truncateAtWordBoundary(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text.trim();
+  const slice = text.slice(0, maxChars);
+  const lastSpace = slice.lastIndexOf(" ");
+  if (lastSpace > Math.floor(maxChars * 0.55)) {
+    return `${slice.slice(0, lastSpace).trim()}…`;
+  }
+  return `${slice.trim()}…`;
+}
+
 export function chooseSnippetForTargets(normalizedText: string, rawTargets: string[], maxSnippetChars: number, prepared = false): string {
   const normalized = String(normalizedText || "").replace(/\s+/g, " ").trim();
   if (!normalized) return "";
@@ -115,7 +148,8 @@ export function chooseSnippetForTargets(normalizedText: string, rawTargets: stri
         .map((value) => String(value || "").trim())
         .filter(Boolean)
         .sort((a, b) => b.length - a.length);
-  if (targets.length === 0) return normalized.slice(0, maxSnippetChars);
+  if (targets.length === 0) return truncateAtWordBoundary(normalized, maxSnippetChars);
+  if (normalized.length <= maxSnippetChars) return normalized;
 
   const lower = normalized.toLowerCase();
   let bestSnippet = "";
@@ -129,12 +163,14 @@ export function chooseSnippetForTargets(normalizedText: string, rawTargets: stri
     while (fromIndex < lower.length) {
       const idx = lower.indexOf(loweredTarget, fromIndex);
       if (idx < 0) break;
+      const wholeWordMatch =
+        !isWordChar(lower[idx - 1]) && !isWordChar(lower[idx + loweredTarget.length]);
       const start = Math.max(0, idx - lead);
       const end = Math.min(normalized.length, idx + target.length + trail);
-      const candidate = normalized.slice(start, end);
+      const candidate = snapSnippetWindow(normalized, start, end);
       const candidateLower = candidate.toLowerCase();
       const hitCount = targets.filter((item) => candidateLower.includes(item.toLowerCase())).length;
-      const score = hitCount * 10 + Math.min(5, target.length / 12);
+      const score = hitCount * 10 + (wholeWordMatch ? 8 : 0) + Math.min(5, target.length / 12);
       if (score > bestScore) {
         bestScore = score;
         bestSnippet = candidate;
@@ -144,7 +180,7 @@ export function chooseSnippetForTargets(normalizedText: string, rawTargets: stri
   }
 
   if (bestSnippet) return bestSnippet;
-  return normalized.slice(0, maxSnippetChars);
+  return truncateAtWordBoundary(normalized, maxSnippetChars);
 }
 
 
@@ -379,8 +415,8 @@ function buildLayeredResultSnippetInner(
       if (combined.length <= maxSnippetChars) return combined;
       const factBudget = Math.max(100, Math.floor(maxSnippetChars * 0.68));
       const authorityBudget = Math.max(30, maxSnippetChars - factBudget - separator.length);
-      const factPart = factSnippet.slice(0, factBudget).trim();
-      const authorityPart = authoritySnippet.slice(0, authorityBudget).trim();
+      const factPart = truncateAtWordBoundary(factSnippet, factBudget);
+      const authorityPart = truncateAtWordBoundary(authoritySnippet, authorityBudget);
       return `${factPart}${separator}${authorityPart}`.trim();
     }
     return authoritySnippet || factSnippet || fallbackSnippet;
@@ -434,8 +470,8 @@ function buildLayeredResultSnippetInner(
     if (combined.length <= maxSnippetChars) return combined;
     const factBudget = Math.max(90, Math.floor(maxSnippetChars * 0.62));
     const authorityBudget = Math.max(35, maxSnippetChars - factBudget - separator.length);
-    const factPart = factSnippet.slice(0, factBudget).trim();
-    const authorityPart = authoritySnippet.slice(0, authorityBudget).trim();
+    const factPart = truncateAtWordBoundary(factSnippet, factBudget);
+    const authorityPart = truncateAtWordBoundary(authoritySnippet, authorityBudget);
     return `${factPart}${separator}${authorityPart}`.trim();
   }
 
@@ -445,8 +481,8 @@ function buildLayeredResultSnippetInner(
     if (combined.length <= maxSnippetChars) return combined;
     const authorityBudget = Math.max(90, Math.floor(maxSnippetChars * 0.58));
     const factBudget = Math.max(40, maxSnippetChars - authorityBudget - separator.length);
-    const authorityPart = authoritySnippet.slice(0, authorityBudget).trim();
-    const factPart = factSnippet.slice(0, factBudget).trim();
+    const authorityPart = truncateAtWordBoundary(authoritySnippet, authorityBudget);
+    const factPart = truncateAtWordBoundary(factSnippet, factBudget);
     return `${authorityPart}${separator}${factPart}`.trim();
   }
 

@@ -78,6 +78,9 @@ async function fetchJson(path: string, init?: RequestInit, base=apiBase) {
     credentials: "include",
     ...init
   });
+  if (response.type === "opaqueredirect" || (init?.redirect === "manual" && response.status === 0)) {
+    throw new ApiError(403, "Operator access required");
+  }
   if (!response.ok) {
     const body = await response.text();
     console.error(`API request failed (HTTP ${response.status})`);
@@ -136,17 +139,33 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
   return parseResponse(dashboardSummarySchema, json, "dashboard summary");
 }
 
+const ASSISTANT_CHAT_TIMEOUT_MS = 55_000;
+
 export async function runAssistantChat(input: AssistantChatRequest): Promise<AssistantChatResponse> {
   const payload = assistantChatRequestSchema.parse(input);
   const base=protectedAssistant && privateAssistantPortal ? new URL(privateAssistantPortal).origin : apiBase;
-  const send=()=>fetchJson(protectedAssistant ? "/ingest/assistant/chat" : "/api/assistant/chat", {
-    method: "POST",
-    credentials: protectedAssistant ? "include" : "omit",
-    redirect: "manual",
-    cache: "no-store",
-    headers: { "content-type": "application/json", "X-Beedle-Assistant": "1" },
-    body: JSON.stringify(payload)
-  },base);
+  const send=async()=>{
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ASSISTANT_CHAT_TIMEOUT_MS);
+    try {
+      return await fetchJson(protectedAssistant ? "/ingest/assistant/chat" : "/api/assistant/chat", {
+        method: "POST",
+        credentials: protectedAssistant ? "include" : "omit",
+        redirect: "manual",
+        cache: "no-store",
+        signal: controller.signal,
+        headers: { "content-type": "application/json", "X-Beedle-Assistant": "1" },
+        body: JSON.stringify(payload)
+      },base);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw new ApiError(504, "The Assistant request timed out. Please try again.");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   let json:unknown;
   try {
     json=await send();

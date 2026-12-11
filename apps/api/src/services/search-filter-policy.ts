@@ -1,6 +1,6 @@
 // Pure publication/filter SQL planning; parameter order and reference semantics are part of the contract.
 import { searchPublicationSql } from "./publication-policy";
-import { canonicalizeJudgeName } from "./judges";
+import { canonicalizeJudgeName, judgeSqlMatchValues } from "./judges";
 import { normalizeFilterValue } from "./legal-references";
 import { buildIndexCodeSelectionClause } from "./search-index-code-filter";
 import { normalizeWhitespace, uniq } from "./search-text";
@@ -389,22 +389,42 @@ export function buildSearchScope(
 
   const judgeFilters = requestedJudgeFilters(parsed.filters);
   if (judgeFilters.length > 0) {
-    clauses.push(`(${judgeFilters.map(() => "lower(coalesce(d.author_name, '')) = lower(?)").join(" OR ")})`);
-    params.push(...judgeFilters);
+    const judgeMatchValues = uniq(
+      judgeFilters.flatMap((judge) => judgeSqlMatchValues(judge, { includeHonorifics: true }))
+    );
+    if (judgeMatchValues.length === 1) {
+      clauses.push("(lower(coalesce(d.author_name, '')) = lower(?))");
+      params.push(judgeMatchValues[0]!);
+    } else {
+      // Bind the complete judge alias set as a single JSON array parameter so combining many
+      // judges with other filters stays well below D1's 100-parameter ceiling and expanding
+      // from 4 to 5+ judges never drops honorific aliases.
+      clauses.push("(lower(coalesce(d.author_name, '')) IN (SELECT lower(value) FROM json_each(?)))");
+      params.push(JSON.stringify(judgeMatchValues));
+    }
   }
 
   if (parsed.filters.decisionSeries) {
     // Citation is the canonical visible identifier. A small legacy set has a malformed citation,
-    // so fall back to case_number and then the persisted title only when neither prior value has
-    // a recognized T/L series prefix. This keeps filtering deterministic without hiding recoverable
-    // legacy decisions or relying on result text in the browser.
+    // so fall back to case_number and then a case-number-prefixed title (e.g., "T192134 ..." or
+    // "T-192134 ...") only when neither prior value has a recognized T/L series prefix. Requiring
+    // a digit after T/L (or T-/L-) prevents prose titles like "Tenant v. Landlord" from matching.
     clauses.push(`(
       CASE
         WHEN upper(substr(trim(coalesce(d.citation, '')), 1, 1)) IN ('T', 'L')
           THEN upper(substr(trim(d.citation), 1, 1))
         WHEN upper(substr(trim(coalesce(d.case_number, '')), 1, 1)) IN ('T', 'L')
           THEN upper(substr(trim(d.case_number), 1, 1))
-        ELSE upper(substr(trim(coalesce(d.title, '')), 1, 1))
+        WHEN upper(substr(trim(coalesce(d.title, '')), 1, 1)) IN ('T', 'L')
+          AND (
+            substr(trim(coalesce(d.title, '')), 2, 1) BETWEEN '0' AND '9'
+            OR (
+              substr(trim(coalesce(d.title, '')), 2, 1) = '-'
+              AND substr(trim(coalesce(d.title, '')), 3, 1) BETWEEN '0' AND '9'
+            )
+          )
+          THEN upper(substr(trim(d.title), 1, 1))
+        ELSE ''
       END
     ) = ?`);
     params.push(parsed.filters.decisionSeries);
@@ -435,6 +455,7 @@ export function activeStructuredFilterKinds(
   if (filters.rulesSection) kinds.push("rules_section");
   if (filters.ordinanceSection) kinds.push("ordinance_section");
   if (filters.partyName) kinds.push("party_name");
+  if (filters.chunkType) kinds.push("chunk_type");
   if (filters.fromDate || filters.toDate) kinds.push("date_range");
   return kinds;
 }

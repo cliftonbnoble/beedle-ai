@@ -33,7 +33,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.09,
-        "rerankScore": 1.530024,
+        "rerankScore": 1.69752,
         "why": [
           "section_priority_conclusions_of_law",
           "conclusion_of_law_priority",
@@ -60,7 +60,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.02,
-        "rerankScore": 0.459526,
+        "rerankScore": 0.451545,
         "why": [
           "section_priority_findings_of_fact",
           "broad_chunked_doc_admission",
@@ -82,17 +82,17 @@
         "citationAnchor": "T-12345#p1",
         "paragraphAnchor": "p1",
         "chunkType": "conclusions_of_law",
-        "score": 1.530024
+        "score": 1.69752
       },
       {
         "chunkId": "beta/p2",
-        "snippet": "d an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
+        "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
         "sectionLabel": "Findings of Fact",
         "sectionHeading": "Findings of Fact",
         "citationAnchor": "T-43210#p2",
         "paragraphAnchor": "p2",
         "chunkType": "findings_of_fact",
-        "score": 0.459526
+        "score": 0.451545
       }
     ],
     "snippet": "The tenant gave written repair notice about a roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8."
@@ -180,7 +180,7 @@
       },
       {
         "chunkId": "beta/p2",
-        "snippet": "ner. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
+        "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
         "sectionLabel": "Findings of Fact",
         "sectionHeading": "Findings of Fact",
         "citationAnchor": "T-43210#p2",
@@ -189,7 +189,7 @@
         "score": 1.044442
       }
     ],
-    "snippet": "ner. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment. The tenant gave written repair notice about a roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8."
+    "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet…  The tenant gave written repair notice about a roof leak. The Board considered the…"
   },
   {
     "query": "tenant roof leak",
@@ -288,7 +288,7 @@
       },
       {
         "chunkId": "beta/p2",
-        "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyme",
+        "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
         "sectionLabel": "Findings of Fact",
         "sectionHeading": "Findings of Fact",
         "citationAnchor": "T-43210#p2",
@@ -372,7 +372,7 @@
     "passages": [
       {
         "chunkId": "alpha/p1",
-        "snippet": " roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8.",
+        "snippet": "The tenant gave written repair notice about a roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8.",
         "sectionLabel": "Conclusions of Law",
         "sectionHeading": "Conclusions of Law",
         "citationAnchor": "T-12345#p1",
@@ -391,7 +391,7 @@
         "score": 0.542759
       }
     ],
-    "snippet": "roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8."
+    "snippet": "The tenant gave written repair notice about a roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8."
   },
   {
     "query": "owner move in",
@@ -444,7 +444,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.02,
-        "rerankScore": 1.3106,
+        "rerankScore": 1.488494,
         "why": [
           "section_priority_findings_of_fact",
           "multiword_phrase_match_boost:0.68",
@@ -471,16 +471,16 @@
       },
       {
         "chunkId": "beta/p2",
-        "snippet": "d mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
+        "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
         "sectionLabel": "Findings of Fact",
         "sectionHeading": "Findings of Fact",
         "citationAnchor": "T-43210#p2",
         "paragraphAnchor": "p2",
         "chunkType": "findings_of_fact",
-        "score": 1.3106
+        "score": 1.488494
       }
     ],
-    "snippet": "d mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.  The tenant gave written repair notice about a roof leak. The Board considered the"
+    "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet…  The tenant gave written repair notice about a roof leak. The Board considered the…"
   },
   {
     "query": "section 8 unlawful detainer",
@@ -516,7 +516,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.09,
-        "rerankScore": 0.661731,
+        "rerankScore": 0.655489,
         "why": [
           "section_priority_conclusions_of_law",
           "conclusion_authority_query_boost",
@@ -537,7 +537,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.02,
-        "rerankScore": 1.019682,
+        "rerankScore": 1.12681,
         "why": [
           "section_priority_findings_of_fact",
           "findings_issue_overlap_boost",
@@ -567,7 +567,7 @@
         "citationAnchor": "T-12345#p1",
         "paragraphAnchor": "p1",
         "chunkType": "conclusions_of_law",
-        "score": 0.661731
+        "score": 0.655489
       },
       {
         "chunkId": "beta/p2",
@@ -577,10 +577,10 @@
         "citationAnchor": "T-43210#p2",
         "paragraphAnchor": "p2",
         "chunkType": "findings_of_fact",
-        "score": 1.019682
+        "score": 1.12681
       }
     ],
-    "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjo  The tenant gave written repair notice about a roof leak. The Board considered the"
+    "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet…  The tenant gave written repair notice about a roof leak. The Board considered the…"
   },
   {
     "query": "mold",
@@ -718,7 +718,7 @@
         ]
       },
       {
-        "lexicalScore": 0.729167,
+        "lexicalScore": 0.625,
         "vectorScore": 0.78,
         "exactPhraseBoost": 0,
         "citationBoost": 0,
@@ -727,7 +727,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.02,
-        "rerankScore": 0.968095,
+        "rerankScore": 1.005177,
         "why": [
           "section_priority_findings_of_fact",
           "findings_issue_overlap_boost",
@@ -761,7 +761,7 @@
         "citationAnchor": "T-43210#p2",
         "paragraphAnchor": "p2",
         "chunkType": "findings_of_fact",
-        "score": 0.968095
+        "score": 1.005177
       }
     ],
     "snippet": "The tenant gave written repair notice about a roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8."
@@ -817,7 +817,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.02,
-        "rerankScore": 0.535968,
+        "rerankScore": 0.546134,
         "why": [
           "section_priority_findings_of_fact",
           "findings_issue_overlap_boost",
@@ -853,10 +853,10 @@
         "citationAnchor": "T-43210#p2",
         "paragraphAnchor": "p2",
         "chunkType": "findings_of_fact",
-        "score": 0.535968
+        "score": 0.546134
       }
     ],
-    "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjo  The tenant gave written repair notice about a roof leak. The Board considered the"
+    "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet…  The tenant gave written repair notice about a roof leak. The Board considered the…"
   },
   {
     "query": "storage",
@@ -1166,7 +1166,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.09,
-        "rerankScore": 1.530024,
+        "rerankScore": 1.69752,
         "why": [
           "section_priority_conclusions_of_law",
           "conclusion_of_law_priority",
@@ -1193,7 +1193,7 @@
         "partyNameBoost": 0,
         "judgeNameBoost": 0,
         "trustTierBoost": 0.02,
-        "rerankScore": 0.459526,
+        "rerankScore": 0.451545,
         "why": [
           "section_priority_findings_of_fact",
           "broad_chunked_doc_admission",
@@ -1215,17 +1215,17 @@
         "citationAnchor": "T-12345#p1",
         "paragraphAnchor": "p1",
         "chunkType": "conclusions_of_law",
-        "score": 1.530024
+        "score": 1.69752
       },
       {
         "chunkId": "beta/p2",
-        "snippet": "d an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
+        "snippet": "The tenant reported mold, no heat, a garage storage dispute and an unlawful detainer. The owner discussed an owner move in. The record addresses housing services and quiet enjoyment.",
         "sectionLabel": "Findings of Fact",
         "sectionHeading": "Findings of Fact",
         "citationAnchor": "T-43210#p2",
         "paragraphAnchor": "p2",
         "chunkType": "findings_of_fact",
-        "score": 0.459526
+        "score": 0.451545
       }
     ],
     "snippet": "The tenant gave written repair notice about a roof leak. The Board considered the repair notice and the complete record under Ordinance 37.8."

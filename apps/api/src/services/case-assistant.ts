@@ -63,6 +63,33 @@ function buildQueries(input: ReturnType<typeof caseAssistantRequestSchema.parse>
   return uniq([base, ...scoped].filter((item) => item.length > 0)).slice(0, 8);
 }
 
+const SEARCHES_PER_FILE_TYPE = 8;
+
+type CaseAssistantSearch = { query: string; rulesSection?: string; ordinanceSection?: string };
+
+/**
+ * The searches one file type gets, in the order their results are merged. A search filter holds one
+ * rules section and one ordinance section, so each selected combination is its own search. The request
+ * keeps its budget of searches: the first query, the one built from the facts, is searched under every
+ * combination, then the remaining queries under the first combination, then under the others.
+ */
+export function caseAssistantSearchPlan(
+  queries: string[],
+  fileType: "decision_docx" | "law_pdf",
+  sections: { rules_sections: string[]; ordinance_sections: string[] }
+): CaseAssistantSearch[] {
+  const rulesSections: Array<string | undefined> = fileType === "decision_docx" && sections.rules_sections.length ? uniq(sections.rules_sections) : [undefined];
+  const ordinanceSections: Array<string | undefined> =
+    fileType === "decision_docx" && sections.ordinance_sections.length ? uniq(sections.ordinance_sections) : [undefined];
+  const scopes = rulesSections.flatMap((rulesSection) => ordinanceSections.map((ordinanceSection) => ({ rulesSection, ordinanceSection })));
+  const [firstQuery, ...otherQueries] = queries;
+  if (firstQuery === undefined) return [];
+  return [
+    ...scopes.map((scope) => ({ query: firstQuery, ...scope })),
+    ...scopes.flatMap((scope) => otherQueries.map((query) => ({ query, ...scope })))
+  ].slice(0, SEARCHES_PER_FILE_TYPE);
+}
+
 async function runSearches(
   env: Env,
   queries: string[],
@@ -71,26 +98,28 @@ async function runSearches(
 ): Promise<SearchResponse["results"]> {
   const merged = new Map<string, SearchResponse["results"][number]>();
 
-  // The queries are independent and the merge is max-score-by-chunkId, so responses can be fetched
-  // concurrently; merging in query order afterwards keeps even the keep-first tie behavior identical
+  // The searches are independent and the merge is max-score-by-chunkId, so responses can be fetched
+  // concurrently; merging in plan order afterwards keeps even the keep-first tie behavior identical
   // to the previous sequential loop (which cost up to 8 serial searches of user-facing latency).
   // Concurrency is BOUNDED at 3 per file type: an unbounded 8-way burst of full search pipelines in
   // one request overloads the worker (verified locally — zero-hit queries take the expensive fallback
   // path and a 16-way burst crashed the dev worker) and would contend for the request's CPU/connection
   // budget in production. Two file types run in parallel upstream, so the request-wide cap is ~6.
+  const searches = caseAssistantSearchPlan(queries, fileType, input);
   const responses: SearchResponse[] = [];
-  for (let index = 0; index < queries.length; index += 3) {
+  for (let index = 0; index < searches.length; index += 3) {
     const batch = await Promise.all(
-      queries.slice(index, index + 3).map((query) =>
+      searches.slice(index, index + 3).map(({ query, rulesSection, ordinanceSection }) =>
         search(env, {
           query,
           limit: 12,
           filters: {
             fileType,
             approvedOnly: fileType === "decision_docx",
-            indexCode: fileType === "decision_docx" ? input.index_codes[0] : undefined,
-            rulesSection: fileType === "decision_docx" ? input.rules_sections[0] : undefined,
-            ordinanceSection: fileType === "decision_docx" ? input.ordinance_sections[0] : undefined
+            indexCodes: fileType === "decision_docx" && input.index_codes.length > 0 ? input.index_codes : undefined,
+            indexCodeOperator: fileType === "decision_docx" && input.index_codes.length > 1 ? "or" : undefined,
+            rulesSection,
+            ordinanceSection
           }
         }, {session:false})
       )
@@ -204,12 +233,12 @@ function buildReasons(
   }
 
   const matchingRules = input.rules_sections.filter((rule) => snippet.includes(normalize(rule)) || section.includes(normalize(rule)));
-  if (matchingRules.length > 0 || section.includes("rule")) {
+  if (matchingRules.length > 0 || (input.rules_sections.length > 0 && section.includes("rule"))) {
     reasons.push("Overlaps with requested rules sections");
   }
 
   const matchingOrdinances = input.ordinance_sections.filter((ord) => snippet.includes(normalize(ord)) || section.includes(normalize(ord)));
-  if (matchingOrdinances.length > 0 || section.includes("ordinance")) {
+  if (matchingOrdinances.length > 0 || (input.ordinance_sections.length > 0 && section.includes("ordinance"))) {
     reasons.push("Overlaps with ordinance-focused analysis");
   }
 

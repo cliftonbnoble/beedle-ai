@@ -12,7 +12,7 @@ export async function hasAnyExactIndexCodeCoverage(env: Env, filters: SearchRequ
   if (!requestedCodes.length) return false;
 
   for (const code of requestedCodes) {
-    const directValues = directIndexCodeMatchValuesForRequestedCode(code);
+    const directValues = directIndexCodeMatchValuesForRequestedCode(code, { includeGenericDhsFamilyAlias: false });
     // The FACET table (document_index_codes, FACET-01) is the authoritative population — checking
     // only document_reference_links here (the reference-EXTRACTION table, ~1% index-code coverage)
     // sent well-covered codes down the SOFT scope, which boosts instead of constraining: measured,

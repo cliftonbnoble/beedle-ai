@@ -124,7 +124,7 @@ export default function DraftingPage() {
       <section className="page-hero drafting-hero">
         <div>
           <p className="page-eyebrow">Drafting Workspace</p>
-          <h2 className="page-title">Drafting</h2>
+          <h1 className="page-title">Drafting</h1>
         </div>
         <StatusPill label="AI system drafting" />
       </section>

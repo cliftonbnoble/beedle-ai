@@ -90,7 +90,8 @@ test("phrase searches use FTS before falling back to broad LIKE scans", async ()
   assert.match(src, /const adaptivePhraseFloor = recallConfig\.shortBroadIssueSearch[\s\S]*Math\.max\(pageWindow \* 6, 120\)/);
   assert.match(src, /phraseFtsSearchLimit\(recallConfig, pageWindow\)/);
   assert.doesNotMatch(src, /Math\.max\(recallConfig\.lexicalSearchLimit, 360\)/);
-  assert.match(src, /const phraseFtsHasEnoughEvidence =[\s\S]*phraseFtsEligible[\s\S]*lexicalRows\.length >= Math\.min\(Math\.max\(parsed\.limit, 8\), 18\)[\s\S]*!activeStructuredKinds\.length/);
+  assert.match(src, /const phraseFtsRowCount = lexicalRows\.length;/);
+  assert.match(src, /const phraseFtsHasEnoughEvidence =[\s\S]*phraseFtsEligible[\s\S]*phraseFtsRowCount >= Math\.min\(Math\.max\(parsed\.limit, 8\), 18\)[\s\S]*!activeStructuredKinds\.length/);
   assert.match(src, /shouldSkipVectorSearch\(effectiveQuery, parsed\.filters, queryType\) \|\| phraseFtsHasEnoughEvidence/);
   assert.match(src, /if \(!skipLexicalForVectorFirstIssueSearch && lexicalRows\.length === 0\)[\s\S]*await lexicalSearch/);
 });
@@ -293,7 +294,7 @@ test("search scoring uses per-search derived query context in hot row scoring", 
   assert.match(src, /const phraseHints = lockoutScopePhraseHints\(query, normalizedQueryContext\)/);
   assert.match(src, /habitabilityScopePhraseHints\(query, \{ normalizedQuery \}\)/);
   assert.match(searchQueryAnalysisSrc, /lockBoxQuery: isLockBoxQuery\(context\.query, normalizedQueryContext\)/);
-  assert.match(searchQueryAnalysisSrc, /harassmentRetaliationQuery: \/\\b\(\?:harassment\|retaliation\\b\)\/\.test\(normalizedQuery\)/);
+  assert.match(searchQueryAnalysisSrc, /harassmentRetaliationQuery: \/\\b\(\?:harassment\|retaliation\)\\b\/\.test\(normalizedQuery\)/);
   assert.match(searchQueryAnalysisSrc, /wrongfulEvictionQuery: hasWrongfulEvictionPhrase\(normalizedQuery, \{ normalizedText: normalizedQuery \}\)/);
   assert.match(searchQueryAnalysisSrc, /wrongfulEvictionIssueQuery: isWrongfulEvictionIssueSearch\(context\.query, normalizedQueryContext\)/);
   assert.match(searchQueryAnalysisSrc, /coolingIssueQuery: isCoolingIssueQuery\(context\.query, normalizedQueryContext\)/);

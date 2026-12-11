@@ -18,6 +18,7 @@ export type ChatMessage = {
   retrievalContext?: AssistantChatResponse["retrievalContext"];
   model?: string;
   fallbackReason?: string | null;
+  omittedClaims?: AssistantChatResponse["omittedClaims"];
   pending?: boolean;
   streaming?: boolean;
   scopeLabel?: string;

@@ -130,23 +130,38 @@ export function completeAssistantComparison(claims:AssistantChatResponse['claims
     for(const side of requiredSides) {
         const represented=new Set(chosen.flatMap(claim=>claim.evidence.map(span=>span.documentId)));
         const candidates=rulings.filter(item=>item.side===side && !represented.has(item.source.documentId));
-        const existing=verified.find(claim=>assistantComparisonSide(claim.text)===side && !chosen.includes(claim)
+        const qualifyingVerified=verified.filter(claim=>assistantComparisonSide(claim.text)===side && !chosen.includes(claim)
             && claim.evidence.every(span=>span.documentId===claim.evidence[0]?.documentId)
             && claim.evidence.some(span=>candidates.some(item=>item.source.id===span.evidenceId && item.choice.text===span.quote)));
         const withBasis=candidates.find(item=>item.basis);
-        if(existing && !withBasis) {
-            chosen.push(existing);
+        if(qualifyingVerified.length && !withBasis) {
+            if(requiredSides.length === 1) {
+                // For positive-example queries, retain all distinct qualifying verified examples
+                // (each has passed onTopic + own-ruling disposition checks) rather than collapsing to one.
+                for(const claim of qualifyingVerified) {
+                    const docId=claim.evidence[0]?.documentId;
+                    if(!docId || represented.has(docId))continue;
+                    chosen.push(claim);
+                    represented.add(docId);
+                }
+            } else {
+                chosen.push(qualifyingVerified[0]!);
+            }
             representedSides.add(side);
             continue;
         }
         for(const {choice,source,decision,basis} of withBasis ? [withBasis,...candidates.filter(item=>item!==withBasis)] : candidates) {
+            if(represented.has(source.documentId))continue;
             const quote=basis ?? choice.text;
             try {
                 const [claim]=parseAssistantClaims(JSON.stringify({claims:[{text:quote,evidence:[{sourceId:source.id,quote}]}]}),evidence,decisions);
                 if(!claim)continue;
                 chosen.push({...claim,text:`${decision.citation}: “${quote}”`,status:'source_excerpt',flags:['relevance_requires_review']});
                 representedSides.add(side);
-                break;
+                represented.add(source.documentId);
+                // A comparison shows one ruling per side. A request for examples lists each decision that has one,
+                // as it does when the model supplies them.
+                if(requiredSides.length !== 1)break;
             } catch(error) {
                 if(!(error instanceof AssistantEvidenceError))throw error;
             }

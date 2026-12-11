@@ -117,11 +117,41 @@ function splitLongParagraph(text: string): string[] {
   return out.filter(Boolean);
 }
 
+const SINGLE_WORD_HEADING_CONTINUATION =
+  "(?!\\s+(?:OF|AND|TO|FOR|BY|IN|ON|FROM|WITH|UNDER|SECTION|SEC\\.?|NO\\.?|NUMBER|REGULATIONS?)\\b)";
+
 function expandEmbeddedHeadings(text: string): string[] {
   let working = String(text || "");
   for (const heading of EMBEDDED_HEADING_SPLITS) {
-    const pattern = new RegExp(`\\s*${escapeRegex(heading)}\\s*`, "g");
-    working = working.replace(pattern, `\n\n${heading}\n\n`);
+    const isSingleWord = !heading.includes(" ");
+    if (!isSingleWord) {
+      // Multi-word ALL-CAPS headings ("FINDINGS OF FACT", "CONCLUSIONS OF LAW", "INDEX CODES")
+      // frequently fuse onto prior DOCX text without punctuation ("...2019 CONCLUSIONS OF LAW 1.").
+      const pattern = new RegExp(`(?<![A-Za-z0-9])(${escapeRegex(heading)})(?::)?(?![A-Za-z0-9])`, "g");
+      working = working.replace(pattern, (_match, matchedHeading: string) => `\n\n${matchedHeading}\n\n`);
+      continue;
+    }
+    // Single-word ALL-CAPS headings ("ORDER", "DECISION", "RULES", "ORDINANCE"):
+    // allow start/newline, sentence punctuation, or lowercase/digit DOCX run-merges
+    // ("...per month ORDER 1.", "It was decided. ORDER: The landlord..."), while refusing
+    // mid-word matches ("ORDERED"), ALL-CAPS noun compounds ("WORK ORDER", "RENT STABILIZATION
+    // ORDINANCE"), and non-colon continuations ("RULES AND REGULATIONS").
+    const pattern = new RegExp(
+      `(^|\\n|[.;:)\\]]\\s+|(?<=[a-z0-9])\\s+)(${escapeRegex(heading)})(:?)(?![A-Za-z0-9])`,
+      "g"
+    );
+    const continuationCheck = new RegExp(`^${SINGLE_WORD_HEADING_CONTINUATION}`);
+    working = working.replace(
+      pattern,
+      (fullMatch, prefix: string, matchedHeading: string, colon: string, offset: number, source: string) => {
+        const after = source.slice(offset + fullMatch.length);
+        if (!colon && !continuationCheck.test(after)) {
+          return fullMatch;
+        }
+        const trimmedPrefix = prefix.replace(/[ \t]+$/g, "");
+        return `${trimmedPrefix}\n\n${matchedHeading}\n\n`;
+      }
+    );
   }
   return working
     .split(/\n{2,}/)

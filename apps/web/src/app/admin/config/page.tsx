@@ -59,7 +59,7 @@ export default function AdminConfigPage() {
       <section className="card" style={{ padding: "1rem", marginTop: "1rem" }}>
         <h2 style={{ marginTop: 0 }}>Fallback Resolver</h2>
         <form onSubmit={onResolve} style={{ display: "flex", gap: "0.6rem" }}>
-          <input value={query} onChange={(e) => setQuery(e.target.value)} style={{ flex: 1, padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border)" }} />
+          <input aria-label="Case type to resolve" value={query} onChange={(e) => setQuery(e.target.value)} style={{ flex: 1, padding: "0.55rem", borderRadius: "8px", border: "1px solid var(--border-control)" }} />
           <button type="submit" style={{ border: 0, borderRadius: "8px", padding: "0.55rem 0.85rem", background: "var(--accent)", color: "#fff", cursor: "pointer" }}>
             Resolve
           </button>

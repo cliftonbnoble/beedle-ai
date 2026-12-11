@@ -3,7 +3,7 @@ import { normalizeJudgeLookupKey, queryReferencesJudge } from "./judges";
 import { normalizeFilterValue } from "./legal-references";
 import { keywordSurfaceVariants, meaningfulPhraseTokens, phraseConceptGroups, phrasePriorityLexicalTerms, phraseSurfaceVariants, selectivePhraseConceptGroups, tokenSurfaceVariants } from "./search-concepts";
 import { hasAccommodationContext, hasCameraPrivacyContext, hasCoLivingContext, hasCommonAreasContext, hasExplicitOrdinance379Mention, hasGarageSpaceContext, hasHabitabilityServiceRestorationSignals, hasHomeownersExemptionContext, hasIntercomContext, hasOwnerMoveInPhrase, hasPackageSecurityContext, hasPorchContext, hasSection8Context, hasStairsContext, hasUnlawfulDetainerContext, hasWindowsContext, hasWrongfulEvictionContext, hasWrongfulEvictionLockoutContext, hasWrongfulEvictionPhrase, isAccommodationQuery, isAdjudicatedQuery, isAntInfestationQuery, isBuyoutPressureQuery, isBuyoutQuery, isCameraPrivacyQuery, isCaregiverQuery, isCoLivingQuery, isCollegeQuery, isCommonAreasQuery, isCoolingIssueQuery, isDivorceQuery, isDogQuery, isEvictionProtectionQuery, isGarageSpaceQuery, isHomeownersExemptionQuery, isInfestationAliasQuery, isIntercomQuery, isLeakWindowQuery, isLockBoxQuery, isMootQuery, isNuisanceQuery, isOwnerMoveInIssueSearch, isPackageSecurityQuery, isPhraseEvidenceQuery, isPoopQuery, isPorchQuery, isRemoteWorkQuery, isRentReductionQuery, isRoomHeatQuery, isSection8Query, isSection8UnlawfulDetainerQuery, isSelfEmployedQuery, isSocialMediaQuery, isStairsQuery, isUnlawfulDetainerQuery, isVectorFirstIssueSearch, isWindowsQuery, isWrongfulEvictionIssueSearch, requiresLockoutSpecificity, requiresOwnerMoveInFollowThroughSpecificity, requiresStrongIssueEvidence } from "./search-query-classification";
-import { STOPWORD_TOKENS, containsWholeWord, meaningfulLexicalTokens, normalize, normalizeWhitespace, tokenize, uniq } from "./search-text";
+import { STOPWORD_TOKENS, containsWholeWord, meaningfulLexicalTokens, normalize, normalizeWhitespace, shareTextMemo, tokenize, uniq } from "./search-text";
 import { SearchRequest } from "@beedle/shared";
 import type { ChunkRow, CuratedKeywordFamily, QueryDerivedContext, QueryIntent, SearchContext } from "./search-types";
 import { activeStructuredFilterKinds, buildIndexCodeFilterContext, requestedJudgeFilters } from './search-filter-policy';
@@ -337,8 +337,8 @@ export function lexicalTerms(query: string): string[] {
       /\boccup(?:y|ied|ancy)\b/.test(normalizedFull) ? "occupancy" : "",
       /\boccup(?:y|ied|ancy)\b/.test(normalizedFull) ? "occupy" : "",
       /\boccup(?:y|ied|ancy)\b/.test(normalizedFull) ? "occupied" : "",
-      /\boccup(?:y|ied|ancy)|resid(?:e|ed|ency)\b/.test(normalizedFull) ? "reside" : "",
-      /\boccup(?:y|ied|ancy)|resid(?:e|ed|ency)\b/.test(normalizedFull) ? "resided" : "",
+      /\b(?:occup(?:y|ied|ancy)|resid(?:e|ed|ency))\b/.test(normalizedFull) ? "reside" : "",
+      /\b(?:occup(?:y|ied|ancy)|resid(?:e|ed|ency))\b/.test(normalizedFull) ? "resided" : "",
       /\bnotice\b/.test(normalizedFull) ? "notice" : "",
       containsWholeWord(normalizedFull, "omi", { normalizedText: normalizedFull }) ? "omi" : ""
     ].filter(Boolean));
@@ -350,12 +350,12 @@ export function lexicalTerms(query: string): string[] {
       "wrongful eviction",
       "report of alleged wrongful eviction",
       "unlawful eviction",
-      /\block(?:ed)? out|lockout\b/.test(normalizedFull) ? "lockout" : "",
-      /\block(?:ed)? out|lockout\b/.test(normalizedFull) ? "locked out" : "",
+      /\b(?:lock(?:ed)? out|lockout)\b/.test(normalizedFull) ? "lockout" : "",
+      /\b(?:lock(?:ed)? out|lockout)\b/.test(normalizedFull) ? "locked out" : "",
       /\bself[-\s]?help\b/.test(normalizedFull) ? "self-help eviction" : "",
       /\bself[-\s]?help\b/.test(normalizedFull) ? "self help eviction" : "",
-      /\b(?:repair|repairs\b)/.test(normalizedFull) ? "repair" : "",
-      /\b(?:repair|repairs\b)/.test(normalizedFull) ? "repairs" : "",
+      /\b(?:repair|repairs)\b/.test(normalizedFull) ? "repair" : "",
+      /\b(?:repair|repairs)\b/.test(normalizedFull) ? "repairs" : "",
       /\bcomplain(?:ed|ing)?\b/.test(normalizedFull) ? "complaining" : "",
       containsWholeWord(normalizedFull, "awe", { normalizedText: normalizedFull }) ? "awe" : ""
     ].filter(Boolean));
@@ -400,16 +400,16 @@ export function inferIssueTerms(query: string, precomputed?: { normalizedQuery?:
   const hasOmiAcronym = containsWholeWord(q, "omi");
   const hasAweAcronym = containsWholeWord(q, "awe");
 
-  if (/\b(?:heat|heating|heater|boiler|radiator|hot water\b)/.test(q)) {
+  if (/\b(?:heat|heating|heater|boiler|radiator|hot water)\b/.test(q)) {
     add("heat", "heating", "heater", "boiler", "radiator", "hot water");
   }
-  if (/\b(?:cool|cooling|ventilation|air flow|air circulation|overheating|temperature control\b)/.test(q)) {
+  if (/\b(?:cool|cooling|ventilation|air flow|air circulation|overheating|temperature control)\b/.test(q)) {
     add("cooling", "ventilation", "air flow", "air circulation", "overheating", "temperature control");
   }
-  if (/\b(?:repair|maintenance|habitability|condition|defect\b)/.test(q)) {
+  if (/\b(?:repair|maintenance|habitability|condition|defect)\b/.test(q)) {
     add("repair", "maintenance", "habitability", "condition", "defect");
   }
-  if (/\b(?:mold|leak|water intrusion|plumbing|sewage\b)/.test(q)) {
+  if (/\b(?:mold|leak|water intrusion|plumbing|sewage)\b/.test(q)) {
     add("mold", "leak", "water intrusion", "plumbing", "sewage");
   }
   if (isInfestationAliasQuery(q)) {
@@ -448,7 +448,7 @@ export function inferIssueTerms(query: string, precomputed?: { normalizedQuery?:
     add("wrongful eviction", "report of alleged wrongful eviction", "unlawful eviction", "lockout", "locked out", "eviction");
     if (hasAweAcronym) add("awe");
   }
-  if (/\b(?:harassment|retaliation\b)/.test(q)) {
+  if (/\b(?:harassment|retaliation)\b/.test(q)) {
     add("harassment", "harass", "harassed", "harassing", "retaliation", "tenant harassment", "landlord conduct");
   }
   if (isAccommodationQuery(q)) {
@@ -549,18 +549,18 @@ function primaryIssueSignals(query: string, precomputed?: { normalizedQuery?: st
   const signals = new Set<string>();
 
   if (/\bmold\b/.test(normalized)) signals.add("mold");
-  if (/\b(?:heat|heating|heater|boiler|radiator\b)/.test(normalized)) signals.add("heat");
+  if (/\b(?:heat|heating|heater|boiler|radiator)\b/.test(normalized)) signals.add("heat");
   if (/\bhot water\b/.test(normalized)) signals.add("hot water");
   if (/\brodent\b/.test(normalized)) signals.add("rodent");
   if (/\bcockroach\b/.test(normalized)) signals.add("cockroach");
-  if (/\b(?:bed bug|bed bugs\b)/.test(normalized)) signals.add("bed bug");
+  if (/\b(?:bed bug|bed bugs)\b/.test(normalized)) signals.add("bed bug");
   if (isInfestationAliasQuery(normalized)) signals.add("infestation");
   if (hasOwnerMoveInPhrase(normalized, { normalizedText: normalized }) || containsWholeWord(normalized, "omi", { normalizedText: normalized }) || /\bowner occupancy\b/.test(normalized)) signals.add("owner move in");
   if (hasWrongfulEvictionPhrase(normalized, { normalizedText: normalized }) || containsWholeWord(normalized, "awe", { normalizedText: normalized })) signals.add("wrongful eviction");
-  if (/\block(?:ed)? out|lockout|changed locks?|denied access|self[-\s]?help eviction|shut off utilities\b/.test(normalized)) {
+  if (/\b(?:lock(?:ed)? out|lockout|changed locks?|denied access|self[-\s]?help eviction|shut off utilities)\b/.test(normalized)) {
     signals.add("lockout");
   }
-  if (/\b(?:harassment|retaliation\b)/.test(normalized)) signals.add("harassment");
+  if (/\b(?:harassment|retaliation)\b/.test(normalized)) signals.add("harassment");
   if (/\bbuyout\b/.test(normalized)) signals.add("buyout");
   if (isBuyoutPressureQuery(normalized)) {
     signals.add("harassment");
@@ -689,14 +689,14 @@ export function sentenceIssueAnchorTerms(query: string, precomputed?: { normaliz
   if (!normalized) return [];
 
   const anchors = new Set<string>();
-  if (/\bmold\b/.test(normalized) && /\b(?:repair|repairs\b)/.test(normalized)) {
+  if (/\bmold\b/.test(normalized) && /\b(?:repair|repairs)\b/.test(normalized)) {
     anchors.add("repair");
     anchors.add("repairs");
     anchors.add("failed to repair");
     anchors.add("reported");
   }
   if (hasOwnerMoveInPhrase(normalized, { normalizedText: normalized }) || containsWholeWord(normalized, "omi", { normalizedText: normalized })) {
-    if (/\boccup(?:y|ied|ancy)|resid(?:e|ed|ency)\b/.test(normalized)) {
+    if (/\b(?:occup(?:y|ied|ancy)|resid(?:e|ed|ency))\b/.test(normalized)) {
       anchors.add("owner occupancy");
       anchors.add("occupancy");
       anchors.add("occupy");
@@ -717,13 +717,13 @@ export function sentenceIssueAnchorTerms(query: string, precomputed?: { normaliz
     }
   }
   if (hasWrongfulEvictionPhrase(normalized, { normalizedText: normalized }) || containsWholeWord(normalized, "awe", { normalizedText: normalized })) {
-    if (/\block(?:ed)? out|lockout\b/.test(normalized)) {
+    if (/\b(?:lock(?:ed)? out|lockout)\b/.test(normalized)) {
       anchors.add("lockout");
       anchors.add("locked out");
     }
     if (/\bchanged locks?\b/.test(normalized)) anchors.add("changed locks");
     if (/\bdenied access\b/.test(normalized)) anchors.add("denied access");
-    if (/\b(?:shut off utilities|utility shutoff|utilities shut off\b)/.test(normalized)) {
+    if (/\b(?:shut off utilities|utility shutoff|utilities shut off)\b/.test(normalized)) {
       anchors.add("shut off utilities");
       anchors.add("utility shutoff");
     }
@@ -731,7 +731,7 @@ export function sentenceIssueAnchorTerms(query: string, precomputed?: { normaliz
       anchors.add("self-help eviction");
       anchors.add("self help eviction");
     }
-    if (/\b(?:repair|repairs\b)/.test(normalized)) {
+    if (/\b(?:repair|repairs)\b/.test(normalized)) {
       anchors.add("repair");
       anchors.add("repairs");
     }
@@ -741,10 +741,10 @@ export function sentenceIssueAnchorTerms(query: string, precomputed?: { normaliz
     }
     if (/\bnotice\b/.test(normalized)) anchors.add("notice");
   }
-  if (/\b(?:harassment|retaliation\b)/.test(normalized)) {
+  if (/\b(?:harassment|retaliation)\b/.test(normalized)) {
     anchors.add("harassment");
     anchors.add("retaliation");
-    if (/\b(?:notice|notices\b)/.test(normalized)) anchors.add("notice");
+    if (/\b(?:notice|notices)\b/.test(normalized)) anchors.add("notice");
     if (/\bentr(?:y|ies)\b/.test(normalized)) {
       anchors.add("entry");
       anchors.add("entries");
@@ -776,17 +776,17 @@ export function sentenceIssueAnchorTerms(query: string, precomputed?: { normaliz
     anchors.add("threats or intimidation");
   }
   if (
-    /\b(?:mold|hot water|heat|heating|heater|boiler|radiator|rodent|cockroach|bed bug|ventilation|leak|water intrusion|plumbing|sewage\b)/.test(
+    /\b(?:mold|hot water|heat|heating|heater|boiler|radiator|rodent|cockroach|bed bug|ventilation|leak|water intrusion|plumbing|sewage)\b/.test(
       normalized
     )
   ) {
-    if (/\breport(?:ed|ing)?|complain(?:ed|ing)?|notified|notice\b/.test(normalized)) {
+    if (/\b(?:report(?:ed|ing)?|complain(?:ed|ing)?|notified|notice)\b/.test(normalized)) {
       anchors.add("reported");
       anchors.add("complained");
       anchors.add("notified");
       anchors.add("notice");
     }
-    if (/\b(?:repair|repairs|restore|restored|service|services\b)/.test(normalized)) {
+    if (/\b(?:repair|repairs|restore|restored|service|services)\b/.test(normalized)) {
       anchors.add("repair");
       anchors.add("repairs");
       anchors.add("failed to repair");
@@ -800,11 +800,11 @@ export function sentenceIssueAnchorTerms(query: string, precomputed?: { normaliz
     anchors.add("service animal");
     anchors.add("support animal");
     anchors.add("emotional support animal");
-    if (/\brequest(?:ed|ing)?|ask(?:ed|ing)? for\b/.test(normalized)) {
+    if (/\b(?:request(?:ed|ing)?|ask(?:ed|ing)? for)\b/.test(normalized)) {
       anchors.add("requested");
       anchors.add("request");
     }
-    if (/\bdoctor|medical|disab(?:ility|led)\b/.test(normalized) || /\bservice animal\b/.test(normalized)) {
+    if (/\b(?:doctor|medical|disab(?:ility|led))\b/.test(normalized) || /\bservice animal\b/.test(normalized)) {
       anchors.add("medical provider");
       anchors.add("doctor");
       anchors.add("disability");
@@ -1152,7 +1152,7 @@ export function textContainsIssueSignal(text: string, signal: string, precompute
     return hasWrongfulEvictionLockoutContext(normalizedText, normalizedTextContext);
   }
   if (normalizedSignal === "infestation") {
-    return /\b(?:infestation|infestations|rodent|rodents|cockroach|cockroaches|roach|roaches|bed bug|bed bugs|mouse|mice|rat|rats|pest|pests\b)/.test(
+    return /\b(?:infestation|infestations|rodent|rodents|cockroach|cockroaches|roach|roaches|bed bug|bed bugs|mouse|mice|rat|rats|pest|pests)\b/.test(
       normalizedText
     );
   }
@@ -1166,13 +1166,13 @@ function inferProceduralTerms(query: string, precomputed?: { normalizedQuery?: s
   const out: string[] = [];
   const add = (...values: string[]) => out.push(...values);
 
-  if (/\b(?:notice|service|served|mail|mailing|posting\b)/.test(q)) {
+  if (/\b(?:notice|service|served|mail|mailing|posting)\b/.test(q)) {
     add("notice", "service", "served", "mail", "mailing", "posting", "repair request", "work order", "written notice");
   }
-  if (/\b(?:hearing|continuance|appearance|filing|deadline|extension\b)/.test(q)) {
+  if (/\b(?:hearing|continuance|appearance|filing|deadline|extension)\b/.test(q)) {
     add("hearing", "continuance", "appearance", "filing", "deadline", "extension");
   }
-  if (/\b(?:harassment|retaliation\b)/.test(q)) {
+  if (/\b(?:harassment|retaliation)\b/.test(q)) {
     add("tenant petition", "petition", "claim", "retaliation", "harassment", "section 37.10b");
   }
 
@@ -1324,7 +1324,7 @@ export function issueQueryIndexCodeHints(query: string, precomputed?: { normaliz
   if (!normalized) return [];
   const hints = new Set<string>();
 
-  if (/\b(?:heat|heating|heater|boiler|radiator\b)/.test(normalized)) {
+  if (/\b(?:heat|heating|heater|boiler|radiator)\b/.test(normalized)) {
     hints.add("G49");
     hints.add("G50");
   }
@@ -1332,7 +1332,7 @@ export function issueQueryIndexCodeHints(query: string, precomputed?: { normaliz
     hints.add("G52");
     hints.add("G53");
   }
-  if (/\b(?:mold|leak|water intrusion|plumbing|sewage\b)/.test(normalized)) {
+  if (/\b(?:mold|leak|water intrusion|plumbing|sewage)\b/.test(normalized)) {
     hints.add("G64");
   }
   if (/\bcockroach\b/.test(normalized)) {
@@ -1343,7 +1343,7 @@ export function issueQueryIndexCodeHints(query: string, precomputed?: { normaliz
     hints.add("G76");
     hints.add("G54");
   }
-  if (/\b(?:bed bug|bed bugs\b)/.test(normalized)) {
+  if (/\b(?:bed bug|bed bugs)\b/.test(normalized)) {
     hints.add("G40.1");
     hints.add("G54");
   }
@@ -1353,7 +1353,7 @@ export function issueQueryIndexCodeHints(query: string, precomputed?: { normaliz
     hints.add("G76");
     hints.add("G40.1");
   }
-  if (/\b(?:rent reduction|decrease in services|housing services\b)/.test(normalized)) {
+  if (/\b(?:rent reduction|decrease in services|housing services)\b/.test(normalized)) {
     hints.add("G27");
     hints.add("G28");
   }
@@ -1387,7 +1387,7 @@ export function issueQueryPhraseHints(query: string, precomputed?: { normalizedQ
     if (hasExplicitOrdinance379Mention(query, normalizedQueryContext)) hints.add("section 37.9");
     if (hasOmiAcronym) hints.add("omi");
   }
-  if (/\b(?:harassment|retaliation\b)/.test(normalized)) {
+  if (/\b(?:harassment|retaliation)\b/.test(normalized)) {
     hints.add("harassment");
     hints.add("tenant harassment");
     hints.add("retaliation");
@@ -1509,7 +1509,7 @@ export function issueQueryReferenceHints(query: string, precomputed?: { normaliz
   if (hasWrongfulEvictionPhrase(normalized, normalizedText) || containsWholeWord(normalized, "awe", normalizedText)) {
     ordinanceSections.add("37.9");
   }
-  if (/\b(?:harassment|retaliation\b)/.test(normalized)) {
+  if (/\b(?:harassment|retaliation)\b/.test(normalized)) {
     ordinanceSections.add("37.10B");
     ordinanceSections.add("37.10b");
   }
@@ -1554,8 +1554,8 @@ export function requiresHabitabilitySpecificity(query: string, precomputed?: { n
   if (!normalized) return false;
   const conditionSignals = precomputed?.primarySignals ?? requiredHabitabilityPrimarySignals(query, { normalizedQuery: normalized });
   if (conditionSignals.length === 0) return false;
-  const hasReportingSignals = /\breport(?:ed|ing)?|complain(?:ed|ing)?|notified|notice\b/.test(normalized);
-  const hasRepairSignals = /\b(?:repair|repairs|restore|restored|service|services\b)/.test(normalized);
+  const hasReportingSignals = /\b(?:report(?:ed|ing)?|complain(?:ed|ing)?|notified|notice)\b/.test(normalized);
+  const hasRepairSignals = /\b(?:repair|repairs|restore|restored|service|services)\b/.test(normalized);
   return hasReportingSignals || hasRepairSignals;
 }
 
@@ -1816,7 +1816,13 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
   const primarySignals = primaryIssueSignals(context.query, normalizedQueryContext);
   const literalKeywordTokensForQuery = literalKeywordTokens(context.query, normalizedQueryContext);
   const sentenceStyleReasoningQuery = isSentenceStyleReasoningQuery(context);
-  return {
+  const queryLexicalTokens = meaningfulLexicalTokens(context.query);
+  const retrievalLexicalTokens = meaningfulLexicalTokens(context.retrievalQuery);
+  const retrievalLexicalTokenSet = new Set(retrievalLexicalTokens);
+  const queryLexicalSubsetOfRetrieval =
+    queryLexicalTokens.every((token) => retrievalLexicalTokenSet.has(token)) &&
+    phraseTokens.every((token) => retrievalLexicalTokenSet.has(token));
+  const derived: QueryDerivedContext = {
     normalizedQuery,
     normalizedRetrievalQuery,
     queryIntent: inferQueryIntent(context, normalizedQueryContext),
@@ -1825,7 +1831,9 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
     proceduralTerms,
     normalizedProceduralTerms: proceduralTerms.map((term) => normalize(term)).filter(Boolean),
     longQueryTokens: queryTokens.filter((token) => token.length > 3),
-    retrievalLexicalTokens: meaningfulLexicalTokens(context.retrievalQuery),
+    queryLexicalTokens,
+    retrievalLexicalTokens,
+    queryLexicalSubsetOfRetrieval,
     normalizedRetrievalPhraseConceptGroups,
     primarySignals,
     normalizedPrimarySignals: primarySignals.map((signal) => normalize(signal)),
@@ -1869,7 +1877,7 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
     ),
     lockoutSpecificityRequired: requiresLockoutSpecificity(context.query, normalizedQueryContext),
     lockBoxQuery: isLockBoxQuery(context.query, normalizedQueryContext),
-    harassmentRetaliationQuery: /\b(?:harassment|retaliation\b)/.test(normalizedQuery),
+    harassmentRetaliationQuery: /\b(?:harassment|retaliation)\b/.test(normalizedQuery),
     wrongfulEvictionQuery: hasWrongfulEvictionPhrase(normalizedQuery, { normalizedText: normalizedQuery }),
     wrongfulEvictionIssueQuery: isWrongfulEvictionIssueSearch(context.query, normalizedQueryContext),
     coolingIssueQuery: isCoolingIssueQuery(context.query, normalizedQueryContext),
@@ -1925,6 +1933,15 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
     explicitJudgeLookupKeys: explicitJudgeFilters.map((judge) => normalizeJudgeLookupKey(judge)),
     referencedJudgeLookupKeys: referencedJudges.map((judge) => normalizeJudgeLookupKey(judge))
   };
+  // This context and its term arrays belong to one request. Per-text results computed against them are memoized until it ends.
+  shareTextMemo([
+    derived,
+    derived.normalizedPhraseConceptGroups,
+    derived.normalizedRetrievalPhraseConceptGroups,
+    derived.normalizedPrimarySignals,
+    derived.normalizedSentenceFactualTokens
+  ]);
+  return derived;
 }
 
 

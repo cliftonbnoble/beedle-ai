@@ -2,9 +2,9 @@
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
 import { getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, isSupportingFactSectionLabel, normalizeChunkTypeLabel, textContainsIssueSignal } from "./search-query-analysis";
 import { hasBuyoutContext, hasBuyoutPressureContext, hasCameraPrivacyContext, hasConcretePhraseFactSignal, hasHarassmentContext, hasLockBoxContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPackageDeliverySecurityContext, hasRepairNoticeContext, hasSection8Context, hasStrongPoopDecisionContext, hasUnlawfulDetainerContext, hasWeakRodentPoopContext, hasWrongfulEvictionLockoutContext, isGenericHousingServiceStandard, isHousingServicesDefinitionBoilerplate, isOwnerMoveInLegalStandardBoilerplate } from "./search-query-classification";
-import { normalize, uniq } from "./search-text";
+import { memoizedForText, normalize, uniq } from "./search-text";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
-import { buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chunkMatchesIssueTerms, chunkMatchesProceduralTerms, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, decisionLayerSnippetText, exactMultiWordPhraseScore, habitabilityCoverageSignals, hasCapitalImprovementCostDrift, hasMalformedDocxArtifact, hasSevereExtractionArtifact, hasStrongIssueEvidence, hasWaterHeaterDrift, hasWrongContextForQuery, isGenericAweDecisionLayer, isIssueDisfavoredChunkType, isLowSignalStructuralChunkType, isLowSignalTabularChunkType, isLowSignalVectorOnlyChunkType, isLowValueIssueIntentChunkType, issueSignalHitCount, leakWindowContextAdjustment, parseAnchorOrdinal, rowMatchesQueryGuard, rowMatchesReferencedJudge, sentenceFactualTokenMetrics } from './search-evidence-policy';
+import { MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chunkMatchesIssueTerms, chunkMatchesProceduralTerms, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, decisionLayerSnippetText, exactMultiWordPhraseScore, habitabilityCoverageSignals, hasCapitalImprovementCostDrift, hasMalformedDocxArtifact, hasSevereExtractionArtifact, hasStrongIssueEvidence, hasWaterHeaterDrift, hasWrongContextForQuery, isGenericAweDecisionLayer, isIssueDisfavoredChunkType, isLowSignalStructuralChunkType, isLowSignalTabularChunkType, isLowSignalVectorOnlyChunkType, isLowValueIssueIntentChunkType, issueSignalHitCount, leakWindowContextAdjustment, parseAnchorOrdinal, rowMatchesQueryGuard, rowMatchesReferencedJudge, sentenceFactualTokenMetrics } from './search-evidence-policy';
 import { toSearchResultPassage } from './search-snippets';
 import { scoreRow } from './search-ranking';
 
@@ -241,7 +241,10 @@ function representativeChunkDisplayScore(
 
   if (isLowSignalStructuralChunkType(candidate.row.sectionLabel || "")) score -= 0.12;
   if (isLowSignalTabularChunkType(candidate.row.sectionLabel || "")) score -= 0.14;
-  if (isHousingServicesDefinitionBoilerplate(searchableText, { normalizedText }) && secondaryHits === 0) score -= 0.12;
+  const definitionBoilerplate = memoizedForText(queryDerived, "isHousingServicesDefinitionBoilerplate", "", normalizedText, () =>
+    isHousingServicesDefinitionBoilerplate(searchableText, { normalizedText })
+  );
+  if (definitionBoilerplate && secondaryHits === 0) score -= 0.12;
   if (queryDerived.ownerMoveInQuery && isOwnerMoveInLegalStandardBoilerplate(searchableText, { normalizedText }) && anchorHits === 0) score -= 0.14;
 
   return Number(score.toFixed(6));
@@ -914,11 +917,14 @@ export function orderDecisionFirst(
         ];
       }
 
+      const baseDocScore = Number(
+        ((top?.diagnostics.rerankScore || 0) + supportScore + docBoost + evidenceBoost + trustBoost + (evidence?.docBoost || 0) + layerBoost).toFixed(6)
+      );
+
       return {
         documentId,
-        docScore: Number(
-          ((top?.diagnostics.rerankScore || 0) + supportScore + docBoost + evidenceBoost + trustBoost + (evidence?.docBoost || 0) + layerBoost).toFixed(6)
-        ),
+        baseDocScore,
+        docScore: baseDocScore,
         rows: displayRows.map((candidate, index) =>
           index === 0 && layerReasons.length
             ? {
@@ -1052,9 +1058,17 @@ export function orderDecisionFirst(
     .sort((a, b) => {
       const diff = b.docScore - a.docScore;
       if (diff !== 0) return diff;
+      const dateDiff = String(b.rows[0]?.row.decisionDate || "").localeCompare(String(a.rows[0]?.row.decisionDate || ""));
+      if (dateDiff !== 0) return dateDiff;
       return a.documentId.localeCompare(b.documentId);
     })
-    .flatMap((group) => group.rows);
+    .flatMap((group) => {
+      // Emit the partition-independent intrinsic document score (before cohort-relative
+      // shard penalties) so two identical decisions hash-assigned to different partitions
+      // produce identical comparable scores during cross-partition merge.
+      const documentScore = Math.max(0, Number(group.baseDocScore.toFixed(6)));
+      return group.rows.map((item) => ({ ...item, documentScore }));
+    });
 }
 
 
@@ -1232,9 +1246,10 @@ export function buildDecisionScopedCandidates(
   context: SearchContext,
   decisionScopeDocumentIds: string[],
   explicitJudgeFilters: string[],
-  options?: { relaxedCombinedFilterRecovery?: boolean }
+  options?: { relaxedCombinedFilterRecovery?: boolean; preScoredByChunkId?: ReadonlyMap<string, RankingDiagnostics> }
 ) {
   const relaxedCombinedFilterRecovery = Boolean(options?.relaxedCombinedFilterRecovery);
+  const preScoredByChunkId = options?.preScoredByChunkId;
   const queryDerived = getQueryDerivedContext(context);
   const section8UdDocumentSupportIds = queryDerived.section8UdQuery
     ? buildSection8UdDocumentSupportSet(rows, context)
@@ -1242,13 +1257,16 @@ export function buildDecisionScopedCandidates(
 
   const decisionScopeDocumentIdSet = new Set(decisionScopeDocumentIds);
   const base = rows
+    .filter((row) => decisionScopeDocumentIdSet.has(row.documentId))
+    .filter((row) => rowMatchesQueryGuard(row, context.query, context))
+    .filter((row) => chunkTypeMatchesFilter(row.sectionLabel, context.filters.chunkType))
     .map((row) => {
-      const diagnostics = scoreRow(row, vectorScores.get(row.chunkId) ?? 0, context);
+      const cached = preScoredByChunkId?.get(row.chunkId);
+      const diagnostics = cached
+        ? { ...cached, why: [...cached.why] }
+        : scoreRow(row, vectorScores.get(row.chunkId) ?? 0, context);
       return { row, diagnostics };
-    })
-    .filter(({ row }) => decisionScopeDocumentIdSet.has(row.documentId))
-    .filter(({ row }) => rowMatchesQueryGuard(row, context.query, context))
-    .filter(({ row }) => chunkTypeMatchesFilter(row.sectionLabel, context.filters.chunkType));
+    });
 
   if (!relaxedCombinedFilterRecovery) {
     const strict = base
@@ -1405,7 +1423,7 @@ export function buildDecisionScopedCandidates(
 }
 
 
-export function diversify(rows: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }>, context: SearchContext, limit: number) {
+export function diversify<T extends { row: ChunkRow; diagnostics: RankingDiagnostics }>(rows: T[], context: SearchContext, limit: number): T[] {
   const maxPerDocument =
     context.filters.documentId
       ? Math.max(3, limit)
@@ -1422,7 +1440,7 @@ export function diversify(rows: Array<{ row: ChunkRow; diagnostics: RankingDiagn
   const perDoc = new Map<string, number>();
   const seenAnchors = new Set<string>();
   const selectedAnchorOrdinalsByDoc = new Map<string, number[]>();
-  const out: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }> = [];
+  const out: T[] = [];
 
   for (const candidate of rows) {
     const anchorIdentity=JSON.stringify([candidate.row.documentId,candidate.row.citationAnchor||candidate.row.chunkId]);
@@ -1457,7 +1475,7 @@ export function diversify(rows: Array<{ row: ChunkRow; diagnostics: RankingDiagn
 
 
 export function applyLowSignalStructuralGuard(
-  rows: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }>,
+  rows: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }>,
   context: SearchContext,
   limit: number
 ) {
@@ -1467,9 +1485,9 @@ export function applyLowSignalStructuralGuard(
   }
 
   const maxLowSignalInTop = Math.max(1, Math.floor(limit / 5));
+  const boundedLowSignalLimit = Math.min(MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, maxLowSignalInTop);
   let lowSignalCount = 0;
-  const preferred: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }> = [];
-  const overflow: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }> = [];
+  const preferred: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics; documentScore?: number }> = [];
 
   for (const candidate of rows) {
     const lowSignal = isLowSignalStructuralChunkType(candidate.row.sectionLabel || "");
@@ -1477,13 +1495,13 @@ export function applyLowSignalStructuralGuard(
       preferred.push(candidate);
       continue;
     }
-    if (lowSignalCount < maxLowSignalInTop) {
+    if (lowSignalCount < boundedLowSignalLimit) {
       preferred.push(candidate);
       lowSignalCount += 1;
-      continue;
     }
-    overflow.push(candidate);
   }
 
-  return [...preferred, ...overflow].slice(0, limit);
+  // When substantive matches run out, return a shorter list capped at boundedLowSignalLimit
+  // captions rather than padding page 1 with excess low-signal caption rows.
+  return preferred.slice(0, limit);
 }
