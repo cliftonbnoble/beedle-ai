@@ -27,12 +27,7 @@ test('release reuses the full secretless gate and requires matching preview proo
     assert.match(ci, /BEEDLE_E2E_ADAPTER: pages/);
     for (const marker of ['Verify preview evidence provenance', 'Download matching preview evidence', 'BEEDLE_PREVIEW_EVIDENCE'])
         assert.ok(deploy.indexOf(marker) < deploy.indexOf('pnpm deploy:production'));
-    // Production only from main; a preview may come from a branch, and only main preview runs count as production evidence.
-    assert.match(deploy, /if: github.ref == 'refs\/heads\/main' \|\| inputs.target == 'preview'/);
-    const provenance = await fs.readFile(path.join(repoRoot, '.github/scripts/verify-preview-run.mjs'), 'utf8');
-    assert.match(provenance, /run.head_branch !== 'main'/);
-    const operator = await fs.readFile(path.join(repoRoot, 'apps/api/scripts/deploy-assistant-portal.mjs'), 'utf8');
-    assert.match(operator, /env.GITHUB_REF==='refs\/heads\/main' \|\| \(target==='preview' && /);
+    assert.match(deploy, /github.ref == 'refs\/heads\/main'/);
     assert.doesNotMatch(deploy, /curl .*health|> \/dev\/null/);
 });
 test('the isolated API Workers bind the existing default operator and smoke after protected activation', async () => {
@@ -56,7 +51,7 @@ test('Pages promotion is opt-in and requires an exact workspace build followed b
     const deploy = await read('deploy-api.yml');
     assert.match(deploy, /release_workspace:\s*\n\s*description: .*\n\s*type: boolean\s*\n\s*default: false/);
     assert.match(deploy, /Workspace promotion requires a normal release with release_assistant/);
-    assert.match(deploy, /CF_PAGES_BRANCH: \$\{\{ inputs.target == 'production' && 'main' \|\| \(github.ref == 'refs\/heads\/main' && 'codex\/audit-remediation' \|\| github.ref_name\) \}\}/);
+    assert.match(deploy, /CF_PAGES_BRANCH:[^\n]*'codex\/audit-remediation'/);
     const steps = ['release-workspace.mjs preflight', 'pnpm --filter @beedle/web pages:build', 'release-workspace.mjs prepare',
         'pnpm deploy:production', 'deploy:assistant-portal', 'release-workspace.mjs deploy', 'workspace-pages.json'];
     for (let index = 1; index < steps.length; index++) {

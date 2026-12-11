@@ -40,9 +40,7 @@ jobs:
 
   deploy:
     needs: quality
-    # Production releases only from main. An isolated preview may also come from a branch; verify-preview-run.mjs
-    # accepts only main preview runs as production evidence, so a branch preview can never promote to production.
-    if: github.ref == 'refs/heads/main' || inputs.target == 'preview'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: api-${{ inputs.target }}
@@ -136,7 +134,7 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
           CF_PAGES: '1'
-          CF_PAGES_BRANCH: ${{ inputs.target == 'production' && 'main' || (github.ref == 'refs/heads/main' && 'codex/audit-remediation' || github.ref_name) }}
+          CF_PAGES_BRANCH: ${{ inputs.target == 'production' && 'main' || 'codex/audit-remediation' }}
           BEEDLE_PRODUCTION_BRANCH: main
           NEXT_TELEMETRY_DISABLED: '1'
           VERCEL_TELEMETRY_DISABLED: '1'
