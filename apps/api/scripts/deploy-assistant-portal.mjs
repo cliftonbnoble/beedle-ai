@@ -1,3 +1,4 @@
+import { releaseTransport } from './lib/preview-release-transport.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -21,6 +22,7 @@ const tmp=env.RUNNER_TEMP;
 const bundle=readFileSync(join(tmp,'assistant-portal.mjs'));
 const canary=readPublicAssistantCanary(join(tmp,'release-plan.json'));
 const { vars }=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url))).env[target];
+const transport=await releaseTransport(target,vars.SOURCE_PROXY_BASE_URL);
 const requiredCount=production?14031:68;
 const readReport=name=>JSON.parse(readFileSync(join(tmp,name),'utf8'));
 const apiReport=readReport('release-report.json');
@@ -127,6 +129,7 @@ const candidate=await cf(script(operator)+'/versions',{method:'POST',body:form})
 const next=await resources(operator,candidate.id);
 requireState(isDeepStrictEqual(ordered(next.bindings.map(canonical)),ordered(desired.values())) &&
   isDeepStrictEqual(next.script_runtime,runtime),'Inactive operator configuration changed');
+await transport.confirm();
 await accessBoundary();
 requireState(isDeepStrictEqual(await active(operator),before) && isDeepStrictEqual(await active(api),apiActive),'A release moved during preparation');
 record.version=candidate.id;
@@ -141,11 +144,12 @@ async function requireActiveRelease(message) {
 await requireActiveRelease('The expected API and operator activation could not be confirmed');
 await accessBoundary();
 const publicAssistant=await publicAssistantSmoke({apiOrigin:vars.SOURCE_PROXY_BASE_URL,pageOrigin:vars.CORS_ALLOWED_ORIGINS,
-  corpusRevision:apiReport.corpusRevision,canary,recheckDeployment:async()=>{
+  corpusRevision:apiReport.corpusRevision,canary,fetchImpl:transport.fetchImpl,recheckDeployment:async()=>{
     await delay(10_000);
     await requireActiveRelease('A release moved while the Assistant model was unavailable');
     console.log('Rechecking the cited Assistant response after an unavailable model call.');
   }});
+await transport.confirm();
 await requireActiveRelease('A release moved during public Assistant verification');
 writeFileSync(receipt,JSON.stringify({...record,publicAssistant,passed:true})+'\n');
 console.log('Verified protected '+target+' operator and public cited chat across the release of '+manifest.documents+' published documents.');

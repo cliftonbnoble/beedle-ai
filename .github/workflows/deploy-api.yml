@@ -164,6 +164,8 @@ jobs:
         working-directory: apps/api
         env:
           TARGET: ${{ inputs.target }}
+          BEEDLE_PREVIEW_CLIENT_ID: ${{ inputs.target == 'preview' && secrets.BEEDLE_PREVIEW_CLIENT_ID || '' }}
+          BEEDLE_PREVIEW_CLIENT_SECRET: ${{ inputs.target == 'preview' && secrets.BEEDLE_PREVIEW_CLIENT_SECRET || '' }}
           BEEDLE_PREPARE_PREVIEW: ${{ inputs.prepare_preview && '1' || '0' }}
           BEEDLE_RELEASE_BINDINGS_FILE: ${{ runner.temp }}/release-bindings.json
           BEEDLE_RELEASE_SMOKE_PLAN: ${{ runner.temp }}/release-plan.json
@@ -180,6 +182,8 @@ jobs:
         if: inputs.release_assistant
         env:
           TARGET: ${{ inputs.target }}
+          BEEDLE_PREVIEW_CLIENT_ID: ${{ inputs.target == 'preview' && secrets.BEEDLE_PREVIEW_CLIENT_ID || '' }}
+          BEEDLE_PREVIEW_CLIENT_SECRET: ${{ inputs.target == 'preview' && secrets.BEEDLE_PREVIEW_CLIENT_SECRET || '' }}
           ASSISTANT_OPENROUTER_KEY: ${{ secrets.ASSISTANT_OPENROUTER_KEY }}
         run: pnpm --filter @beedle/api deploy:assistant-portal
       - name: Promote and verify the exact Beedle Pages workspace

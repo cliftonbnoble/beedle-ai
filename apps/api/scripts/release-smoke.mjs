@@ -1,3 +1,4 @@
+import { releaseTransport } from './lib/preview-release-transport.mjs';
 import fs from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { semanticSmoke } from './lib/release-smoke.mjs';
@@ -15,9 +16,11 @@ try {
     if (!stat.isFile() || stat.size > 256 * 1024)
         throw new Error('Smoke plan must be a JSON file no larger than 256 KiB');
     const manifest=target.vars.CORPUS_PARTITIONS_JSON?parseCorpusPartitionManifest(target.vars.CORPUS_PARTITIONS_JSON):null;
-    const report = await semanticSmoke({ apiBase: target.vars.SOURCE_PROXY_BASE_URL, environment: values.environment, revision: values.revision,
+    const transport = await releaseTransport(values.environment, target.vars.SOURCE_PROXY_BASE_URL);
+    const report = await semanticSmoke({ fetchImpl: transport.fetchImpl, apiBase: target.vars.SOURCE_PROXY_BASE_URL, environment: values.environment, revision: values.revision,
         configSha256: await targetFingerprint(config, values.environment), contractSha256: await fingerprint(contract),
         plan: JSON.parse(await fs.readFile(values.plan, 'utf8')), reviewedBatch:manifest?.reviewedBatch });
+    await transport.confirm();
     await fs.writeFile(values.out, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     console.log(JSON.stringify({ passed: true, checks: report.checks }));
 }
