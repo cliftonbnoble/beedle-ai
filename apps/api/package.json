@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "wrangler dev --local",
     "deploy": "node ./scripts/deploy-environment.mjs",
+    "check:preview-access": "node ./scripts/check-preview-access.mjs",
     "seed:demo": "node ./scripts/seed-demo.mjs",
     "import:pilot": "node ./scripts/import-pilot-batch.mjs",
     "reprocess:pilot": "node ./scripts/reprocess-pilot-batch.mjs",
