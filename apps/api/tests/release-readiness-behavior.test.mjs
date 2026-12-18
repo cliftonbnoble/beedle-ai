@@ -1,3 +1,4 @@
+import { fixtureTransport, origin as previewApi } from './helpers/preview-service.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -233,6 +234,25 @@ test('release executor refuses malformed plans, incomplete preflight or missing 
     assert.equal(prepared.passed, false);
     await assert.rejects(validatePreviewEvidence(selected, vars.RELEASE_REVISION, prepared));
 });
+test('protected preview preserves opening, three searches, original digest and closing readiness',async()=>{
+    const f=smokeFixture();
+    const {createHash}=await import('node:crypto');
+    f.plan.sources[0].sha256=createHash('sha256').update(f.original).digest('hex');
+    const paths=[];
+    const t=await fixtureTransport((url,init)=>{
+        paths.push(url.pathname);
+        if(url.pathname.includes('readiness'))return Response.json(f.readiness);
+        if(url.pathname.startsWith('/source/'))return new Response(f.original);
+        return Response.json({corpusRevision:'42',results:JSON.parse(init.body).query==='unmatched nonsense'?[]:[{documentId:'doc-positive'}]});
+    });
+    const result=await semanticSmoke({apiBase:previewApi,environment:'preview',revision:vars.RELEASE_REVISION,
+        configSha256:vars.RELEASE_CONFIG_SHA256,contractSha256:'c'.repeat(64),plan:f.plan,fetchImpl:t.fetchImpl});
+    await t.confirm();
+    assert.equal(result.passed,true);
+    assert.deepEqual(paths,['/admin/release-readiness','/search','/search','/search','/source/doc-positive','/admin/release-readiness']);
+    assert.doesNotMatch(JSON.stringify(result),/test-only-|access-client/i);
+});
+
 test('opening readiness waits only on a known healthy prior revision and runs each smoke check once', async () => {
     const previousRevision = 'e'.repeat(40);
     const fixture = smokeFixture();

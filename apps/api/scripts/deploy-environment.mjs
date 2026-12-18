@@ -2,6 +2,7 @@ import { readFileSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { releaseTransport } from './lib/preview-release-transport.mjs';
 import { validateDeployment } from './lib/deployment-config.mjs';
 import { preflight, preparationPreflight, validatePreviewEvidence, wranglerJson } from './lib/release-preflight.mjs';
 import { semanticSmoke, readSmokePlan, assertReviewedBatchPlan, ReleaseReadinessError, SemanticSmokeError } from './lib/release-smoke.mjs';
@@ -104,8 +105,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
             await withProtectedWranglerConfig(config, (configPath, working) =>
                 runWrangler(['deploy', '--env', environment, '--dry-run', '--outdir', join(working, 'bundle')], configPath));
         else {
-            const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-            if (execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim())
+            const gitEnv = { ...process.env };
+            delete gitEnv.BEEDLE_PREVIEW_CLIENT_ID;
+            delete gitEnv.BEEDLE_PREVIEW_CLIENT_SECRET;
+            const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', env: gitEnv }).trim();
+            if (execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8', env: gitEnv }).trim())
                 throw new Error('Real releases require a clean committed checkout');
             const output = process.env.BEEDLE_RELEASE_REPORT;
             if (!output || existsSync(output))
@@ -115,6 +119,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
             const previewEvidence=environment==='production'?readPrivateJson(process.env.BEEDLE_PREVIEW_EVIDENCE):undefined;
             writeFileSync(output,JSON.stringify({version:1,passed:false,phase:'preflight',environment,codeRevision:revision})+'\n',{flag:'wx',mode:0o600});
             receipt = { output, environment, revision };
+            const transport = await releaseTransport(environment, config.env[environment].vars.SOURCE_PROXY_BASE_URL);
             const report = await withProtectedWranglerConfig(config, configPath => executeRelease({
                 config, environment, revision, prepare, plan, previewEvidence,
             }, {
@@ -130,9 +135,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
                         console.warn('Previous release revision unavailable. Opening readiness will use one check.');
                     }
                 },
-                runDeployment: async (target) => runWrangler(['deploy', '--env', environment, '--var', 'RELEASE_REVISION:' + revision,
-                    '--var', 'RELEASE_CONFIG_SHA256:' + target.configSha256, '--var', 'RELEASE_MAINTENANCE_ONLY:' +
-                    String(target.maintenanceOnly), '--tag', revision], configPath),
+                smoke: async options => {
+                    const result = await semanticSmoke({ ...options, fetchImpl: transport.fetchImpl });
+                    await transport.confirm();
+                    return result;
+                },
+                runDeployment: async (target) => {
+                    await transport.confirm();
+                    runWrangler(['deploy', '--env', environment, '--var', 'RELEASE_REVISION:' + revision,
+                        '--var', 'RELEASE_CONFIG_SHA256:' + target.configSha256, '--var', 'RELEASE_MAINTENANCE_ONLY:' +
+                        String(target.maintenanceOnly), '--tag', revision], configPath);
+                },
             }));
             writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
             console.log(JSON.stringify({ passed: report.passed, preparationOnly: report.preparationOnly || false }));

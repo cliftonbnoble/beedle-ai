@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { fixtureTransport, origin as previewApi, page as previewPage } from './helpers/preview-service.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertAssistantPreview, publicAssistantCanary, publicAssistantSmoke } from '../scripts/lib/public-assistant-smoke.mjs';
@@ -20,17 +21,17 @@ const plan = {
     sources: [{ documentId, sha256 }]
 };
 
-function fixture() {
+function fixture(api = apiOrigin, pages = pageOrigin) {
     const canary = publicAssistantCanary(plan);
     const calls = [];
     const result = {
         answer: 'The notice was received.', evidenceStatus: 'unverified_claims', model: 'openai/gpt-5-mini',
         fallbackReason: null, evidenceCorpusRevision: '7',
-        citations: [{ documentId, sourceLink: apiOrigin + sourcePath, corpusTier: 'provisional' }],
+        citations: [{ documentId, sourceLink: api + sourcePath, corpusTier: 'provisional' }],
         claims: [{ evidence: [{ documentId, occurrenceVerified: true, quote: 'The notice was received', excerpt: 'The notice was received.' }] }]
     };
-    const cors = { 'Access-Control-Allow-Origin': pageOrigin };
-    const options = { apiOrigin, pageOrigin, corpusRevision: 7, canary, fetchImpl: async (url, request) => {
+    const cors = { 'Access-Control-Allow-Origin': pages };
+    const options = { apiOrigin:api, pageOrigin:pages, corpusRevision: 7, canary, fetchImpl: async (url, request) => {
         const headers = new Headers(request.headers);
         assert.equal(request.redirect, 'manual');
         assert.equal(request.credentials, 'omit');
@@ -46,12 +47,21 @@ function fixture() {
         if (method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors,
             'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Beedle-Assistant' } });
         if (method !== 'POST') return new Response(null, { status: 404 });
-        if (headers.get('Origin') !== pageOrigin) return new Response(null, { status: 403 });
+        if (headers.get('Origin') !== pages) return new Response(null, { status: 403 });
         if (headers.get('X-Beedle-Assistant') !== '1') return new Response(null, { status: 403, headers: cors });
         return Response.json(result, { headers: { ...cors, 'Cache-Control': 'private, no-store' } });
     } };
     return { canary, calls, result, options };
 }
+
+test('private transport preserves eight Assistant requests, negative controls, citation and exact original', async () => {
+    const { calls, options } = fixture(previewApi, previewPage);
+    const t = await fixtureTransport(options.fetchImpl);
+    assert.deepEqual(await publicAssistantSmoke({ ...options, fetchImpl:t.fetchImpl }), {version:1,passed:true});
+    await t.confirm();
+    assert.equal(calls.length,8);
+    assert.deepEqual(calls.slice(4,6).map(call=>call[3]),[{},{}]);
+});
 
 test('protected Assistant release verifies anonymous chat and its source using the existing public smoke plan', async () => {
     const { canary, calls, options } = fixture();
