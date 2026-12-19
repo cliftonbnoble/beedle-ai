@@ -9,7 +9,7 @@ const PAGES = {
   "src/app/drafting/page.tsx": "Drafting",
   "src/app/add-decision/page.tsx": "Uploads",
   "src/components/add-decision-placeholder.tsx": "Add Decision",
-  "src/app/case-assistant/page.tsx": "Assistant",
+  "src/app/case-assistant/assistant-client.tsx": "Assistant",
   "src/app/admin/config/page.tsx": "Config Inspection",
   "src/app/admin/references/page.tsx": "Normalized Legal References",
   "src/app/admin/ingestion/page.tsx": "Ingestion QC Admin",

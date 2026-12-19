@@ -155,12 +155,22 @@ export async function publicAssistantSmoke({ apiOrigin, pageOrigin, corpusRevisi
         if (!unavailable || !recheckDeployment || attempt === 3) break;
         await recheckDeployment();
     }
+    const path = '/source/' + encodeURIComponent(canary.documentId);
+    assertCanaryEvidence(result, corpusRevision, canary, new URL(path, apiOrigin).href);
+    const original = await request(path, 'cited_original', { headers: expectedOrigin });
+    requireResponse(original.response, original.response.status === 200 && !original.response.headers.has('x-beedle-source-fallback'), 'cited_original');
+    const hash = createHash('sha256');
+    await readBounded(original.response, original.signal, 16 * 1024 * 1024, 'original_body', data => hash.update(data));
+    requireCheck(hash.digest('hex') === canary.sha256, 'original_digest');
+    return { version: 1, passed: true };
+}
+
+export function assertCanaryEvidence(result, corpusRevision, canary, expectedSource) {
     requireCitedModel(result, corpusRevision, canary.fact);
 
-    const path = '/source/' + encodeURIComponent(canary.documentId);
     const citation = result.citations?.[0];
     requireCheck(Array.isArray(result.citations) && result.citations.length === 1 && citation?.documentId === canary.documentId &&
-        citation.sourceLink === new URL(path, apiOrigin).href && ['trusted', 'provisional'].includes(citation.corpusTier), 'citation_link');
+        citation.sourceLink === expectedSource && ['trusted', 'provisional'].includes(citation.corpusTier), 'citation_link');
     requireCheck(result.claims.every(claim =>
         Array.isArray(claim?.evidence) && claim.evidence.length > 0 && claim.evidence.every(span =>
             span?.documentId === canary.documentId && span.occurrenceVerified === true && typeof span.quote === 'string' && span.quote.trim() &&
@@ -168,11 +178,4 @@ export async function publicAssistantSmoke({ apiOrigin, pageOrigin, corpusRevisi
     if (canary.fact === 'notice' && !result.claims.some(claim => claim.evidence.some(span => notice.test(span.quote)))) {
         throw new Error(`Public Assistant smoke failed (notice_evidence_missing). ${noticeCanaryReview}`);
     }
-
-    const original = await request(path, 'cited_original', { headers: expectedOrigin });
-    requireResponse(original.response, original.response.status === 200 && !original.response.headers.has('x-beedle-source-fallback'), 'cited_original');
-    const hash = createHash('sha256');
-    await readBounded(original.response, original.signal, 16 * 1024 * 1024, 'original_body', data => hash.update(data));
-    requireCheck(hash.digest('hex') === canary.sha256, 'original_digest');
-    return { version: 1, passed: true };
 }

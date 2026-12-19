@@ -115,3 +115,19 @@ test('operational fallback categories survive browser-store persistence without 
  const reload=await store(repo);assert.equal(reload.snapshot().threads[0].messages.at(-1).fallbackReason,'provider_rate_limited');
  const {assistantGenerationStatus}=loadTs('../../packages/shared/src/index.ts');assert.match(assistantGenerationStatus(reload.snapshot().threads[0].messages.at(-1).fallbackReason),/rate limited/);assert.ok(!assistantGenerationStatus('PRIVATE_PROVIDER_PAYLOAD').includes('PRIVATE'));
 });
+
+test('manual chat names persist through a reload, completion and an independent transcript edit',async()=>{
+ const repo=repository(),a=await store(repo);
+ const thread=a.add(createEmptyThread());
+ await a.flush();
+ const b=await store(repo);
+ a.update(thread.id,t=>({...t,title:'Research',customTitle:'Research'}));
+ await a.flush();
+ const pending=turn(b,thread.id,'How did the board decide?');
+ b.complete(pending,createMessage('assistant','Source excerpt'));
+ await b.flush();
+ const reloaded=await store(repo);
+ assert.equal(reloaded.snapshot().threads.length,1);
+ assert.equal(reloaded.snapshot().threads[0].title,'Research');
+ assert.equal(reloaded.snapshot().threads[0].messages.length,2);
+});

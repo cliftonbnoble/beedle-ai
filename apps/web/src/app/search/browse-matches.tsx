@@ -1,5 +1,6 @@
 "use client";
 
+import { privateWorkspace } from "@/lib/deployment";
 import { useEffect, useRef, useState } from "react";
 import type { BrowseSearchResponse, SearchRequest } from "@beedle/shared";
 import { ApiError, runBrowseSearch } from "@/lib/api";
@@ -78,7 +79,7 @@ export function BrowseMatches({ input, decisionHref }: { input: SearchRequest; d
             <ol start={page.offset + 1} className="browse-matches-list">
               {page.results.map(result => (
                 <li key={result.documentId} className="browse-matches-list__item">
-                  <a href={decisionHref(result.documentId)} className="browse-matches-list__link">{result.title || result.citation || "View decision"}</a>
+                  <a href={decisionHref(result.documentId)} {...(privateWorkspace?{target:"_blank",rel:"noopener noreferrer"}:{})} className="browse-matches-list__link">{result.title || result.citation || "View decision"}</a>
                   <span className="browse-matches-list__meta">
                     {result.citation && result.citation !== result.title ? result.citation : ""}
                     {result.citation && result.citation !== result.title && result.decisionDate ? " · " : ""}

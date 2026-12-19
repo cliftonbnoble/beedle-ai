@@ -586,6 +586,8 @@ export const assistantReferenceContextSchema=z.object({
 });
 
 export const assistantChatRequestSchema = z.object({
+  // Optional narrowing only. No client value can enable provisional records.
+  trustedOnly: z.literal(true).optional(),
   messages: z.array(assistantChatMessageSchema).min(1).max(assistantContextLimits.transportMessages).superRefine((messages,ctx)=>{
     const latest=messages.at(-1);
     if(latest?.role!=="user")ctx.addIssue({code:z.ZodIssueCode.custom,message:"The request must end with a user question"});
@@ -600,6 +602,7 @@ export const assistantChatRequestSchema = z.object({
 
 export const assistantChatCitationSchema = z.object({
   documentId: z.string(),
+  decisionDate: readableDateSchema.optional(),
   referenceNumber:z.number().int().min(1).max(8).optional(),
   additionalPassages:z.array(searchResultPassageSchema).max(2).default([]),
   corpusTier: z.enum(["trusted", "provisional"]).optional(),

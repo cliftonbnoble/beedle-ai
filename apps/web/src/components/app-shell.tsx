@@ -6,7 +6,8 @@ import { Suspense, type ReactNode } from "react";
 import { FilePenLine, FilePlus2, Gavel, Landmark, LayoutDashboard, MessageSquare } from "lucide-react";
 import { AssistantConversationSidebar } from "@/components/assistant-conversation-sidebar";
 import { corpusPolicy } from "@/lib/corpus-policy";
-import { privateUploadPortal, protectedAssistant } from "@/lib/deployment";
+import { WorkspaceAccount, useWorkspaceUser } from "./workspace-boundary";
+import { privateWorkspace, privateUploadPortal, protectedAssistant } from "@/lib/deployment";
 
 const uploadsHref = privateUploadPortal ? "/uploads" : "/add-decision";
 const navItems = [
@@ -20,6 +21,7 @@ const navItems = [
 ];
 
 export default function AppShell({ children }: { children: ReactNode }) {
+  const user = useWorkspaceUser();
   const pathname = usePathname();
   const BrandLink = protectedAssistant ? "a" : Link;
   const NavigationLink = BrandLink;
@@ -34,7 +36,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         </BrandLink>
 
         <nav className="app-sidebar__nav" aria-label="Primary">
-          {navItems.map(({ href, label, Icon }) => {
+          {navItems.filter(item => !privateWorkspace || user?.operator || item.href !== uploadsHref).map(({ href, label, Icon }) => {
             const active = activePath === href || activePath.startsWith(href + "/");
             return (
               <NavigationLink key={href} href={href} aria-current={active ? "page" : undefined}
@@ -45,6 +47,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             );
           })}
         </nav>
+        <WorkspaceAccount />
 
         {activePath === "/case-assistant" && (
           <Suspense fallback={null}><AssistantConversationSidebar /></Suspense>

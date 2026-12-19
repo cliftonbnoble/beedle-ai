@@ -14,7 +14,11 @@ build = Path(__file__).resolve().parents[2] / 'web/.next'
 pages = json.loads((build / 'app-build-manifest.json').read_text())['pages']
 html = (build / 'server/app/case-assistant.html').read_bytes()
 rsc = (build / 'server/app/case-assistant.rsc').read_bytes()
-assert b'/case-assistant' in html and b'data-assistant-surface="operator"' in html
+if sys.argv[2:] == ['--private-preview']:
+    if b'data-workspace-mode="operator"' not in html or b'Checking your session' not in html:
+        raise ValueError('A private operator preview build is required')
+elif sys.argv[2:] or b'/case-assistant' not in html or b'data-assistant-surface="operator"' not in html or b'data-workspace-mode=' in html:
+    raise ValueError('Expected the existing operator build')
 assert b'NEXT_REDIRECT' not in html and b'redirect' not in rsc[:100]
 paths = set(pages['/layout']) | set(pages['/case-assistant/page'])
 paths.update(re.findall(r'/_next/(static/[a-zA-Z0-9_./-]+\.(?:js|css))', html.decode()))

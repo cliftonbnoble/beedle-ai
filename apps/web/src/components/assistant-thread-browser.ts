@@ -1,19 +1,41 @@
 'use client';
 import { useSyncExternalStore } from 'react';
 import { AssistantLiveStore, emptyAssistantSnapshot } from './assistant-live-store';
-import { AssistantThreadDatabase } from './assistant-thread-database';
+import { privateOperator, privateWorkspace } from '../lib/deployment';
+import { activeWorkspace, rememberHistory } from '../lib/workspace-session';
+import { SealedThreads, sealedDatabaseName } from './assistant-sealed-threads';
+import { AssistantThreadDatabase, TemporaryThreads, assistantDatabaseName } from './assistant-thread-database';
 import { assistantStorageKey, createEmptyThread } from './assistant-thread-store';
 let instance: AssistantLiveStore | undefined;
-const notificationKey = 'beedle-assistant-notify-v2';
+let release: (() => void) | undefined;
+export function disposeAssistantStore() {
+    release?.();
+    release = undefined;
+    instance = undefined;
+}
 export function browserAssistantStore() {
     if (!instance) {
+        const scope = privateWorkspace || privateOperator ? ':' + activeWorkspace().account : '';
+        if (privateOperator || (privateWorkspace && !rememberHistory())) {
+            const memory = new TemporaryThreads();
+            const store = new AssistantLiveStore(memory);
+            instance = store;
+            release = () => { store.dispose(); memory.close(); };
+            void store.start();
+            return store;
+        }
+        const controller = new AbortController();
+        const options = {signal: controller.signal};
+        const channelName = (privateWorkspace ? sealedDatabaseName : assistantDatabaseName) + scope;
+        const notificationKey = (privateWorkspace ? 'beedle-private-notify-v1' : 'beedle-assistant-notify-v2') + scope;
+        const db = privateWorkspace ? new SealedThreads(activeWorkspace().account) : new AssistantThreadDatabase();
         const writer = crypto.randomUUID();
         let channel: BroadcastChannel | undefined;
         try {
-            channel = new BroadcastChannel('beedle-assistant-v2');
+            channel = new BroadcastChannel(channelName);
         }
         catch { /* Storage events/visibility provide sync fallback. */ }
-        const store = new AssistantLiveStore(new AssistantThreadDatabase(), () => window.localStorage.getItem(assistantStorageKey), record => {
+        const store = new AssistantLiveStore(db, () => privateWorkspace ? null : window.localStorage.getItem(assistantStorageKey), record => {
             const notification = { version: 2, writer, id: record.id, revision: record.revision };
             try {
                 channel?.postMessage(notification);
@@ -38,12 +60,18 @@ export function browserAssistantStore() {
                 receive(JSON.parse(event.newValue));
             }
             catch { /* Ignore malformed notifications. */ }
-        } });
+        } }, options);
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible')
             void store.refresh();
         else
-            void store.flush(); });
-        window.addEventListener('pagehide', () => { void store.flush(); });
+            void store.flush(); }, options);
+        window.addEventListener('pagehide', () => { void store.flush(); }, options);
+        release = () => {
+            controller.abort();
+            channel?.close();
+            store.dispose();
+            db.close();
+        };
         instance = store;
         void store.start();
     }

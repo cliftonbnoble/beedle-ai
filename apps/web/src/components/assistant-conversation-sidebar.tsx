@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronDown, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, Trash2, Pencil } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { browserAssistantStore, useAssistantThreads } from "@/components/assistant-thread-browser";
 import { DeleteConversationDialog } from "@/components/delete-conversation-dialog";
 import { assistantChatHref, useAssistantNavigation } from "@/lib/assistant-navigation";
-import { protectedAssistant } from "@/lib/deployment";
+import { createId, type ConversationThread } from "./assistant-thread-store";
+import { durableThread } from "./assistant-thread-records";
+import { privateWorkspace, protectedAssistant } from "@/lib/deployment";
 import styles from "./assistant-conversation-sidebar.module.css";
 
 export function AssistantConversationSidebar() {
@@ -15,6 +17,19 @@ export function AssistantConversationSidebar() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [deleteNotice, setDeleteNotice] = useState("");
+  const [editing,setEditing] = useState<string|null>(null);
+  const [title,setTitle] = useState("");
+  const [removed,setRemoved] = useState<ConversationThread|null>(null);
+  const renameRef = useRef<HTMLButtonElement|null>(null);
+  useEffect(()=>{
+    if (!removed) return;
+    const timeout = setTimeout(()=>setRemoved(null),15000);
+    return ()=>clearTimeout(timeout);
+  },[removed]);
+  function closeEdit(){
+    setEditing(null);
+    requestAnimationFrame(()=>renameRef.current?.focus());
+  }
   const newChatRef = useRef<HTMLButtonElement>(null);
   const historyToggleRef = useRef<HTMLButtonElement>(null);
   const historyId = useId();
@@ -45,11 +60,35 @@ export function AssistantConversationSidebar() {
       </div>
 
       <p className="sr-only" role="status">{deleteNotice}</p>
+      {removed && <div className="workspace-undo">
+        <span>Chat removed</span>
+        <button type="button" onClick={()=>{
+          // Give the restored copy a fresh identity. A deleted, in-flight reply stays deleted.
+          const thread=browserAssistantStore().add({...removed,id:createId("thread"),updatedAt:Date.now()});
+          setRemoved(null);setDeleteNotice("Chat restored.");
+          navigate(thread.id);setHistoryOpen(false);
+        }}>Undo</button>
+      </div>}
       <nav id={historyId} aria-label="Chat history" className={`app-sidebar__threads-list ${styles.history}${historyOpen ? ` ${styles.historyOpen}` : ""}`}>
         {threads.map(thread => {
           const active = activeThreadId === thread.id;
           return (
             <div key={thread.id} className={`app-sidebar__thread-row${active ? " is-active" : ""}`}>
+              {editing===thread.id ? (
+                <form className="thread-rename" onSubmit={event=>{
+                  event.preventDefault();
+                  const next=title.trim();
+                  if(!next)return;
+                  browserAssistantStore().update(thread.id,item=>({...item,customTitle:next,title:next,updatedAt:Date.now()}));
+                  closeEdit();
+                }}>
+                  <input autoFocus maxLength={100} value={title} aria-label="Conversation name"
+                    onKeyDown={event=>{if(event.key==="Escape")closeEdit();}}
+                    onChange={event=>setTitle(event.target.value)}/>
+                  <button type="submit" disabled={!title.trim()}>Save name</button>
+                  <button type="button" onClick={closeEdit}>Cancel</button>
+                </form>
+              ) : <>
               <ThreadLink href={assistantChatHref(thread.id)} className="app-sidebar__thread-link" aria-current={active ? "page" : undefined}
                 {...(protectedAssistant ? {} : { prefetch: false })}
                 onClick={event => {
@@ -59,10 +98,17 @@ export function AssistantConversationSidebar() {
                 }}>
                 <span className={`app-sidebar__thread-title ${styles.title}`}>{thread.title}</span>
               </ThreadLink>
+              {privateWorkspace && <button className="thread-rename-toggle" type="button"
+                ref={element=>{if(element && element.dataset.id===renameRef.current?.dataset.id) renameRef.current=element;}}
+                data-id={thread.id} aria-label={`Rename conversation ${thread.title}`} title="Rename conversation"
+                onClick={event=>{renameRef.current=event.currentTarget;setEditing(thread.id);setTitle(thread.title.slice(0,100));}}>
+                  <Pencil size={14} aria-hidden="true"/>
+              </button>}
               <button type="button" className={`app-sidebar__thread-delete ${styles.deleteButton}`} aria-label={`Delete conversation ${thread.title}`}
                 title="Delete conversation" onClick={() => setPendingDeleteId(thread.id)}>
                 <Trash2 aria-hidden="true" />
               </button>
+              </>}
             </div>
           );
         })}
@@ -71,6 +117,7 @@ export function AssistantConversationSidebar() {
       {pendingDelete ? (
         <DeleteConversationDialog key={pendingDelete.id} title={pendingDelete.title} fallbackFocus={newChatRef}
           onCancel={() => setPendingDeleteId(null)} onDelete={() => {
+            if (privateWorkspace) setRemoved(durableThread(pendingDelete));
             browserAssistantStore().remove(pendingDelete.id);
             setDeleteNotice(`Conversation ${pendingDelete.title} removed from active chat history.`);
             setPendingDeleteId(null);

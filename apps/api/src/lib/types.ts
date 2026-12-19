@@ -8,6 +8,9 @@ export interface Env extends Omit<WorkerBindings, "APP_ENV" | "AI" | "VECTOR_IND
   TELEMETRY?: import("./telemetry").RequestTelemetry;
   SEARCH_CAPABILITIES?: Readonly<{schemaVersion:number;fts:boolean;vocabulary:boolean}>;
   SEARCH_WORK_BUDGET?: import("../services/search-work-budget").SearchWorkBudget;
+  // Derived only from the reverified member token in the private entry point.
+  WORKSPACE_ACTOR?: string;
+  WORKSPACE_SCOPE?: string;
   RELEASE_REVISION?: string;
   RELEASE_MAINTENANCE_ONLY?: string;
   RELEASE_CONFIG_SHA256?: string;

@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { createAssistantPortal, type PortalEnv } from './assistant-portal';
+import { privateOperator, type OperatorSettings } from './workspace/operator';
 import { RequestQuotaError } from './lib/http';
 import { ProviderOperationError, type ProviderFailure } from './lib/provider-operation';
 import { completeAssistantViaOpenRouter, type AssistantModelMessages } from './services/assistant-openrouter';
@@ -19,15 +20,17 @@ const prompt = z.tuple([
   z.object({role:z.literal('user'), content:z.string().min(1).max(96*1024)}).strict()
 ]);
 
-export function createAssistantOperator(assets: Parameters<typeof createAssistantPortal>[0]) {
+export function createAssistantOperator(assets: Parameters<typeof createAssistantPortal>[0], privatePreview = false) {
   const portal = createAssistantPortal(assets);
-  return class AssistantOperator extends WorkerEntrypoint<PortalEnv> implements AssistantModelBinding {
+  return class AssistantOperator extends WorkerEntrypoint<PortalEnv & OperatorSettings> implements AssistantModelBinding {
     fetch(request:Request) {
+      if (privatePreview) return privateOperator(request,this.env,this.ctx,portal);
       return portal.fetch(request, this.env, this.ctx);
     }
 
     async completePublicAssistant(target:unknown, messages:unknown, deadlineAt:number):Promise<CompletionReply> {
       // Only the API's service binding can invoke this method. HTTP still enters the Access gate.
+      if (privatePreview && target!=='preview') return {ok:false,reason:'unconfigured'};
       if ((target!=='production' && target!=='preview') || this.env.UPLOAD_ORIGIN !== assistantOperatorOrigins[target])
         return {ok:false, reason:'unconfigured'};
       const parsed = prompt.safeParse(messages);

@@ -1,4 +1,8 @@
 "use client";
+import { AskAboutDecisions } from "@/components/ask-about-decisions";
+import { privateWorkspace } from "@/lib/deployment";
+import { useFilterLink } from "@/lib/private-reader";
+import { takeSearchDraft } from "@/lib/workspace-session";
 import {initialIncludeProvisional} from '@/lib/corpus-policy';
 import { collectionCoverageText } from "@/lib/collection-coverage";
 
@@ -118,6 +122,7 @@ function buildSearchHref(
   filters: SearchFilterState,
   selectedDocumentId?: string
 ) {
+  if (privateWorkspace) return "/search";
   const params = new URLSearchParams();
   params.set("query", query);
   params.set("limit", String(limit));
@@ -136,19 +141,20 @@ function buildSearchHref(
   return `/search?${params.toString()}`;
 }
 
-function buildDecisionHref(documentId: string, query: string, corpusMode: "trusted_only" | "trusted_plus_provisional", limit: number, filters: SearchFilterState) {
+function buildDecisionHref(documentId: string, query: string, corpusMode: "trusted_only" | "trusted_plus_provisional", limit: number, filters: SearchFilterState, filterLink: string) {
   const params = new URLSearchParams();
-  params.set("query", query);
+  if (!privateWorkspace) params.set("query", query);
   params.set("corpusMode", corpusMode);
   params.set("limit", String(limit));
   params.set("approvedOnly", corpusMode === "trusted_only" ? "1" : "0");
   params.set("selectedDocumentId", documentId);
+  if (privateWorkspace && filterLink) params.set("filters",filterLink);
   for (const indexCode of filters.indexCodes) params.append("indexCode", indexCode);
   if (filters.indexCodes.length > 0) params.set("indexCodeOperator", filters.indexCodeOperator);
-  if (filters.rulesSection) params.set("rulesSection", filters.rulesSection);
-  if (filters.ordinanceSection) params.set("ordinanceSection", filters.ordinanceSection);
-  if (filters.partyName) params.set("partyName", filters.partyName);
-  for (const judgeName of filters.judgeNames) params.append("judgeName", judgeName);
+  if (!privateWorkspace && filters.rulesSection) params.set("rulesSection", filters.rulesSection);
+  if (!privateWorkspace && filters.ordinanceSection) params.set("ordinanceSection", filters.ordinanceSection);
+  if (!privateWorkspace && filters.partyName) params.set("partyName", filters.partyName);
+  if (!privateWorkspace) for (const judgeName of filters.judgeNames) params.append("judgeName", judgeName);
   if (filters.decisionSeries !== "both") params.set("decisionSeries", filters.decisionSeries);
   if (filters.fromDate) params.set("fromDate", filters.fromDate);
   if (filters.toDate) params.set("toDate", filters.toDate);
@@ -198,8 +204,11 @@ const SearchResultRow = memo(function SearchResultRow({
   bestScore,
   isActiveReview,
   expanded,
-  onTogglePreview
+  onTogglePreview,
+  selected, onSelect
 }: {
+  selected:boolean;
+  onSelect:(id:string)=>void;
   group: DecisionGroup;
   index: number;
   response: SearchResponse;
@@ -326,7 +335,7 @@ const SearchResultRow = memo(function SearchResultRow({
         ) : null}
         {showFull && canExpand ? <p className="search-document-id">Document ID {group.documentId}</p> : null}
       </div>
-      {canExpand || match !== null ? (
+      {privateWorkspace || canExpand || match !== null ? (
         <div className="search-result-card__footer">
           {canExpand ? (
             <button
@@ -341,7 +350,14 @@ const SearchResultRow = memo(function SearchResultRow({
               <ChevronDown size={14} aria-hidden="true" />
             </button>
           ) : null}
-          {match !== null ? (
+          {privateWorkspace && <button type="button" aria-pressed={selected} aria-describedby={titleId}
+            className="research-select" onClick={()=>onSelect(group.documentId)}>
+            {selected?"Selected for Assistant":"Select for Assistant"}</button>}
+          {match !== null && privateWorkspace ? (
+            <span className="search-result-card__match" title="Compared with the highest score in these results. This does not measure accuracy.">
+              {match===100 && group.top.score===bestScore ? "Top match" : match+"% relative match"}
+            </span>
+          ) : match !== null ? (
             <span className="search-result-card__match" title="Compared with the best match in this search">
               {match}% match
             </span>
@@ -362,9 +378,16 @@ export default function SearchPage() {
 
 function SearchPageInner() {
   const searchParams = useSearchParams();
+  const [selectedIds,setSelectedIds] = useState<string[]>([]);
+  const toggleSelected=useCallback((id:string)=>setSelectedIds(current=>
+    current.includes(id) ? current.filter(value=>value!==id) : current.length>=8 ? current : [...current,id]),[]);
   const activeResultDocumentId = searchParams.get("selectedDocumentId") || "";
   const initialIndexCodes = searchParams.getAll("indexCode").filter(Boolean);
   const [query, setQuery] = useState(searchParams.get("query") || "");
+  useEffect(() => {
+    const draft = takeSearchDraft();
+    if (draft) setQuery(draft);
+  }, []);
   const [includeProvisional, setIncludeProvisional] = useState(initialIncludeProvisional(searchParams.get("corpusMode")));
   const corpusMode = includeProvisional ? "trusted_plus_provisional" as const : "trusted_only" as const;
   const [limit, setLimit] = useState(Math.max(1, Math.min(25, Number(searchParams.get("limit") || "12") || 12)));
@@ -467,6 +490,7 @@ function SearchPageInner() {
     return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [filteredIndexCodeOptions]);
   const appliedRequest=response?activeSearchPayload.current:null;
+  const filterLink=useFilterLink(appliedRequest?.filters);
   const resultFilterState:SearchFilterState={
     indexCodes:appliedRequest?.filters.indexCodes||[],
     indexCodeOperator:appliedRequest?.filters.indexCodeOperator||"and",
@@ -675,6 +699,7 @@ function SearchPageInner() {
       });
     } else {
       activeSearchPayload.current=payload;
+      setSelectedIds([]);
       setAggregatedResults(next.results);
       setRowPreviewOverrides({});
     }
@@ -1252,20 +1277,34 @@ function SearchPageInner() {
                 ) : null}
               </div>
               <p className="search-results-meta">
-                Counts cover the ranked candidates for this search, not every match in the corpus.
+                {privateWorkspace ? "Ranked results show the strongest matches. Scores are relative to the top result. Browse all matches to see the full set." :
+                  "Counts cover the ranked candidates for this search, not every match in the corpus."}
               </p>
 
+              {privateWorkspace && selectedIds.length>0 && <div className="research-selection">
+                <span role="status">{selectedIds.length} of 8 selected{selectedIds.length===8?" · Clear a selection to add another.":""}</span>
+                <AskAboutDecisions choices={selectedIds.flatMap(documentId=>{
+                  const row=groupedByDecision.find(group=>group.documentId===documentId);
+                  return row?[{documentId,citation:row.top.citation}]:[];
+                })} trustedOnly={appliedRequest?.filters.approvedOnly}
+                scope={{...resultFilterState,decisionSeries:resultFilterState.decisionSeries==="both"?undefined:resultFilterState.decisionSeries,
+                  rulesSection:resultFilterState.rulesSection||undefined,ordinanceSection:resultFilterState.ordinanceSection||undefined,
+                  partyName:resultFilterState.partyName||undefined,fromDate:resultFilterState.fromDate||undefined,toDate:resultFilterState.toDate||undefined,
+                  indexCodeOperator:resultFilterState.indexCodes.length?resultFilterState.indexCodeOperator:undefined}}/>
+                <button type="button" className="research-select" onClick={()=>setSelectedIds([])}>Clear selection</button>
+              </div>}
               {appliedRequest ? (
                 <BrowseMatches
                   key={JSON.stringify([response.corpusRevision, appliedRequest])}
                   input={appliedRequest}
-                  decisionHref={id => buildDecisionHref(id, appliedRequest.query, appliedRequest.corpusMode, appliedRequest.limit, resultFilterState)}
+                  decisionHref={id => buildDecisionHref(id, appliedRequest.query, appliedRequest.corpusMode, appliedRequest.limit, resultFilterState, filterLink)}
                 />
               ) : null}
 
               {response.total === 0 ? (
                 <section className="card search-empty-card">
                   <strong>No results found.</strong>
+                  {privateWorkspace && canResetFilters && <button className="button-secondary" type="button" onClick={()=>{resetFilters();setFiltersOpen(true);}}>Clear filters and edit search</button>}
                   <p>
                     Try a more specific legal term or phrase. Very broad words like <code>the</code> are filtered now instead of returning noisy junk.
                   </p>
@@ -1280,10 +1319,11 @@ function SearchPageInner() {
                       group={group}
                       index={index}
                       response={response}
-                      decisionHref={buildDecisionHref(group.documentId, response.query, response.corpusMode, response.limit, resultFilterState)}
+                      decisionHref={buildDecisionHref(group.documentId, response.query, response.corpusMode, response.limit, resultFilterState, filterLink)}
                       bestScore={bestScore}
                       isActiveReview={activeResultDocumentId === group.documentId}
                       expanded={rowPreviewOverrides[group.documentId] ?? previewMode === "full"}
+                      selected={selectedIds.includes(group.documentId)} onSelect={toggleSelected}
                       onTogglePreview={toggleRowPreview}
                     />
                   ))}

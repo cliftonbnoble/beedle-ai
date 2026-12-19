@@ -23,7 +23,7 @@ test("no sparkle icons anywhere in the web app", async () => {
 });
 
 test("the search empty state and the Assistant's first screen are text, without icon tiles", async () => {
-  const [search, assistant, css] = await Promise.all([read("app/search/page.tsx"), read("app/case-assistant/page.tsx"), read("app/globals.css")]);
+  const [search, assistant, css] = await Promise.all([read("app/search/page.tsx"), read("app/case-assistant/assistant-client.tsx"), read("app/globals.css")]);
   assert.doesNotMatch(search, /search-ready-card__icon/);
   assert.doesNotMatch(css, /search-ready-card__icon/);
   assert.doesNotMatch(assistant, /assistant-welcome__emblem|MessageSquareText|assistant-examples__icon/);

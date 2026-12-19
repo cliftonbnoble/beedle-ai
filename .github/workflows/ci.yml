@@ -160,6 +160,50 @@ jobs:
           BEEDLE_E2E_ADAPTER: pages
           WRANGLER_SEND_METRICS: "false"
         run: pnpm --filter @beedle/web test:e2e
+      - name: Private workspace identity, member boundaries and shared-browser isolation
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          pnpm --filter @beedle/api exec node --test tests/workspace-*.test.mjs tests/release-collection-coverage.test.mjs
+          pnpm --filter @beedle/web exec playwright test --config=playwright.workspace.config.ts
+          BEEDLE_WORKSPACE_TEST=classic pnpm --filter @beedle/web exec playwright test --config=playwright.workspace.config.ts
+          BEEDLE_WORKSPACE_TEST=operator pnpm --filter @beedle/web exec playwright test --config=playwright.workspace.config.ts
+      - name: Build and package the isolated operator Assistant
+        env:
+          NEXT_PUBLIC_APP_ENV: preview
+          NEXT_PUBLIC_API_BASE_URL: https://beedle-upload-staging.clifton23.workers.dev
+          NEXT_PUBLIC_PRIVATE_OPERATOR: enabled
+          NEXT_PUBLIC_PROTECTED_ASSISTANT_PREVIEW: enabled
+          NEXT_PUBLIC_CORPUS_POLICY: unreviewed-provisional-v1
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          pnpm --filter @beedle/web build
+          node apps/api/scripts/build-assistant-portal.mjs "$RUNNER_TEMP/private-operator.mjs" --private-preview
+      - name: Compile the private production surface with no Cloudflare credentials
+        env:
+          NEXT_PUBLIC_APP_ENV: production
+          NEXT_PUBLIC_API_BASE_URL: https://beedle-ai.pages.dev
+          NEXT_PUBLIC_PRIVATE_WORKSPACE: protected-v1
+          NEXT_PUBLIC_CORPUS_POLICY: unreviewed-provisional-v1
+          NEXT_TELEMETRY_DISABLED: '1'
+          VERCEL_TELEMETRY_DISABLED: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          pnpm --filter @beedle/web pages:build
+          cp -R apps/web/.vercel/output/static "$RUNNER_TEMP/private-production-static"
+      - name: Exercise both private Pages builds with local service bindings and synthetic accounts
+        env:
+          BEEDLE_TEST_PRIVATE_PRODUCTION_STATIC: ${{ runner.temp }}/private-production-static
+          NEXT_PUBLIC_APP_ENV: preview
+          NEXT_PUBLIC_API_BASE_URL: https://beedle-api-preview.clifton23.workers.dev
+          NEXT_PUBLIC_PRIVATE_WORKSPACE: enabled
+          NEXT_PUBLIC_CORPUS_POLICY: unreviewed-provisional-v1
+          NEXT_TELEMETRY_DISABLED: "1"
+          VERCEL_TELEMETRY_DISABLED: "1"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          pnpm --filter @beedle/web pages:build
+          pnpm --filter @beedle/api exec node --test tests/workspace-pages.integration.mjs
       - name: Retain browser failure evidence
         if: failure()
         uses: actions/upload-artifact@v4

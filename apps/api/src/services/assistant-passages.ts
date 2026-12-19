@@ -5,7 +5,7 @@ import { assistantOwnExcerpt } from './assistant-provenance';
 import { assistantComparisonSide, comparisonBasisExcerpt, assistantOwnComparisonSide, assistantComparisonTopic, asksAssistantDispositionComparison } from './assistant-comparison';
 import type { Env } from '../lib/types';
 import type { SearchRequest } from '@beedle/shared';
-import { assistantAdjudicatedOutcomes, assistantGeneralProvision, assistantPartyRequest, completeAssistantSentences, isAssistantOrderSection as isOrderSection, type AssistantDecision } from './assistant-evidence';
+import { type AssistantEvidence, assistantAdjudicatedOutcomes, assistantGeneralProvision, assistantPartyRequest, completeAssistantSentences, isAssistantOrderSection as isOrderSection, type AssistantDecision } from './assistant-evidence';
 import { buildSearchScope, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, keywordCandidateTerms, normalizeChunkTypeLabel } from './search-query-analysis';
 import { indexedLexicalSearch } from './search-indexed-lexical';
 import { fetchChunksByIds } from './search-fts';
@@ -86,15 +86,15 @@ export async function findAssistantCases(env: Env, request: SearchRequest, citat
     return [...new Map(resolved.flatMap(row => row ? [[row.id, row] as const] : [])).values()];
 }
 
-export async function eligibleAssistantDocuments(env: Env, request: SearchRequest, ids: string[]) {
+export async function eligibleAssistantCases(env: Env, request: SearchRequest, ids: string[]) {
     if (!ids.length)
         return [];
     const { where, params } = buildSearchScope(request, request.corpusMode);
     const groups = await assistantShards(env, ids);
     const results = await mapPartitions(groups, async group =>
-        (await group.database.prepare(`SELECT d.id FROM json_each(?) selected CROSS JOIN documents d ${where} AND d.id=selected.value ORDER BY d.id`)
-            .bind(JSON.stringify(group.ids), ...params).all<{id: string}>()).results);
-    return results.flat().map(row => row.id).sort();
+        (await group.database.prepare(`SELECT d.id, d.citation FROM json_each(?) selected CROSS JOIN documents d ${where} AND d.id=selected.value ORDER BY d.id`)
+            .bind(JSON.stringify(group.ids), ...params).all<{id: string; citation:string|null}>()).results);
+    return results.flat();
 }
 
 const questionScaffolding = new Set([
@@ -159,8 +159,22 @@ export function assistantBareCaseQuestion(question:string) {
         && /^(?:(?:case|decision)\s*)?[?.!]*$/i.test(withoutAssistantCaseCitations(question).trim());
 }
 
+export function asksOrderRequirements(request:string) {
+    // Match the whole intent. A specific issue (for example, parking) must
+    // still go through the topic filter rather than fetching the whole order.
+    const text=request.toLowerCase().trim().replace(/[,.?!]+/g,' ').replace(/\s+/g,' ').trim()
+        .replace(/^(?:(?:can|could|would) you )?(?:please )?/,'');
+    return /^what did (?:the|this) (?:final )?order require(?: (?:and )?(?:were there )?(?:any )?conditions)?$/.test(text)
+        || /^(?:explain|summari[sz]e) (?:the|this) (?:final )?order (?:and |including )(?:the |its |any )?conditions$/.test(text)
+        || /^(?:were there (?:any )?conditions|what (?:are|were) the conditions) (?:on|of|in|for) (?:this|the) (?:final )?order$/.test(text);
+}
+
 function asksForWholeOrder(question:string,focused:boolean) {
     const request=question.trim().replace(/^(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
+    // The focused "Explain the order" question asks for operative language.
+    // An order may use "shall ... until" without saying "require" or
+    // "conditions". Keep specific topics such as parking in the normal filter.
+    if (focused && asksOrderRequirements(request)) return true;
     return focused && !assistantEvidenceTopics(request,true,null).length
         && (assistantBareCaseQuestion(request)
           || /\b(?:orders?|ordered|disposition|outcomes?|rulings?|summary|summarize)\b|^(?:tell me about\b|what (?:happened\b|did\b.*\bsay\b))/i.test(request));
@@ -182,6 +196,47 @@ function assistantPassageMatches(question:string,subject:string,focused:boolean,
         // Require local coverage in the excerpt that will actually be presented.
         return terms.length ? terms.filter(variants => variants.some(inPassage)).length >= minimum : focused;
     };
+}
+
+// A monthly award and the clause ending it can appear under different
+// headings. Keep the order first. Only carry a separate directive
+// if the case, monthly sum and an explicit issue agree.
+function monthlyAward(text:string) {
+    const amounts=text.match(/\$[0-9][0-9,]*(?:\.[0-9]{2})?(?![\d.]\d)/g);
+    if(amounts?.length!==1 || !/\b(?:monthly (?:base )?rent|per month)\b/i.test(text))return;
+    if(!/\brent (?:is|shall (?:continue to )?be) reduced by \$\d/i.test(text))return;
+    return amounts[0];
+}
+
+function endingClause(text:string) {
+    return /^(?:the )?(?:tenants?[’']s? )?(?:base )?rent shall (?:continue to )?be reduced by \$[\d,]+(?:\.\d\d)? per month until \S/i.test(text)
+        && completeAssistantSentences(text).at(0)?.text===text;
+}
+
+// Restrict automatic cross-section matches to one explicit shared subject.
+// Generic words like "repairs", "services" and "unit" are not enough.
+function awardIssue(text:string) {
+    const issues=new Set(Array.from(text.toLowerCase().matchAll(
+        /\b(heat|heating|heater|window|roof|plumbing|parking|faucet|elevator|laundry|carpet|door|lock|mold|pest|rodent|stove|oven|refrigerator|shower|toilet|balcony|stair|garage|intercom|mailbox|floor|ceiling|deck|storage|electricity|lighting|noise|hot water|water pressure)s?\b/g
+    ),match=>match[1]!.replace(/^heat(?:er|ing)$/,'heat')));
+    return issues.size===1 ? [...issues][0] : undefined;
+}
+
+function sameAwardIssue(award:string,directive:string) {
+    const issue=awardIssue(award);
+    return Boolean(issue && issue===awardIssue(directive.split(/\buntil\b/i)[1] ?? ''));
+}
+
+// Prefer two anchored excerpts over a model paraphrase that can lose
+// either half of the remedy. Ambiguous or unrelated awards stay separate.
+export function pairedOrderEvidence(evidence:AssistantEvidence[]) {
+    const awards=evidence.filter(row=>dispositionRank(row.text,row.sectionLabel)===6 && monthlyAward(row.text));
+    if(awards.length!==1)return [];
+    const award=awards[0]!;
+    const terms=evidence.filter(row=>row.documentId===award.documentId && row.chunkId!==award.chunkId &&
+        endingClause(row.text) && monthlyAward(row.text)===monthlyAward(award.text) &&
+        dispositionRank(row.text,row.sectionLabel)>=5);
+    return terms.length===1 && sameAwardIssue(award.text,terms[0]!.text) ? [award,terms[0]!] : [];
 }
 
 export function relevantAssistantPassages(question: string, subject: string, focused: boolean, decisions: AssistantDecision[]) {
@@ -206,7 +261,20 @@ export function relevantAssistantPassages(question: string, subject: string, foc
         const passages=[decision.primaryAuthorityPassage,decision.supportingFactPassage,decision.matchedPassage,...(decision.additionalPassages ?? [])];
         const hasOperativeOrder=scopedEntireOrder && passages.some(passage =>
             passage && dispositionRank(passage.snippet,passage.sectionLabel)>=6);
-        const meetsEvidenceRequirements=(passage:AssistantDecision['matchedPassage']) => qualifies(passage,hasOperativeOrder ? 6 : 2);
+        const checkConditions=hasOperativeOrder && asksOrderRequirements(question) && /\bconditions\b/i.test(question);
+        const awards=new Map<string,string>();
+        if(checkConditions) for(const p of passages){
+            if(!p || !isOrderSection(p.sectionLabel) || dispositionRank(p.snippet,p.sectionLabel)<6)continue;
+            if(monthlyAward(p.snippet))awards.set(JSON.stringify([p.chunkId,p.snippet]),p.snippet);
+        }
+        const award=awards.size===1 ? awards.values().next().value : undefined;
+        const meetsEvidenceRequirements=(passage:AssistantDecision['matchedPassage']) => {
+            if(qualifies(passage,hasOperativeOrder ? 6 : 2))return true;
+            if(!passage?.quoteSource || !award || !endingClause(passage.snippet))return false;
+            const amount=monthlyAward(passage.snippet);
+            return Boolean(amount && monthlyAward(award)===amount && sameAwardIssue(award,passage.snippet) && qualifies(passage,5)
+                && assistantOwnExcerpt(passage.quoteSource.chunkText,decision.citation,false)(passage.snippet));
+        };
         const additionalPassages = decision.additionalPassages?.filter(meetsEvidenceRequirements);
         const authority = meetsEvidenceRequirements(decision.primaryAuthorityPassage) ? decision.primaryAuthorityPassage : undefined;
         const fact = meetsEvidenceRequirements(decision.supportingFactPassage) ? decision.supportingFactPassage : undefined;

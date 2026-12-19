@@ -62,3 +62,50 @@ test("the chat response carries the counts, defaults to none, and keeps the note
   assert.throws(() => assistantChatResponseSchema.parse({ ...base, omittedClaims: [{ reason: "x", count: 0 }] }));
   assert.equal(assistantOmittedClaimsNote, "Some generated claims were omitted after evidence checks.");
 });
+
+test("a requested or denied reduction cannot become an order, including passive paraphrases", () => {
+  const order = "The Board ordered a rent reduction for loss of heating service.";
+  const passive = "A rent reduction was ordered for loss of heating service.";
+  const requested = "The tenant requested a rent reduction for loss of heating service.";
+  const denied = "The Board denied a rent reduction for loss of heating service.";
+  const verify = (text, quote, more = []) => {
+    const rows = [decision("1", quote), ...more];
+    const evidence = assistantEvidence(rows);
+    const choices = assistantQuoteChoices(evidence);
+    return validateAssistantQuoteClaims(JSON.stringify({claims:[{text,evidence:choices.map(({quoteId})=>({quoteId}))}]}),
+      choices,evidence,rows);
+  };
+  for (const text of [order, order.replace("ordered","orders"), passive, "In T190001, the Board ordered a rent reduction for loss of heating service."]) {
+    for (const quote of [requested, denied, "A rent reduction was requested for loss of heating service.",
+      "The tenant claimed the Board ordered a rent reduction for loss of heating service.",
+      "If the Board ordered a rent reduction for loss of heating service, the adjustment would be temporary.",
+      requested + " The Board ordered an inspection of heating service."]) {
+      assert.throws(()=>verify(text,quote), /claim_not_related_to_quotes|qualifier_not_preserved|possible_contradiction/,quote);
+    }
+  }
+  assert.throws(()=>verify("The Board ordered a rent reduction because heating service was not restored.",
+    "The tenant requested a rent reduction because heating service was not restored."));
+  assert.throws(()=>verify("In T190001, the Board ordered a rent reduction for loss of heating service.",denied,[decision("2",order)]));
+  for (const quote of [order,passive]) {
+    assert.equal(verify(order,quote).claims.length,1);
+    assert.equal(verify(passive,quote).claims.length,1);
+  }
+  for (const quote of [requested,denied]) assert.equal(verify(quote,quote).claims.length,1);
+});
+
+test("when all model claims fail the user gets source text and omission counts only",async()=>{
+  const {callAssistantModel} = loadTs("src/services/assistant-chat.ts");
+  const quote = "The tenant requested a rent reduction for loss of heating service.";
+  const invented = "The Board ordered a rent reduction for loss of heating service.";
+  const result = await callAssistantModel({env:{},scopeLabel:"Synthetic",decisions:[decision("1",quote)],
+    messages:[{role:"user",content:"Was there a rent reduction?"}],
+    openRouter:async()=>({model:"fixture",content:JSON.stringify({claims:[
+      {text:invented,evidence:[{quoteId:"S1.1"}]},
+      {text:"Untrusted generated text",evidence:[{quoteId:"S9.9"}]}
+    ]})})});
+  assert.equal(result.claims.length,1);
+  assert.equal(result.claims[0].status,"source_excerpt");
+  assert.equal(result.claims[0].text,quote);
+  assert.deepEqual(result.omittedClaims,[{reason:"claim_not_related_to_quotes",count:1},{reason:"unknown_evidence_id",count:1}]);
+  assert.doesNotMatch(JSON.stringify(result),/Board ordered|Untrusted generated/);
+});

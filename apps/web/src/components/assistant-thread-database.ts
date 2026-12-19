@@ -5,10 +5,43 @@ export type ThreadRepository = {
     commit(operation: ThreadOperation): Promise<ThreadCommit>;
 };
 export const assistantDatabaseName = 'beedle-assistant-v2';
-const receiptLimit = 2000;
-export class AssistantThreadDatabase implements ThreadRepository {
+export const receiptLimit = 2000;
+
+// Temporary conversations have a single writer and never open a storage API.
+export class TemporaryThreads implements ThreadRepository {
+    private closed = false;
+    private records = new Map<string, ThreadRecord>();
+    close() { this.closed = true; this.records.clear(); }
+    async readAll() { return [...this.records.values()]; }
+    async read(id: string) { return this.records.get(id); }
+    async commit(operation: ThreadOperation) {
+        if (this.closed) throw new Error('Session ended.');
+        const result = planThreadCommit(this.records.get(operation.threadId) ?? null, operation);
+        const {record} = result;
+        let bytes = record.bytes;
+        let count = record.thread ? 1 : 0;
+        for (const entry of this.records.values()) {
+            if (entry.id === record.id) continue;
+            bytes += entry.bytes;
+            if (entry.thread) count++;
+        }
+        if (record.bytes > assistantPersistenceLimits.threadBytes || bytes > assistantPersistenceLimits.totalBytes ||
+            count > assistantPersistenceLimits.threads || this.records.size >= 10000)
+            throw new Error('This tab has reached the conversation limit.');
+        this.records.set(record.id, record);
+        return result;
+    }
+}
+export class ThreadStorage {
+    protected closed = false;
+    constructor(private readonly name = assistantDatabaseName) {}
+    close() {
+        this.closed = true;
+        void this.connection?.then(db => db.close(), () => {});
+    }
     private connection?: Promise<IDBDatabase>;
-    private open(): Promise<IDBDatabase> {
+    protected open(): Promise<IDBDatabase> {
+        if (this.closed) return Promise.reject(new Error("Session ended."));
         if (!this.connection)
             this.connection = new Promise<IDBDatabase>((resolve, reject) => {
                 if (typeof indexedDB === 'undefined') {
@@ -16,7 +49,7 @@ export class AssistantThreadDatabase implements ThreadRepository {
                     return;
                 }
                 let blocked = false;
-                const request = indexedDB.open(assistantDatabaseName, 1);
+                const request = indexedDB.open(this.name, 1);
                 request.onupgradeneeded = () => {
                     request.result.createObjectStore('threads', { keyPath: 'id' });
                     request.result.createObjectStore('receipts', { keyPath: 'id', autoIncrement: false }).createIndex('time', 'time');
@@ -31,6 +64,9 @@ export class AssistantThreadDatabase implements ThreadRepository {
             }).catch(error => { this.connection = undefined; throw error; });
         return this.connection;
     }
+}
+
+export class AssistantThreadDatabase extends ThreadStorage implements ThreadRepository {
     async readAll(): Promise<unknown[]> {
         const db = await this.open();
         return new Promise((resolve, reject) => {

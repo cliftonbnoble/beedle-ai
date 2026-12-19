@@ -31,8 +31,9 @@ import {
 
 export type { DashboardSummary, RetrievalPreviewResponse };
 
-import { protectedAssistant, privateAssistantPortal, resolveApiBase } from "./deployment";
-export const apiBase = resolveApiBase({
+import { abortEither, gatewayBase, withSessionConfirmation, workspaceFetch } from "./workspace-session";
+import { privateOperator, privateWorkspace, protectedAssistant, privateAssistantPortal, resolveApiBase } from "./deployment";
+export const apiBase = privateWorkspace ? gatewayBase : resolveApiBase({
   environment: process.env.NEXT_PUBLIC_APP_ENV,
   apiUrl: process.env.NEXT_PUBLIC_API_BASE_URL
 });
@@ -74,7 +75,9 @@ function parseResponse<T>(schema: { parse: (value: unknown) => T }, json: unknow
 }
 
 async function fetchJson(path: string, init?: RequestInit, base=apiBase) {
-  const response = await fetch(`${base}${path}`, {
+  const response = privateWorkspace || privateOperator
+    ? await workspaceFetch(path === "/admin/dashboard/summary" ? "/dashboard" : path, init ?? {})
+    : await fetch(`${base}${path}`, {
     credentials: "include",
     ...init
   });
@@ -141,22 +144,26 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
 
 const ASSISTANT_CHAT_TIMEOUT_MS = 55_000;
 
-export async function runAssistantChat(input: AssistantChatRequest): Promise<AssistantChatResponse> {
+export async function runAssistantChat(input: AssistantChatRequest, signal?: AbortSignal): Promise<AssistantChatResponse> {
   const payload = assistantChatRequestSchema.parse(input);
   const base=protectedAssistant && privateAssistantPortal ? new URL(privateAssistantPortal).origin : apiBase;
   const send=async()=>{
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ASSISTANT_CHAT_TIMEOUT_MS);
     try {
-      return await fetchJson(protectedAssistant ? "/ingest/assistant/chat" : "/api/assistant/chat", {
+      const requestSignal = signal ? abortEither(signal,controller.signal) : controller.signal;
+      const read = () => fetchJson(protectedAssistant ? "/ingest/assistant/chat" : "/api/assistant/chat", {
         method: "POST",
         credentials: protectedAssistant ? "include" : "omit",
         redirect: "manual",
         cache: "no-store",
-        signal: controller.signal,
+        signal: requestSignal,
         headers: { "content-type": "application/json", "X-Beedle-Assistant": "1" },
         body: JSON.stringify(payload)
       },base);
+      return privateWorkspace || privateOperator
+        ? await withSessionConfirmation(read, requestSignal)
+        : await read();
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
         throw new ApiError(504, "The Assistant request timed out. Please try again.");
@@ -173,7 +180,7 @@ export async function runAssistantChat(input: AssistantChatRequest): Promise<Ass
     // This exact gateway refusal happens before reading the question or
     // reserving model budget. A fresh, independent operator check must pass
     // before a single resubmission, which the gateway authenticates again.
-    if(!protectedAssistant || !(error instanceof ApiError) || error.status!==403 ||
+    if(privateOperator || !protectedAssistant || !(error instanceof ApiError) || error.status!==403 ||
        error.message!=="Operator access required")throw error;
     const session=await fetch(base+"/ingest/session",{credentials:"include",cache:"no-store",redirect:"manual"});
     if(session.status!==204)throw error;

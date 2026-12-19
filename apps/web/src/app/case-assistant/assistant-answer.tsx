@@ -9,9 +9,7 @@ const responseIntroductions = new Set([
   "Retrieved excerpts for review. Their relevance to your question has not been verified."
 ]);
 
-function sourceUrl(url: string | undefined) {
-  return url && /^https?:\/\//i.test(url) ? url : undefined;
-}
+import { originalHref } from "../../lib/workspace-session";
 
 function ClaimPassages({ claim, message, decisionHref }: {
   claim: Claim;
@@ -34,7 +32,7 @@ function ClaimPassages({ claim, message, decisionHref }: {
       {claim.evidence.map(span => {
         const source = message.citations?.find(citation => citation.documentId === span.documentId)
           ?? message.retrievedSources?.find(citation => citation.documentId === span.documentId);
-        const original = sourceUrl(source?.sourceLink);
+        const original = originalHref(span.documentId,source?.sourceLink);
         return (
           <figure key={`${span.evidenceId}:${span.start}:${span.end}`}>
             <figcaption>
