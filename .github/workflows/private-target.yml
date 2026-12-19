@@ -71,6 +71,10 @@ jobs:
           PRIVATE_ACTION: ${{ inputs.action }}
           PRIVATE_PREVIEW_RECEIPT: ${{ inputs.proof }}
           CLOSE_BASELINE: ${{ inputs.baseline }}
+          GH_TOKEN: ${{ inputs.action == 'release' && github.token || '' }}
+          WORKSPACE_RECOVERY_BUCKET: ${{ inputs.action == 'release' && vars.WORKSPACE_RECOVERY_BUCKET || '' }}
+          WORKSPACE_RECOVERY_PUBLIC_KEY: ${{ inputs.action == 'release' && vars.WORKSPACE_RECOVERY_PUBLIC_KEY || '' }}
+          WORKSPACE_RECOVERY_GRANT_JSON: ${{ inputs.action == 'release' && secrets.WORKSPACE_RECOVERY_GRANT_JSON || '' }}
           WORKSPACE_REVIEW_JSON: ${{ inputs.action == 'release' && secrets.WORKSPACE_REVIEW_JSON || '' }}
           RELEASE_PARTITION_BINDINGS_JSON: ${{ inputs.action == 'release' && secrets.RELEASE_PARTITION_BINDINGS_JSON || '' }}
           WORKSPACE_READ_TOKEN: ${{ secrets.WORKSPACE_READ_TOKEN }}

@@ -12,7 +12,7 @@ import {generateKeyPair,SignJWT,exportJWK} from 'jose';
 import {assemble,workspaceTarget,memberBudgets} from '../scripts/build-private-workspace.mjs';
 import {protectedBindingsFixture,recoveryFixture,recoverySizes} from './helpers/protected-release-bindings-fixture.mjs';
 import {writeClosedPackage} from '../scripts/deploy-private-workspace.mjs';
-import {copyPrivatePackage} from '../scripts/lib/private-workspace-archive.mjs';
+import {packPrivateArchive,restorePrivateArchive} from '../scripts/lib/private-workspace-archive.mjs';
 import {fingerprint} from '../scripts/lib/private-workspace-release.mjs';
 
 test('isolated preview refuses a caller-supplied ready flag or custom settings',()=>{
@@ -529,9 +529,11 @@ for (const profile of ['preview','pilot-unpinned','pilot',...(productionStatic?[
    }
    const prior=await pair('b'.repeat(40)),next=await pair('c'.repeat(40));
    const fallback=prior.workers,candidate=next.workers;
-   const archive=join(scratch,'archive'),restored=join(scratch,'restored');
-   copyPrivatePackage(prior.base,archive,prior.digest);
-   assert.throws(()=>copyPrivatePackage(archive,restored,next.digest));
+   const restored=join(scratch,'restored');
+   assert.equal(existsSync(join(prior.base,'pages/_worker.js/nop-build-log.json')),false);
+   const archive=packPrivateArchive(prior.base,prior.digest);
+   const claim={bytes:archive.length,sha256:hash(archive),artifact:prior.digest};
+   assert.throws(()=>restorePrivateArchive(archive,restored,{...claim,artifact:next.digest}));
    assert.equal(existsSync(restored),false);
    const apply=workers=>mf.setOptions({...local,workers});
    const verify=async rev=>{
@@ -567,7 +569,7 @@ for (const profile of ['preview','pilot-unpinned','pilot',...(productionStatic?[
    }
    // Restore from an independently checked copy after the original build is gone.
    rmSync(prior.base,{recursive:true});
-   copyPrivatePackage(archive,restored,prior.digest);
+   restorePrivateArchive(archive,restored,claim);
    const recovered=fromDisk(restored,prior.rev);
    await apply([closed,recovered[1]]);
    assert.equal((await read('/gateway/v1/dashboard')).status,403);

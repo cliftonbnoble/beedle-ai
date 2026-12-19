@@ -1,10 +1,12 @@
 // Manual, main-only private releases. The default/public deploy cannot select this path.
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,symlinkSync,lstatSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
+import {checkApproval} from './check-private-approval.mjs';
+import {recoveryGate} from './lib/private-workspace-recovery.mjs';
 import {assemble} from './build-private-workspace.mjs';
 import {readProtectedReleaseConfig,withProtectedWranglerConfig} from './lib/protected-release-files.mjs';
 import {preflight} from './lib/release-preflight.mjs';
@@ -14,13 +16,24 @@ import {checkAccess,checkProject,checkWorker,destination,fingerprint,privateTarg
 
 const cli=createRequire(import.meta.url).resolve('wrangler');
 const environment=process.env;
+// Wrangler writes diagnostics even when console logging is quiet. Its log
+// override must end in .log to be treated as a file. Use a fresh private
+// parent directory, including for read-only database checks and maintenance.
+export function privateLogSink(dir){
+  const sink=join(dir,'diagnostics.log');
+  symlinkSync('/dev/null',sink);
+  requireCheck(lstatSync(sink).isSymbolicLink()&&realpathSync(sink)==='/dev/null'&&
+    lstatSync('/dev/null').isCharacterDevice(),'private diagnostics');
+  return sink;
+}
+
 function invoke(cwd,args){
   // Never log subprocess output or forward GitHub or review secrets to Wrangler.
   const {PATH,HOME,CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID}=environment;
   return execFileSync(process.execPath,[cli,...args],{cwd,encoding:'utf8',timeout:240000,
     stdio:['ignore','pipe','pipe'],env:{PATH,HOME,CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID,
       CI:'true',NO_COLOR:'1',WRANGLER_SEND_METRICS:'false',CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV:'false',
-      WRANGLER_LOG_PATH:join(cwd,'wrangler.log')}});
+      WRANGLER_LOG_PATH:environment.WRANGLER_LOG_PATH,WRANGLER_LOG_SANITIZE:'true'}});
 }
 
 export function cloudReader(account,token,send=fetch){
@@ -200,8 +213,10 @@ async function run(dir){
   requireCheck(!!environment.CLOUDFLARE_API_TOKEN,'deployment credential');
   const get=cloudReader(environment.CLOUDFLARE_ACCOUNT_ID,environment.WORKSPACE_READ_TOKEN);
   delete environment.WORKSPACE_READ_TOKEN;
-  environment.WRANGLER_LOG_PATH=join(dir,'wrangler.log');
-  const upload=path=>invoke(dir,['pages','deploy',path,'--project-name',dest.project,'--branch',dest.branch,
+  environment.WRANGLER_LOG_PATH=privateLogSink(dir);
+  environment.WRANGLER_LOG_SANITIZE='true';
+  environment.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV='false';
+  const upload=path=>invoke(mkdtempSync(join(dir,'site-')),['pages','deploy',path,'--project-name',dest.project,'--branch',dest.branch,
     '--commit-hash',revision,'--commit-dirty=false','--commit-message','Private workspace '+action]);
   if(action==='close'){
     // No old public build is eligible as a fallback, including on the first cutover.
@@ -218,6 +233,14 @@ async function run(dir){
     console.log('Closed package confirmed. Leave traffic restricted pending signed-in checks.');
     return;
   }
+  const ownerToken=environment.GH_TOKEN;
+  delete environment.GH_TOKEN;
+  const {WORKSPACE_RECOVERY_BUCKET:bucket,WORKSPACE_RECOVERY_PUBLIC_KEY:key,
+    WORKSPACE_RECOVERY_GRANT_JSON:rawGrant}=environment;
+  delete environment.WORKSPACE_RECOVERY_GRANT_JSON;
+  delete environment.WORKSPACE_RECOVERY_PUBLIC_KEY;
+  delete environment.WORKSPACE_RECOVERY_BUCKET;
+  requireCheck(rawGrant&&key&&bucket,'missing recovery settings');
   const review=JSON.parse(environment.WORKSPACE_REVIEW_JSON);
   const proof=target==='production'?JSON.parse(environment.PRIVATE_PREVIEW_RECEIPT):undefined;
   reviewFor(target,revision,review,proof);
@@ -230,29 +253,40 @@ async function run(dir){
   const pilot=proof?controls(get,destination('preview'),{...proof,appId:review.previewAppId},privateTarget(config,proof).worker):undefined;
   const recheck=async()=>{
     if(pilot)await confirmPilot(pilot,proof);
+    requireCheck(await checkApproval({...environment,GH_TOKEN:ownerToken}),'current main and approval');
     reviewFor(target,revision,review,proof);
   };
   await recheck();
-  const out=join(dir,'release');
-  const bundle=await assemble(out,undefined,pins);
-  const wrangler=join(out,'wrangler.json');
-  writeFileSync(wrangler,JSON.stringify(worker),{mode:0o600,flag:'wx'});
-  const result=await rollout({review,...controls(get,dest,review,worker),
+  requireCheck(!Object.values(config.env).some(t=>t.r2_buckets.some(b=>b.bucket_name===bucket)),
+    'separate recovery storage');
+  const source=join(dir,'assembled'),restored=join(dir,'restored');
+  const bundle=await assemble(source,undefined,pins);
+  const artifact=fingerprint(bundle.hashes);
+  const retain=recoveryGate({review,run:environment.GITHUB_RUN_ID,account:environment.CLOUDFLARE_ACCOUNT_ID,
+    bucket,key,grant:JSON.parse(rawGrant),artifact,source,destination:restored});
+  const result=await rollout({review,retain,recheck,...controls(get,dest,review,worker),
     verifyData:async()=>{
       const report=await withProtectedWranglerConfig(config,configPath=>preflight(config,target,{configPath}));
       requireCheck(report.corpusReadOnly&&report.partitionCount===32&&report.publishedDocuments===review.documents,
         'release database contract');
       reviewFor(target,revision,review,proof);
     },
-    uploadWorker:async()=>{
-      await recheck();
-      const outText=invoke(out,['deploy','--config',wrangler,'--no-bundle','--tag',revision]);
+    uploadWorker:()=>{
+      reviewFor(target,revision,review,proof);
+      // Deploy the readback itself. Keep transient settings outside both trees.
+      const work=mkdtempSync(join(dir,'worker-'));
+      const wrangler=join(work,'wrangler.json');
+      writeFileSync(wrangler,JSON.stringify({...worker,main:'../restored/member.mjs'}),{mode:0o600,flag:'wx'});
+      const outText=invoke(work,['deploy','--config',wrangler,'--no-bundle','--tag',revision]);
       return outText.match(/Current Version ID:\s*([a-f0-9-]{36})/)?.[1];
     },
-    uploadPages:async()=>{await recheck();return upload(bundle.dir);},
+    uploadPages:()=>{
+      reviewFor(target,revision,review,proof);
+      return upload(join(restored,'pages'));
+    },
     observePages:({active},output)=>checkPagesAck(dest,active,output,revision)
   });
-  const receipt={...result,artifact:fingerprint(bundle.hashes)};
+  const receipt={...result,artifact};
   if(target==='preview')writeFileSync(environment.GITHUB_OUTPUT,'receipt='+JSON.stringify(receipt)+'\n',{flag:'a'});
   console.log('Private deployment metadata and anonymous challenges verified. Receipt digest',fingerprint(receipt));
   console.log('Signed-in functional checks still required.');

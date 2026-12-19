@@ -21,7 +21,7 @@ const revision='a'.repeat(40),now=Date.parse('2026-12-19T06:00:00Z');
 const date=offset=>new Date(now+offset).toISOString();
 const pilot=destination('preview'),live=destination('production');
 const receipt={version:1,revision,target:'preview',checkedAt:date(-60000),documents:68,pages:randomUUID(),
-  worker:randomUUID(),roster:sha('A'),access:sha('B'),audience:sha('C'),resources:sha('D'),artifact:sha('E')};
+  worker:randomUUID(),roster:sha('A'),access:sha('B'),audience:sha('C'),resources:sha('D'),artifact:sha('E'),recovery:sha('F')};
 const review={version:1,revision,target:'production',checkedAt:date(-30000),documents:14031,appId:randomUUID(),
   baselineWorker:randomUUID(),baselinePages:randomUUID(),roster:sha('a'),access:sha('b'),audience:sha('c'),resources:sha('d'),
   previewAppId:randomUUID(),previewReceipt:fingerprint(receipt),rollbackEvidence:sha('e'),browserEvidence:sha('f'),
@@ -47,7 +47,7 @@ test('production requires a fresh matching preview, separate identities, resourc
   for(const change of [{previewAppId:review.appId},{browserEvidence:review.operatorEvidence},{checkedAt:date(-61000)},
     {previewReceipt:sha('old')},{baselinePages:receipt.pages}])assert.throws(()=>admit({...review,...change},receipt));
   for(const change of [{version:0},{documents:32},{target:'production'},{checkedAt:date(-86400000)},{checkedAt:date(50)},
-    {artifact:''},{access:undefined},{worker:'missing'},{revision:'1'.repeat(40)},...['roster','resources','audience','access'].map(k=>({[k]:review[k]}))]){
+    {artifact:''},{recovery:undefined},{access:undefined},{worker:'missing'},{revision:'1'.repeat(40)},...['roster','resources','audience','access'].map(k=>({[k]:review[k]}))]){
     const p={...receipt,...change};
     assert.throws(()=>admit({...review,previewReceipt:fingerprint(p)},p));
   }
@@ -346,19 +346,25 @@ test('production rechecks the hosted pilot version, bindings, Access policy and 
 });
 test('interrupted or ambiguous operations never repeat a write or advance to Pages on partial evidence',async()=>{
   const start={pages:review.baselinePages,worker:review.baselineWorker},next={...start,worker:randomUUID(),exact:true},last={...next,pages:randomUUID()};
-  for(const fail of ['baseline','changed','data','challenge','unknown','worker','partial','pages','ack','post','none']){
-    const steps=[start,start,next,last].map(s=>({...s}));let api=0,site=0,checks=0;
+  for(const fail of ['baseline','changed','data','challenge','missing','retention','moved','stale','tamper','stalePages','tamperPages','unknown','worker','partial','pages','ack','post','none']){
+    const steps=[start,start,start,next,last].map(s=>({...s}));let api=0,site=0,checks=0;
     if(fail==='baseline')steps[0].pages=randomUUID();
     if(fail==='changed')steps[1].worker=randomUUID();
-    if(fail==='partial')steps[2].exact=false;
+    if(fail==='moved')steps[2].pages=randomUUID();
+    if(fail==='partial')steps[3].exact=false;
     const stop=()=>{throw Error('held');};
     const run=()=>rollout({review,inspect:()=>steps.shift(),verifyData:()=>fail==='data'&&stop(),
-      anonymous:()=>{if(++checks===1?fail==='challenge':fail==='post')stop();},
+      anonymous:()=>{if(++checks===1?fail==='challenge':checks===3&&fail==='post')stop();},
+      recheck:async()=>{if(fail===(api?'stalePages':'stale'))stop();},
+      retain:fail==='missing'?undefined:async()=>{
+        if(fail==='retention')stop();
+        return {digest:sha('verified'),async verify(){if(fail===(api?'tamperPages':'tamper'))stop();}};
+      },
       uploadWorker:()=>{api++;if(fail==='worker')stop();return fail==='unknown'?undefined:next.worker;},
       uploadPages:()=>{site++;if(fail==='pages')stop();},observePages:()=>fail==='ack'&&stop()});
-    if(fail==='none'){assert.equal((await run()).pages,last.pages);assert.equal(checks,2);}
+    if(fail==='none'){assert.equal((await run()).pages,last.pages);assert.equal(checks,3);}
     else await assert.rejects(run());
-    assert.equal(api,['baseline','changed','data','challenge'].includes(fail)?0:1,fail);
+    assert.equal(api,['baseline','changed','data','challenge','missing','retention','moved','stale','tamper'].includes(fail)?0:1,fail);
     assert.equal(site,['pages','ack','post','none'].includes(fail)?1:0,fail);
   }
 });
@@ -404,6 +410,11 @@ test('manual workflow uses protected environments, serialized releases, a CI gat
   assert.match(target,/github.ref == 'refs\/heads\/main'/);assert.match(target,/github.run_attempt == '1'/);
   assert.match(target,/persist-credentials: false/);assert.match(target,/check-private-approval\.mjs/);
   assert.doesNotMatch(target.split('Validate target, deploy')[0],/secrets\./);
+  const [before,deployment]=target.split('Validate target, deploy');
+  assert.doesNotMatch(before,/WORKSPACE_RECOVERY_/);
+  for(const name of ['BUCKET','PUBLIC_KEY','GRANT_JSON'])
+    assert.ok(deployment.includes("inputs.action == 'release' && "+(name==='GRANT_JSON'?'secrets':'vars')+'.WORKSPACE_RECOVERY_'+name));
+  assert.doesNotMatch(main,/WORKSPACE_RECOVERY_/);
   const old=read('../../../.github/workflows/deploy-api.yml');
   assert.ok(old.includes('guard-public-workspace.mjs')&&old.indexOf('guard-public-workspace.mjs')<old.indexOf('Validate release inputs'));
 });

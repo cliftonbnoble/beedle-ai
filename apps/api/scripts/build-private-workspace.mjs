@@ -100,11 +100,16 @@ export async function assemble(output, input=staticDir, pins) {
   }
   for(const file of readdirSync(input,{recursive:true})) {
     const stat=lstatSync(join(input,file));
+    if (stat.isFile() && file.endsWith('.js') && read(join(input,file)).includes('nop-build-log.json'))
+      throw Error('Adapter depends on excluded diagnostics');
     if (!stat.isDirectory() && !stat.isFile()) throw Error('Unexpected entry in adapter build');
   }
   const dir=join(out,'pages'),worker=join(dir,'_worker.js');
   mkdirSync(out,{mode:0o700});
-  cpSync(input,dir,{recursive:true});
+  // The adapter emits diagnostics with timestamps and build paths. Exclude only
+  // this file before hashing, archiving or deploying a new workspace.
+  const log=join(input,'_worker.js','nop-build-log.json');
+  cpSync(input,dir,{recursive:true,filter:file=>file!==log});
   // Keep Next's encoded dynamic-segment URL out of the asset store. Pages
   // and the local asset emulator canonicalize square brackets differently.
   const viewer=join(dir,'_next/static/chunks/app/search/decision');

@@ -1,4 +1,4 @@
-// Offline only. Copy the output of assemble() before adding Wrangler settings.
+// Copy the output of assemble() before adding Wrangler settings.
 // The expected digest comes from the separate release receipt, never the archive.
 import {closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync,
   readFileSync, realpathSync, writeFileSync} from 'node:fs';
@@ -67,6 +67,10 @@ export function copyPrivatePackage(source, destination, expected) {
   const parent = realpathSync(dirname(out));
   const root = realpathSync(source);
   check(parent !== root && !parent.startsWith(root + sep));
+  return writePackage(out, files, expected);
+}
+
+function writePackage(out, files, expected) {
   // Never overwrite a baseline or merge a partial copy into an existing tree.
   mkdirSync(out, {mode:0o700});
   for (const [name, bytes] of files) {
@@ -76,4 +80,58 @@ export function copyPrivatePackage(source, destination, expected) {
   }
   readPackage(out, expected);
   return {files:files.size-1, digest:expected};
+}
+
+// A flat, deterministic frame. No executable unpackers, compression or link entries.
+// Preserve the historical copy format above. Apply the narrower rules only to new deposits.
+export const maxArchiveBytes = 16 * 1024 * 1024;
+const maxIndexBytes = 256 * 1024;
+function allowed(name) {
+  return typeof name === 'string' && name.length <= 512 &&
+    name.split('/').every(part => /^[a-zA-Z0-9_\[\]-][a-zA-Z0-9_.\[\]-]*$/.test(part)) &&
+    (name === 'member.mjs' || /^pages\/(?:_headers|_routes\.json|favicon\.ico|_next\/static\/not-found\.txt)$/.test(name) ||
+      /^pages\/_next\/static\/(?:chunks\/.+\.js|css\/[a-f0-9]+\.css|[\w-]+\/_(?:build|ssg)Manifest\.js)$/.test(name) ||
+      /^pages\/_worker\.js\/(?:index|access|adapter|__next-on-pages-dist__\/(?:cache\/(?:adaptor|cache-api|kv)|functions\/search\/decision\/\[documentId\]\.func))\.js$/.test(name) ||
+      /^pages\/(?:404|500|_app|_document|_error|_not-found|add-decision|case-assistant|dashboard|drafting|index|search|uploads|admin\/(?:config|ingestion|references|retrieval)|cdn-cgi\/errors\/no-nodejs_compat)\.(?:html|rsc|rsc\.json)$/.test(name)) &&
+    !/(^|\/)(?:wrangler|secrets?|credentials|bindings|roster|config\.json|history-key)(?:\.|\/|$)/i.test(name);
+}
+
+function encode(files) {
+  const names = [...files.keys()].filter(n => n !== indexName).sort();
+  check(names.length <= 1024 && names.every(allowed));
+  const header = Buffer.from(JSON.stringify({version:1, files:names.map(n => [n, files.get(n).length])}));
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(header.length);
+  check(header.length <= maxIndexBytes &&
+    names.reduce((total,n) => total + files.get(n).length, 4 + header.length) <= maxArchiveBytes);
+  return Buffer.concat([size, header, ...names.map(n => files.get(n))]);
+}
+
+export function packPrivateArchive(source, artifact) {
+  return encode(readPackage(source, artifact));
+}
+
+// Only materialize names after the whole frame, path grammar, inventory and
+// separately expected digest have passed. Regenerate the non-deployable index.
+export function restorePrivateArchive(bytes, destination, expected) {
+  check(Buffer.isBuffer(bytes) && bytes.length >= 4 && bytes.length <= maxArchiveBytes &&
+    bytes.length === expected.bytes && sha(bytes) === expected.sha256);
+  const length = bytes.readUInt32BE();
+  check(length <= maxIndexBytes && length + 4 < bytes.length);
+  const header = JSON.parse(bytes.subarray(4, 4 + length).toString('utf8'));
+  check(header?.version === 1 && Array.isArray(header.files) && header.files.length <= 1024);
+  let offset = 4 + length;
+  const files = new Map();
+  for (const item of header.files) {
+    check(Array.isArray(item) && item.length === 2);
+    const [name, size] = item;
+    check(allowed(name) && !files.has(name) && Number.isSafeInteger(size) && size >= 0 && size <= bytes.length - offset);
+    files.set(name, bytes.subarray(offset, offset + size));
+    offset += size;
+  }
+  const hashes = Object.fromEntries([...files].map(([name,data]) => [name, sha(data)]));
+  check(offset === bytes.length && encode(files).equals(bytes) && required.every(n => files.has(n)) &&
+    fingerprint(hashes) === expected.artifact);
+  files.set(indexName, Buffer.from(JSON.stringify({version:1, hostedVerified:false, hashes}, null, 2)));
+  return writePackage(resolve(destination), files, expected.artifact);
 }

@@ -48,7 +48,7 @@ export function reviewFor(target,commit,review,proof,now=Date.now()){
       id.test(proof.pages)&&id.test(proof.worker)&&proof.pages!==review.baselinePages&&
       proof.worker!==review.baselineWorker&&elapsed>=0&&elapsed<86400000&&
       ['roster','resources','access','audience'].every(k=>hash(proof[k])&&proof[k]!==review[k])&&
-      hash(proof.artifact)&&review.previewReceipt===fingerprint(proof)&&evidence.every(k=>hash(review[k]))&&
+      hash(proof.artifact)&&hash(proof.recovery)&&review.previewReceipt===fingerprint(proof)&&evidence.every(k=>hash(review[k]))&&
       new Set(evidence.map(k=>review[k])).size===evidence.length,
       'exact private preview and independent review');
   }
@@ -187,23 +187,35 @@ export async function requireLogin(host,path,send=fetch){
     !/\bpublic\b/i.test(response.headers.get('cache-control')??''),'signed-out challenge');
 }
 
-export async function rollout({review,inspect,verifyData,uploadWorker,uploadPages,observePages,anonymous}){
+export async function rollout({review,inspect,verifyData,retain,recheck,uploadWorker,uploadPages,observePages,anonymous}){
   const before=await inspect();
   requireCheck(before.pages===review.baselinePages&&before.worker===review.baselineWorker,'baseline');
   await verifyData();
   await anonymous(before);
   const fresh=await inspect();
   requireCheck(fresh.pages===before.pages&&fresh.worker===before.worker,'changed during checks');
+  requireCheck(typeof retain==='function'&&typeof recheck==='function','missing recovery gate');
+  const archive=await retain();
+  requireCheck(hash(archive?.digest)&&typeof archive.verify==='function','recovery confirmation');
+  // The external custodian may take minutes. Re-inspect the live baseline
+  // and challenges after that wait, before issuing the first app change.
+  await recheck();
+  await anonymous(fresh);
+  const current=await inspect();
+  requireCheck(current.pages===before.pages&&current.worker===before.worker,'changed during recovery');
+  await archive.verify();
   const version=await uploadWorker();
   requireCheck(id.test(version)&&version!==before.worker,'API upload acknowledgement');
+  await recheck();
   const bound=await inspect();
   requireCheck(bound.worker===version&&bound.pages===before.pages&&bound.exact,'API readback');
+  await archive.verify();
   const url=await uploadPages();
   const after=await inspect();
   requireCheck(after.worker===version&&after.exact&&after.pages!==before.pages,'Pages readback');
   await observePages(after,url);
   await anonymous(after);
-  return {version:1,target:review.target,revision:review.revision,pages:after.pages,worker:version,
+  return {version:1,target:review.target,revision:review.revision,pages:after.pages,worker:version,recovery:archive.digest,
     documents:review.documents,roster:review.roster,resources:review.resources,access:review.access,
     audience:review.audience,checkedAt:new Date().toISOString()};
 }
