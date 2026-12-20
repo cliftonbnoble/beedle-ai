@@ -3,6 +3,8 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {releaseCollectionCoverage} from '../scripts/lib/release-collection-coverage.mjs';
 import {preflight} from '../scripts/lib/release-preflight.mjs';
+import {bindProtectedReleaseTargets} from '../scripts/lib/protected-release-bindings.mjs';
+import {protectedBindingsFixture} from './helpers/protected-release-bindings-fixture.mjs';
 import {createPartitionFixture} from './helpers/corpus-partitions.mjs';
 import {loadTs} from './helpers/load-ts.mjs';
 
@@ -23,8 +25,16 @@ test('coverage uses the published count and belongs to one source manifest and o
     assert.equal(releaseCollectionCoverage(optional,manifest,'preview'),undefined);
   }
 });
+test('the unconfigured release template cannot reach hosted inspection',async()=>{
+  const template=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url),'utf8'));
+  template.env.preview.vars.CORPUS_COLLECTION_INVENTORY=JSON.stringify(inventory);
+  let ran=false;
+  await assert.rejects(preflight(template,'preview',{execute(){ran=true;throw Error('unexpected inspection');}}),/Complete and verify/);
+  assert.equal(ran,false);
+});
 test('protected preflight refuses an inventory with no matching partition release before hosted inspection',async()=>{
-  const config=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url),'utf8'));
+  const template=JSON.parse(readFileSync(new URL('../wrangler.json',import.meta.url),'utf8'));
+  const config=bindProtectedReleaseTargets(template,protectedBindingsFixture(template));
   config.env.preview.vars.CORPUS_COLLECTION_INVENTORY=JSON.stringify(inventory);
   let ran=false;
   await assert.rejects(preflight(config,'preview',{execute(){ran=true;throw Error('unexpected inspection');}}),/Collection inventory/);

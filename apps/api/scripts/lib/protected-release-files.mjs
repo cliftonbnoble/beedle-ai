@@ -1,4 +1,5 @@
-import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readPrivateInput } from './private-input.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +10,12 @@ const apiRoot = fileURLToPath(new URL('../../', import.meta.url));
 export function readProtectedReleaseConfig(file = process.env.BEEDLE_RELEASE_BINDINGS_FILE) {
     if (!file)
         throw new Error('Supply the protected release bindings in a private file');
-    const details = lstatSync(file);
-    if (!details.isFile() || (details.mode & 0o077) || details.size > 40 * 1024)
-        throw new Error('Supply the protected release bindings in a private file of at most 40 KiB');
+    let input;
+    try { input = readPrivateInput(file, 40 * 1024); }
+    catch { throw new Error('Supply the protected release bindings in a private file of at most 40 KiB'); }
     const template = JSON.parse(readFileSync(join(apiRoot, 'wrangler.json'), 'utf8'));
     try {
-        return bindProtectedReleaseTargets(template, JSON.parse(readFileSync(file, 'utf8')));
+        return bindProtectedReleaseTargets(template, JSON.parse(input));
     }
     catch (error) {
         if (error instanceof SyntaxError)

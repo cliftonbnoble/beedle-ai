@@ -29,7 +29,28 @@ function aliasCategory(alias) {
   return alias.includes(":") ? prefix : "uncategorized";
 }
 
-function isExpectedUnaliasedSupportFile(file) {
+// These commands are invoked directly by protected jobs. Do not add package
+// shortcuts. Only count an exact command in its designated workflow.
+const releaseEntrypoints = new Map([
+  ["check-private-approval.mjs", "private-target.yml"],
+  ["deploy-private-workspace.mjs", "private-target.yml"],
+  ["guard-public-workspace.mjs", "deploy-api.yml"]
+]);
+
+export async function readReleaseWorkflows(apiRoot) {
+  const workflows = new Map();
+  for (const name of new Set(releaseEntrypoints.values())) {
+    workflows.set(name, await fs.readFile(path.resolve(apiRoot, "../../.github/workflows", name), "utf8"));
+  }
+  return workflows;
+}
+
+function isExpectedUnaliasedSupportFile(file, workflows) {
+  const workflow = releaseEntrypoints.get(file);
+  if (workflow) {
+    const command = `run: node apps/api/scripts/${file}`;
+    return (workflows.get(workflow) ?? "").split("\n").some(line => line.trim() === command);
+  }
   // Imported by the public activation commands; these modules are deliberately
   // not separately executable package aliases.
   if (["retired-activation-writer.mjs", "retrieval-activation-v2.mjs"].includes(file)) return true;
@@ -69,7 +90,7 @@ function isExpectedProfileVariant(entries) {
   return entries.every((entry) => !MUTATING_ALIAS_PATTERN.test(entry.alias));
 }
 
-export function buildScriptInventory({ packageJson, scriptFiles, reportStats }) {
+export function buildScriptInventory({ packageJson, scriptFiles, reportStats, workflows = new Map() }) {
   const packageScripts = packageJson.scripts ?? {};
   const aliasEntries = Object.entries(packageScripts).sort(([a], [b]) => a.localeCompare(b));
   const targetToEntries = new Map();
@@ -89,8 +110,8 @@ export function buildScriptInventory({ packageJson, scriptFiles, reportStats }) 
 
   const aliasedScriptFiles = new Set(targetToEntries.keys());
   const unaliasedScriptFiles = scriptFiles.filter((file) => SCRIPT_FILE_PATTERN.test(file) && !aliasedScriptFiles.has(file));
-  const expectedUnaliasedSupportFiles = unaliasedScriptFiles.filter(isExpectedUnaliasedSupportFile);
-  const actionableUnaliasedScriptFiles = unaliasedScriptFiles.filter((file) => !isExpectedUnaliasedSupportFile(file));
+  const expectedUnaliasedSupportFiles = unaliasedScriptFiles.filter(file => isExpectedUnaliasedSupportFile(file, workflows));
+  const actionableUnaliasedScriptFiles = unaliasedScriptFiles.filter((file) => !isExpectedUnaliasedSupportFile(file, workflows));
   const targetGroups = Array.from(targetToEntries.entries()).filter(([, entries]) => entries.length > 1);
   const duplicateTargets = targetGroups
     .flatMap(([script, entries]) => {
@@ -306,7 +327,8 @@ async function main() {
 
   const scriptFiles = await listTopLevelScriptFiles(scriptsDir);
   const reportStats = await getReportStats(reportsDir);
-  const report = buildScriptInventory({ packageJson, scriptFiles, reportStats });
+  const workflows = await readReleaseWorkflows(cwd);
+  const report = buildScriptInventory({ packageJson, scriptFiles, reportStats, workflows });
 
   await fs.mkdir(reportsDir, { recursive: true });
   const jsonPath = path.join(reportsDir, jsonName);

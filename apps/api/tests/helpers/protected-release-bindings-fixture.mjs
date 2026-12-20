@@ -1,3 +1,19 @@
+// Aggregate shard sizes from the December 19 read-only preflight. No real
+// database IDs, users, credentials or document contents belong in this test.
+export const recoverySizes=Object.freeze([415,477,463,427,446,416,432,413,419,444,430,457,411,433,417,427,
+    469,476,421,470,413,463,452,425,439,441,419,418,464,433,439,462]);
+
+export function recoveryFixture(template) {
+    const input=protectedBindingsFixture(template);
+    const live=input.production;
+    const m=JSON.parse(live.partitionManifest);
+    const total=recoverySizes.reduce((a,b)=>a+b,0);
+    live.partitionManifest=JSON.stringify({...m,version:2,inheritedSeals:[],documents:total,publishedDocuments:total,
+        partitions:recoverySizes.map((count,index)=>[count,count,1,live.databases[index].database_id,null])});
+    live.collectionInventory=JSON.stringify({...JSON.parse(live.collectionInventory),inventoryDocuments:14071});
+    return input;
+}
+
 export function protectedBindingsFixture(template) {
     const bindings = { version: 1 };
     for (const [slot, environment] of ['preview', 'production'].entries()) {

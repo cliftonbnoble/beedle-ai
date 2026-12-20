@@ -1,4 +1,4 @@
-import { type AssistantChatResponse } from "@beedle/shared";
+import { type AssistantChatRequest, type AssistantChatResponse } from "@beedle/shared";
 
 export type ChatRole = "user" | "assistant";
 
@@ -29,6 +29,10 @@ export type ChatMessage = {
 export type ConversationThread = {
   id: string;
   title: string;
+  customTitle?: string;
+  extraFilters?: AssistantChatRequest['filters'];
+  trustedOnly?: boolean;
+  decisionChoices?: Array<{documentId:string;citation:string}>;
   indexCodes: string[];
   judgeNames?: string[];
   selectedDocumentIds?: string[];

@@ -9,7 +9,7 @@ const {runAssistantChat}=loadTs('src/services/assistant-chat.ts');
 const {handleAssistantChat}=loadTs('src/routes/assistant-chat.ts');
 const {buildDocumentTextArtifactStatements}=loadTs('src/services/ingest.ts');
 const {buildSearchScope}=loadTs('src/services/search-query-analysis.ts');
-const {addAssistantPassages,eligibleAssistantDocuments}=loadTs('src/services/assistant-passages.ts');
+const {addAssistantPassages,eligibleAssistantCases}=loadTs('src/services/assistant-passages.ts');
 const {searchBudgetEnvironment,SearchWorkBudget}=loadTs('src/services/search-work-budget.ts');
 const {search}=loadTs('src/services/search.ts');
 const {RequestQuotaError}=loadTs('src/lib/http.ts');
@@ -83,10 +83,10 @@ test('all accepted search constraints intersect selected cases and judges in act
   const env={DB};await doc(env,'a');await doc(env,'b',{judge:'Andrew Yick'});await doc(env,'c',{trusted:false});
   const chosen=prepareAssistantFilters(request(question,{judgeNames:['Katayama'],filters:{documentIds:['a','b','c'],jurisdiction:'Test',indexCodes:['100'],rulesSection:'1.2',ordinanceSection:'37.8',partyName:'Willow',decisionSeries:'T',fromDate:'2024-01-01',toDate:'2024-12-31'}}));
   const parsed=searchRequestSchema.parse({query:'repair notice',filters:chosen});
-  assert.deepEqual(await eligibleAssistantDocuments(env,parsed,['a','b','c']),['a']);
+  assert.deepEqual((await eligibleAssistantCases(env,parsed,['a','b','c'])).map(row=>[row.id,row.citation]),[['a','T-1']]);
   const response=await search(env,parsed,{session:false});assert.ok(response.results.length);assert.deepEqual([...new Set(response.results.map(row=>row.documentId))],['a']);
   for(const override of [{jurisdiction:'Other'},{judgeNames:['Yick'],documentIds:['a']},{indexCodes:['200']},{rulesSection:'9.9'},{ordinanceSection:'37.99'},{partyName:'Unknown'},{decisionSeries:'L'},{fromDate:'2025-01-01',toDate:'2025-12-31'},{fromDate:'2023-01-01',toDate:'2023-12-31'}]){
-   const scoped=searchRequestSchema.parse({...parsed,filters:{...chosen,...override}});assert.deepEqual(await eligibleAssistantDocuments(env,scoped,['a']),[]);
+   const scoped=searchRequestSchema.parse({...parsed,filters:{...chosen,...override}});assert.deepEqual(await eligibleAssistantCases(env,scoped,['a']),[]);
   }
   const scope=buildSearchScope(searchRequestSchema.parse({query:'notice',filters:{documentId:'a',documentIds:['b']}}),'trusted_only');
   assert.deepEqual((await DB.prepare(`SELECT d.id FROM documents d ${scope.where}`).bind(...scope.params).all()).results,[]);
@@ -136,6 +136,10 @@ test('partitioned Assistant cites provisional documents only in the server-selec
   assert.equal(trusted.evidenceStatus,'no_evidence');
   assert.deepEqual(trusted.citations,[]);
   const published={corpusMode:'trusted_plus_provisional'};
+  const narrowed=await runAssistantChat(fixture.env,{...input,trustedOnly:true},published);
+  assert.equal(narrowed.evidenceStatus,'no_evidence');
+  assert.deepEqual(narrowed.citations,[]);
+  await assert.rejects(runAssistantChat(fixture.env,{...input,trustedOnly:false},published));
   const result=await runAssistantChat(fixture.env,input,published);
   assert.equal(result.evidenceStatus,'retrieved_excerpts');
   assert.deepEqual(new Set(result.citations.map(row=>row.documentId)),new Set(chosen));

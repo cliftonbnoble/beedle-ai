@@ -77,11 +77,12 @@ const router = AutoRouter<IRequest, [Env, ExecutionContext], Response>({
 
 export type CostClass = "free" | "search" | "browse" | "ingest" | "llm" | "admin-write" | "review-read" | "export";
 type RouteHandler = (request:Request,env:Env,ctx:ExecutionContext)=>Response|Promise<Response>;
-const declaredRoutes: Array<{method:string;path:string;cost:CostClass;pattern:RegExp}> = [];
+type WorkspacePolicy = 'Member' | 'Summary' | 'Probe' | 'Staff' | 'Export' | 'Off';
+const declaredRoutes: Array<{method:string;path:string;cost:CostClass;policy:WorkspacePolicy;pattern:RegExp}> = [];
 type RouteOptions={vectorMaintenance?:boolean;reviewerMaintenance?:boolean;publicAssistant?:boolean};
-function declareRoute(method:"get"|"post",path:string,cost:CostClass,handler:RouteHandler,options:RouteOptions={}) {
+function declareRoute(method:"get"|"post",path:string,cost:CostClass,policy:WorkspacePolicy,handler:RouteHandler,options:RouteOptions={}) {
   const pattern=new RegExp("^"+path.split("/").map(segment=>segment.startsWith(":") ? "[^/]+" : segment.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("/")+"/?$");
-  declaredRoutes.push({method:method.toUpperCase(),path,cost,pattern});
+  declaredRoutes.push({method:method.toUpperCase(),path,cost,policy,pattern});
   router[method](path,async (request:Request,env:Env,ctx:ExecutionContext)=> {
     const partitioned=Boolean(corpusPartitions(env));
     if(partitioned){
@@ -108,18 +109,18 @@ function declareRoute(method:"get"|"post",path:string,cost:CostClass,handler:Rou
     return response;
   });
 }
-const get=(path:string,cost:CostClass,handler:RouteHandler)=>declareRoute("get",path,cost,handler);
-const post=(path:string,cost:CostClass,handler:RouteHandler,options:RouteOptions={})=>declareRoute("post",path,cost,handler,options);
+const get=(path:string,cost:CostClass,policy:WorkspacePolicy,handler:RouteHandler)=>declareRoute("get",path,cost,policy,handler);
+const post=(path:string,cost:CostClass,policy:WorkspacePolicy,handler:RouteHandler,options:RouteOptions={})=>declareRoute("post",path,cost,policy,handler,options);
 
-get("/admin/search-index/recovery", "review-read", (request,env)=>handleIndexRecovery(request,env,"inspect"));
-get("/admin/search-index/coverage", "review-read", (request,env)=>handleIndexRecovery(request,env,"coverage"));
-post("/admin/search-index/rebuild", "admin-write", (request,env)=>handleIndexRecovery(request,env,"start"),{vectorMaintenance:false});
-post("/admin/search-index/rebuild/step", "admin-write", (request,env)=>handleIndexRecovery(request,env,"step"),{vectorMaintenance:false});
-get("/admin/search-readiness", "review-read", async (_request,env)=>{try{return json(await inspectSearchReadiness(env));}catch(error){return toErrorResponse(error);}});
-get("/admin/search-index", "review-read", (request,env)=>handleSearchIndex(request,env,false));
-post("/admin/search-index/step", "admin-write", (request,env)=>handleSearchIndex(request,env,true));
+get("/admin/search-index/recovery", "review-read", "Staff", (request,env)=>handleIndexRecovery(request,env,"inspect"));
+get("/admin/search-index/coverage", "review-read", "Staff", (request,env)=>handleIndexRecovery(request,env,"coverage"));
+post("/admin/search-index/rebuild", "admin-write", "Off", (request,env)=>handleIndexRecovery(request,env,"start"),{vectorMaintenance:false});
+post("/admin/search-index/rebuild/step", "admin-write", "Off", (request,env)=>handleIndexRecovery(request,env,"step"),{vectorMaintenance:false});
+get("/admin/search-readiness", "review-read", "Staff", async (_request,env)=>{try{return json(await inspectSearchReadiness(env));}catch(error){return toErrorResponse(error);}});
+get("/admin/search-index", "review-read", "Staff", (request,env)=>handleSearchIndex(request,env,false));
+post("/admin/search-index/step", "admin-write", "Off", (request,env)=>handleSearchIndex(request,env,true));
 
-get("/admin/operations/health", "review-read", async (_request, env) => {
+get("/admin/operations/health", "review-read", "Staff", async (_request, env) => {
   try {
     const report = await inspectOperationalHealth(env);
     // Scheduled writers are disabled for this release. This read measures all 32 partitions.
@@ -129,8 +130,8 @@ get("/admin/operations/health", "review-read", async (_request, env) => {
     return json({error: "Operational health is unavailable"}, {status: 503});
   }
 });
-get("/admin/release-readiness", "review-read", async (_request,env)=>{const report=await inspectReleaseReadiness(env);return json(report,{status:report.ready?200:503});});
-get("/health", "free", (_request: Request, env: Env) =>
+get("/admin/release-readiness", "review-read", "Probe", async (_request,env)=>{const report=await inspectReleaseReadiness(env);return json(report,{status:report.ready?200:503});});
+get("/health", "free", "Probe", (_request: Request, env: Env) =>
   json({
     ok: true,
     environment: env.APP_ENV,
@@ -141,103 +142,103 @@ get("/health", "free", (_request: Request, env: Env) =>
     corpusReadOnly:Boolean(corpusPartitions(env))
   })
 );
-get("/ingest/requests/:requestId", "review-read", (request:Request,env:Env)=>handleIngestionStatus(request,env,(request as Request & {params:{requestId:string}}).params.requestId));
-post("/ingest/decision", "ingest", (request: Request, env: Env) => handleIngest(request, env, "decision_docx"));
-post("/ingest/decision-upload", "ingest", (request: Request, env: Env) => handleIngestMultipart(request, env, "decision_docx"));
-post("/ingest/law", "ingest", (request: Request, env: Env) => handleIngest(request, env, "law_pdf"));
-post("/decisions/:documentId/approve", "admin-write", (request: Request, env: Env) => {
+get("/ingest/requests/:requestId", "review-read", "Off", (request:Request,env:Env)=>handleIngestionStatus(request,env,(request as Request & {params:{requestId:string}}).params.requestId));
+post("/ingest/decision", "ingest", "Off", (request: Request, env: Env) => handleIngest(request, env, "decision_docx"));
+post("/ingest/decision-upload", "ingest", "Off", (request: Request, env: Env) => handleIngestMultipart(request, env, "decision_docx"));
+post("/ingest/law", "ingest", "Off", (request: Request, env: Env) => handleIngest(request, env, "law_pdf"));
+post("/decisions/:documentId/approve", "admin-write", "Off", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) {
     return json({ error: "documentId is required" }, { status: 400 });
   }
   return handleDecisionApproval(request, env, documentId);
 });
-get("/decisions/:documentId/chunks", "review-read", (request: Request, env: Env) => {
+get("/decisions/:documentId/chunks", "review-read", "Member", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) return json({ error: "documentId is required" }, { status: 400 });
   return handleDecisionRetrievalChunks(request, env, documentId);
 });
-get("/admin/ingestion/:documentId/source", "review-read", (request: Request, env: Env) => handleGetSource(request, env, true));
-post("/search", "search", (request: Request, env: Env) => handleSearch(request, env));
-post("/search/browse", "browse", (request: Request, env: Env) => handleBrowseSearch(request, env));
-post("/admin/retrieval/debug", "search", (request: Request, env: Env) => handleRetrievalDebug(request, env));
-get("/admin/retrieval/documents/:documentId/chunks", "review-read", (request: Request, env: Env) => {
+get("/admin/ingestion/:documentId/source", "review-read", "Staff", (request: Request, env: Env) => handleGetSource(request, env, true));
+post("/search", "search", "Member", (request: Request, env: Env) => handleSearch(request, env));
+post("/search/browse", "browse", "Member", (request: Request, env: Env) => handleBrowseSearch(request, env));
+post("/admin/retrieval/debug", "search", "Staff", (request: Request, env: Env) => handleRetrievalDebug(request, env));
+get("/admin/retrieval/documents/:documentId/chunks", "review-read", "Staff", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) return json({ error: "documentId is required" }, { status: 400 });
   return handleDecisionRetrievalChunks(request, env, documentId, true);
 });
-post("/admin/retrieval/activation/prepare", "admin-write", (request: Request, env: Env) => handlePrepareRetrievalActivation(request, env));
-post("/admin/retrieval/activation/write", "admin-write", (request: Request, env: Env) => handleWriteRetrievalActivation(request, env));
-post("/admin/retrieval/activation/rollback", "admin-write", (request: Request, env: Env) => handleRollbackRetrievalActivation(request, env));
-post("/admin/retrieval/vectors/backfill", "ingest", (request: Request, env: Env) => handleBackfillRetrievalVectors(request, env));
-post("/admin/retrieval/vectors/probe", "ingest", (request: Request, env: Env) => handleProbeRetrievalVectors(request, env));
-post("/api/case-assistant", "llm", (request: Request, env: Env) => handleCaseAssistant(request, env));
-post("/api/assistant/chat", "llm", (request: Request, env: Env) => handleAssistantChat(request, env), {publicAssistant:true});
-post("/api/draft/conclusions", "llm", (request: Request, env: Env) => handleDraftConclusions(request, env));
-post("/api/draft/template", "llm", (request: Request, env: Env) => handleDraftTemplate(request, env));
-post("/api/draft/export", "export", (request: Request, env: Env) => handleDraftExport(request, env));
-post("/admin/draft/debug", "llm", (request: Request, env: Env) => handleDraftConclusionsDebug(request, env));
-get("/admin/config/taxonomy", "free", (request: Request, env: Env) => handleGetTaxonomyConfig(request, env));
-post("/admin/config/taxonomy/resolve", "review-read", (request: Request, env: Env) => handleResolveTaxonomyCaseType(request, env));
-post("/admin/config/taxonomy/validate", "admin-write", (request: Request, env: Env) => handleValidateTaxonomyConfig(request, env));
-get("/references/:kind/:id", "review-read", (request: Request, env: Env) => handleGetProvision(request, env));
-get("/admin/references", "review-read", (request: Request, env: Env) => handleInspectReferences(request, env));
-get("/admin/references/rules", "review-read", (request: Request, env: Env) => handleRulesCitationInventory(request, env));
-post("/admin/references/rebuild", "admin-write", (request: Request, env: Env) => handleRebuildReferences(request, env));
-post("/admin/references/backfill", "admin-write", (request: Request, env: Env) => handleBackfillReferenceValidation(request, env));
-post("/admin/references/verify-citations", "admin-write", (request: Request, env: Env) => handleVerifyReferenceCitations(request, env));
-get("/source/:documentId", "review-read", (request: Request, env: Env) => handleGetSource(request, env));
-get("/admin/ingestion/documents", "review-read", (request: Request, env: Env) => handleListIngestionDocuments(request, env));
-get("/admin/reviewer-index", "review-read", (request,env)=>handleReviewerQueueIndex(request,env));
-post("/admin/reviewer-index/step", "admin-write", (request,env)=>handleReviewerQueueIndex(request,env,true),{vectorMaintenance:false});
-get("/admin/ingestion/reviewer-peers", "review-read", handleReviewerPeers);
-get("/admin/dashboard/summary", "review-read", (request: Request, env: Env) => handleDashboardSummary(request, env));
-get("/admin/ingestion/searchability/candidates", "review-read", (request: Request, env: Env) =>
+post("/admin/retrieval/activation/prepare", "admin-write", "Off", (request: Request, env: Env) => handlePrepareRetrievalActivation(request, env));
+post("/admin/retrieval/activation/write", "admin-write", "Off", (request: Request, env: Env) => handleWriteRetrievalActivation(request, env));
+post("/admin/retrieval/activation/rollback", "admin-write", "Off", (request: Request, env: Env) => handleRollbackRetrievalActivation(request, env));
+post("/admin/retrieval/vectors/backfill", "ingest", "Off", (request: Request, env: Env) => handleBackfillRetrievalVectors(request, env));
+post("/admin/retrieval/vectors/probe", "ingest", "Off", (request: Request, env: Env) => handleProbeRetrievalVectors(request, env));
+post("/api/case-assistant", "llm", "Off", (request: Request, env: Env) => handleCaseAssistant(request, env));
+post("/api/assistant/chat", "llm", "Member", (request: Request, env: Env) => handleAssistantChat(request, env), {publicAssistant:true});
+post("/api/draft/conclusions", "llm", "Off", (request: Request, env: Env) => handleDraftConclusions(request, env));
+post("/api/draft/template", "llm", "Off", (request: Request, env: Env) => handleDraftTemplate(request, env));
+post("/api/draft/export", "export", "Off", (request: Request, env: Env) => handleDraftExport(request, env));
+post("/admin/draft/debug", "llm", "Off", (request: Request, env: Env) => handleDraftConclusionsDebug(request, env));
+get("/admin/config/taxonomy", "free", "Staff", (request: Request, env: Env) => handleGetTaxonomyConfig(request, env));
+post("/admin/config/taxonomy/resolve", "review-read", "Staff", (request: Request, env: Env) => handleResolveTaxonomyCaseType(request, env));
+post("/admin/config/taxonomy/validate", "admin-write", "Off", (request: Request, env: Env) => handleValidateTaxonomyConfig(request, env));
+get("/references/:kind/:id", "review-read", "Member", (request: Request, env: Env) => handleGetProvision(request, env));
+get("/admin/references", "review-read", "Staff", (request: Request, env: Env) => handleInspectReferences(request, env));
+get("/admin/references/rules", "review-read", "Staff", (request: Request, env: Env) => handleRulesCitationInventory(request, env));
+post("/admin/references/rebuild", "admin-write", "Off", (request: Request, env: Env) => handleRebuildReferences(request, env));
+post("/admin/references/backfill", "admin-write", "Off", (request: Request, env: Env) => handleBackfillReferenceValidation(request, env));
+post("/admin/references/verify-citations", "admin-write", "Off", (request: Request, env: Env) => handleVerifyReferenceCitations(request, env));
+get("/source/:documentId", "review-read", "Member", (request: Request, env: Env) => handleGetSource(request, env));
+get("/admin/ingestion/documents", "review-read", "Staff", (request: Request, env: Env) => handleListIngestionDocuments(request, env));
+get("/admin/reviewer-index", "review-read", "Staff", (request,env)=>handleReviewerQueueIndex(request,env));
+post("/admin/reviewer-index/step", "admin-write", "Off", (request,env)=>handleReviewerQueueIndex(request,env,true),{vectorMaintenance:false});
+get("/admin/ingestion/reviewer-peers", "review-read", "Staff", handleReviewerPeers);
+get("/admin/dashboard/summary", "review-read", "Summary", (request: Request, env: Env) => handleDashboardSummary(request, env));
+get("/admin/ingestion/searchability/candidates", "review-read", "Staff", (request: Request, env: Env) =>
   handleListBulkSearchabilityCandidates(request, env)
 );
-post("/admin/ingestion/searchability/enable", "admin-write", (request: Request, env: Env) =>
+post("/admin/ingestion/searchability/enable", "admin-write", "Off", (request: Request, env: Env) =>
   handleBulkEnableSearchability(request, env)
 );
-get("/admin/ingestion/reviewer-export", "export", (request: Request, env: Env) => handleReviewerBatchExport(request, env));
-get("/admin/ingestion/reviewer-adjudication-template", "export", (request: Request, env: Env) =>
+get("/admin/ingestion/reviewer-export", "export", "Export", (request: Request, env: Env) => handleReviewerBatchExport(request, env));
+get("/admin/ingestion/reviewer-adjudication-template", "export", "Export", (request: Request, env: Env) =>
   handleReviewerAdjudicationTemplate(request, env)
 );
-get("/admin/ingestion/documents/:documentId", "review-read", (request: Request, env: Env) => {
+get("/admin/ingestion/documents/:documentId", "review-read", "Staff", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) return json({ error: "documentId is required" }, { status: 400 });
   return handleGetIngestionDocument(request, env, documentId);
 });
-post("/admin/ingestion/documents/:documentId/metadata", "admin-write", (request: Request, env: Env) => {
+post("/admin/ingestion/documents/:documentId/metadata", "admin-write", "Off", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) return json({ error: "documentId is required" }, { status: 400 });
   return handleUpdateIngestionMetadata(request, env, documentId);
 },{reviewerMaintenance:true});
-post("/admin/ingestion/documents/:documentId/approve", "admin-write", (request: Request, env: Env) => {
+post("/admin/ingestion/documents/:documentId/approve", "admin-write", "Off", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) return json({ error: "documentId is required" }, { status: 400 });
   return handleApproveIngestionDocument(request, env, documentId);
 },{reviewerMaintenance:true});
-post("/admin/ingestion/documents/:documentId/reject", "admin-write", (request: Request, env: Env) => {
+post("/admin/ingestion/documents/:documentId/reject", "admin-write", "Off", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) return json({ error: "documentId is required" }, { status: 400 });
   return handleRejectIngestionDocument(request, env, documentId);
 },{reviewerMaintenance:true});
-post("/admin/ingestion/documents/:documentId/reprocess", "admin-write", (request: Request, env: Env) => {
+post("/admin/ingestion/documents/:documentId/reprocess", "admin-write", "Off", (request: Request, env: Env) => {
   const documentId = (request as Request & { params?: { documentId?: string } }).params?.documentId;
   if (!documentId) return json({ error: "documentId is required" }, { status: 400 });
   return handleReprocessIngestionDocument(request, env, documentId);
 },{reviewerMaintenance:true});
 
-get("/admin/ingestion/documents/:documentId/generations", "review-read", (request: Request, env: Env) => {
+get("/admin/ingestion/documents/:documentId/generations", "review-read", "Staff", (request: Request, env: Env) => {
   const params = (request as Request & {params: {documentId: string}}).params;
   return handleListDocumentGenerations(request, env, params.documentId);
 });
-post("/admin/ingestion/documents/:documentId/generations/:generationId/restore", "admin-write", (request: Request, env: Env) => {
+post("/admin/ingestion/documents/:documentId/generations/:generationId/restore", "admin-write", "Off", (request: Request, env: Env) => {
   const params = (request as Request & {params: {documentId: string; generationId: string}}).params;
   return handleRestoreDocumentGeneration(request, env, params.documentId, params.generationId);
 });
 
-get("/admin/vector-jobs", "review-read", async (request: Request, env: Env) => {
+get("/admin/vector-jobs", "review-read", "Staff", async (request: Request, env: Env) => {
   try {
     const params = new URL(request.url).searchParams;
     return json(await listVectorJobs(env, {state:params.get("state") || undefined,after:params.get("after") || undefined,
@@ -245,25 +246,25 @@ get("/admin/vector-jobs", "review-read", async (request: Request, env: Env) => {
   } catch (error) { return toErrorResponse(error); }
 });
 
-get("/admin/references/versions", "review-read", handleListCatalogVersions);
-post("/admin/references/restore", "admin-write", handleRestoreCatalog);
+get("/admin/references/versions", "review-read", "Staff", handleListCatalogVersions);
+post("/admin/references/restore", "admin-write", "Off", handleRestoreCatalog);
 
-get("/admin/cost-budgets", "review-read", async (_request,env)=> {
+get("/admin/cost-budgets", "review-read", "Staff", async (_request,env)=> {
   try { return json(await inspectComputeBudgets(env)); }
   catch(error) { return toErrorResponse(error); }
 });
 
-get("/admin/maintenance/jobs/:jobId", "review-read", (request,env)=>handleMaintenanceJob(request,env,"inspect"));
-post("/admin/maintenance/jobs/:jobId/step", "ingest", (request,env)=>handleMaintenanceJob(request,env,"step"));
-post("/admin/maintenance/jobs/:jobId/cancel", "admin-write", (request,env)=>handleMaintenanceJob(request,env,"cancel"));
-post("/admin/maintenance/jobs/:jobId/retry", "admin-write", (request,env)=>handleMaintenanceJob(request,env,"retry"));
+get("/admin/maintenance/jobs/:jobId", "review-read", "Staff", (request,env)=>handleMaintenanceJob(request,env,"inspect"));
+post("/admin/maintenance/jobs/:jobId/step", "ingest", "Off", (request,env)=>handleMaintenanceJob(request,env,"step"));
+post("/admin/maintenance/jobs/:jobId/cancel", "admin-write", "Off", (request,env)=>handleMaintenanceJob(request,env,"cancel"));
+post("/admin/maintenance/jobs/:jobId/retry", "admin-write", "Off", (request,env)=>handleMaintenanceJob(request,env,"retry"));
 
-get("/admin/vector-generations", "review-read", (request,env)=>handleVectorLifecycle(request,env,"inspect"));
-post("/admin/vector-generations/reconcile", "ingest", (request,env)=>handleVectorLifecycle(request,env,"reconcile"));
-post("/admin/vector-generations/sync", "ingest", (request,env)=>handleVectorLifecycle(request,env,"sync"));
-post("/admin/vector-generations/cleanup", "admin-write", (request,env)=>handleVectorLifecycle(request,env,"cleanup"));
+get("/admin/vector-generations", "review-read", "Staff", (request,env)=>handleVectorLifecycle(request,env,"inspect"));
+post("/admin/vector-generations/reconcile", "ingest", "Off", (request,env)=>handleVectorLifecycle(request,env,"reconcile"));
+post("/admin/vector-generations/sync", "ingest", "Off", (request,env)=>handleVectorLifecycle(request,env,"sync"));
+post("/admin/vector-generations/cleanup", "admin-write", "Off", (request,env)=>handleVectorLifecycle(request,env,"cleanup"));
 
-export const routeInventory=Object.freeze(declaredRoutes.map(({method,path,cost})=>Object.freeze({method,path,cost})));
+export const routeInventory=Object.freeze(declaredRoutes.map(({method,path,cost,policy})=>Object.freeze({method,path,cost,policy})));
 
 export default {
   fetch: async (request: Request, env: Env, ctx: ExecutionContext) => {
@@ -338,6 +339,13 @@ async function enforceCostControls(request: Request, env: Env, cost:CostClass): 
   if (!control) return null;
   try {
     const outcome = await control.limiter.limit({ key: rateLimitKey(request, control.bucket) });
+    if (outcome.success && env.WORKSPACE_ACTOR) {
+      const actor = await control.limiter.limit({key: control.bucket + ':member:' + env.WORKSPACE_ACTOR});
+      if (!actor.success) {
+        env.TELEMETRY?.tag('quota','request_limited');
+        return json({error: 'Member quota exceeded. Please retry later.'}, {status: 429, headers: {'retry-after':'60'}});
+      }
+    }
     if (outcome.success) return null;
     env.TELEMETRY?.tag("quota","request_limited");
     return json(

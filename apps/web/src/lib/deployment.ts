@@ -1,5 +1,6 @@
 type Configuration = { environment?: string; apiUrl?: string; pagesBranch?: string; productionBranch?: string; onPages?: string };
 const productionApi = "https://beedle-api.clifton23.workers.dev";
+const productionWorkspace = "https://beedle-ai.pages.dev";
 const protectedAssistantOrigin = "https://beedle-upload-staging.clifton23.workers.dev";
 
 export function resolveProtectedAssistantPreview(value: string | undefined, environment: string | undefined, apiUrl: string | undefined) {
@@ -32,6 +33,29 @@ function protectedAssistantBuild(value:string|undefined) {
   return true;
 }
 export const protectedAssistant=protectedAssistantBuild(process.env.NEXT_PUBLIC_PROTECTED_ASSISTANT);
+export function resolvePrivateWorkspace(flag?: string, environment?: string, api?: string, corpus?: string, portal?: boolean) {
+  if (!flag) return false;
+  if (flag === "protected-v1" && environment === "production" && api === productionWorkspace &&
+      corpus === "unreviewed-provisional-v1" && !portal) return true;
+  if (flag === "enabled" && environment === "preview" && corpus === "unreviewed-provisional-v1" &&
+      api === "https://beedle-api-preview.clifton23.workers.dev" && !portal) return true;
+  throw new Error("Private workspace requires its exact read-only build and origin");
+}
+export const privateWorkspace = resolvePrivateWorkspace(
+  process.env.NEXT_PUBLIC_PRIVATE_WORKSPACE, process.env.NEXT_PUBLIC_APP_ENV,
+  process.env.NEXT_PUBLIC_API_BASE_URL, process.env.NEXT_PUBLIC_CORPUS_POLICY, protectedAssistant
+);
+
+export function resolvePrivateOperator(flag?:string, stagingPortal?:boolean) {
+  if (!flag) return false;
+  if (flag==='enabled' && stagingPortal) return true;
+  throw new Error('Private operator history requires the protected staging portal');
+}
+export const privateOperator = resolvePrivateOperator(process.env.NEXT_PUBLIC_PRIVATE_OPERATOR,protectedAssistantPreview);
+
+// Switch back to the original renderer without removing the identity gate.
+export const workspaceAnswers = privateWorkspace && process.env.NEXT_PUBLIC_WORKSPACE_ANSWERS !== "classic";
+
 export function resolveApiBase(config: Configuration): string {
   const { environment, apiUrl } = config;
   if (!["local", "preview", "production"].includes(environment || "")) {
@@ -50,7 +74,7 @@ export function resolveApiBase(config: Configuration): string {
   } else {
     if (!apiUrl || loopback || url.protocol !== "https:" || url.hostname.endsWith(".invalid")) throw new Error("An explicit HTTPS API origin is required");
     if (environment === "preview" && url.origin === productionApi) throw new Error("Preview cannot use the production API");
-    if (environment === "production" && url.origin !== productionApi) throw new Error("Production API origin does not match the reviewed deployment");
+    if (environment === "production" && url.origin !== (privateWorkspace ? productionWorkspace : productionApi)) throw new Error("Production API origin does not match the reviewed deployment");
   }
   return url.origin;
 }

@@ -3,8 +3,9 @@ import { fileURLToPath } from 'node:url';
 // A focused typed baseline for ingress, external payloads and durable async work.
 // Add a boundary here when changing it; no formatting or legacy ranking rewrite is implied.
 export const boundaryFiles = [
+    'src/workspace/*.ts', 'src/assistant-operator-worker.ts',
     'src/index.ts', 'src/lib/types.ts', 'src/lib/provider-operation.ts', 'src/lib/stored-json.ts',
-    'src/services/assistant-chat.ts', 'src/services/activation-contract.ts',
+    'src/services/assistant-chat.ts', 'src/services/assistant-passages.ts', 'src/services/assistant-evidence.ts', 'src/services/activation-contract.ts',
     'src/services/retrieval-activation.ts', 'src/services/embeddings.ts',
     'src/services/vector-jobs.ts', 'src/services/maintenance-jobs.ts',
     'src/services/ingestion-requests.ts', 'src/services/maintenance-contract.ts',

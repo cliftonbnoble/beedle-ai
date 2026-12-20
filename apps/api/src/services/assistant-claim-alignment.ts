@@ -319,6 +319,26 @@ const prefixedNegationOf = (prefixed: string, base: string) => base.length >= 4 
 const synonyms = (left: string, right: string) => SYNONYM_GROUPS.some(group => group.has(left) && group.has(right));
 /** Removes the "In T221242," lead a claim uses to name its decision. */
 export const stripClaimLead = (sentence: string) => sentence.replace(/^\s*(?:(?:in|under|per)\s+)?(?:(?:case|decision|appeal|petition)\s+)?(?:no\.?\s+)?[A-Za-z]{1,3}\d{4,}[A-Za-z]{0,2}\s*[,:]\s*/i, '');
+// Check a passage before sentence alignment. A copied prefix can span several
+// sentences, so an earlier "if" cannot excuse dropping the final "unless".
+// A nested belief is still an account given by a witness, even when both
+// versions contain the word "believed".
+export function losesPassageQualifier(claim:string, quotes:readonly string[]) {
+  const body=(text:string)=>text.toLowerCase().replace(/^\s*(?:\(?\d{1,3}[.)]|\([a-z]\))\s*/,'')
+    .replace(/\s+/g,' ').trim().replace(/[.?!]+$/,'');
+  const restatement=body(stripClaimLead(claim));
+  if (!restatement) return false;
+  const sources=quotes.map(body);
+  if (sources.includes(restatement)) return false;
+  for (const source of sources) {
+    if (source.startsWith(restatement) &&
+        /^,? (?:unless|except(?:ing)?|excluding|provided that|subject to|on condition that|only if)\b/.test(source.slice(restatement.length))) return true;
+    const testimony=/\b(?:testified|reported|alleged|stated|claimed) that (?:he|she|they|it) (believ(?:ed|es?) that .+)$/.exec(source);
+    if (testimony && restatement.endsWith(testimony[1]!) &&
+        !/\b(?:testif\w+|report\w*|alleg\w+|stat(?:ed|es)|claim\w*|according to)\b/.test(restatement.slice(0,-testimony[1]!.length))) return true;
+  }
+  return false;
+}
 const claimLead = /^\s*(?:(?:in|under|per)\s+)?(?:(?:case|decision|appeal|petition|ruling)\s+)?(?:no\.?\s+)?([^\s,;:]+)\s*[,:]\s*/i;
 
 /**

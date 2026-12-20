@@ -1,6 +1,10 @@
 "use client";
 
 import { Suspense, useEffect, useMemo, useState } from "react";
+import { AskAboutDecisions } from "@/components/ask-about-decisions";
+import { useReaderFields } from "@/lib/private-reader";
+import { privateWorkspace } from "@/lib/deployment";
+import { originalHref } from "@/lib/workspace-session";
 import { useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import type { FileType, SearchResponse } from "@beedle/shared";
@@ -10,6 +14,7 @@ import { buildReaderBlocks, type ReaderSection } from "@/lib/decision-reader-mod
 import { DecisionReader } from "./decision-reader";
 
 function toSearchHref(searchParams: URLSearchParams) {
+  if (privateWorkspace) return "/search";
   const next = new URLSearchParams(searchParams.toString());
   next.delete("documentId");
   return `/search${next.toString() ? `?${next.toString()}` : ""}`;
@@ -106,17 +111,20 @@ function DecisionDetailRoute() {
 function DecisionDetailPageInner({ documentId }: { documentId: string }) {
   const searchParams = useSearchParams();
   const searchParamsKey = searchParams.toString();
+  const filterLink=privateWorkspace?searchParams.get("filters"):null;
+  const privateFields=useReaderFields(filterLink);
   const query = searchParams.get("query") || "";
   const corpusMode = searchParams.get("corpusMode")==="trusted_only"?"trusted_only":"trusted_plus_provisional";
   const approvedOnly = searchParams.get("approvedOnly")==="1";
-  const judgeNames = useMemo(() => searchParams.getAll("judgeName").filter(Boolean), [searchParamsKey]);
+  const linkJudges = useMemo(() => searchParams.getAll("judgeName").filter(Boolean), [searchParamsKey]);
+  const judgeNames=privateFields?.judgeNames??linkJudges;
   const indexCodes = useMemo(() => searchParams.getAll("indexCode").filter(Boolean), [searchParamsKey]);
   const indexCodeOperator = searchParams.get("indexCodeOperator") === "or" ? "or" : "and";
   const jurisdiction = searchParams.get("jurisdiction") || undefined;
   const fileType = (searchParams.get("fileType") as FileType | null) || undefined;
-  const rulesSection = searchParams.get("rulesSection") || undefined;
-  const ordinanceSection = searchParams.get("ordinanceSection") || undefined;
-  const partyName = searchParams.get("partyName") || undefined;
+  const rulesSection = privateFields?.rulesSection || searchParams.get("rulesSection") || undefined;
+  const ordinanceSection = privateFields?.ordinanceSection || searchParams.get("ordinanceSection") || undefined;
+  const partyName = privateFields?.partyName || searchParams.get("partyName") || undefined;
   const decisionSeries = searchParams.get("decisionSeries")==="T"?"T":searchParams.get("decisionSeries")==="L"?"L":undefined;
   const fromDate = searchParams.get("fromDate") || undefined;
   const toDate = searchParams.get("toDate") || undefined;
@@ -215,8 +223,12 @@ function DecisionDetailPageInner({ documentId }: { documentId: string }) {
           <a href={toSearchHref(searchParams)} className="decision-back-link">
             <ArrowLeft size={15} aria-hidden="true" /> Back to search
           </a>
+          {preview && filterLink && !privateFields && <p role="status">Private filters are unavailable. Ask from the original search tab to keep its filters.</p>}
+          {preview && (!filterLink || privateFields) && <AskAboutDecisions choices={[{documentId,citation:preview.document.citation}]}
+            trustedOnly={approvedOnly || corpusMode==="trusted_only"} scope={{indexCodes,judgeNames,
+              indexCodeOperator:indexCodes.length ? indexCodeOperator:undefined, rulesSection,ordinanceSection,partyName,decisionSeries,fromDate,toDate}}/>}
           {preview?.document.sourceLink ? (
-            <a href={preview.document.sourceLink} target="_blank" rel="noreferrer" className="button-secondary decision-source-link">
+            <a href={originalHref(documentId,preview.document.sourceLink)} target="_blank" rel="noreferrer" className="button-secondary decision-source-link">
               Open source document <ExternalLink size={14} aria-hidden="true" />
             </a>
           ) : null}

@@ -9,7 +9,10 @@ import { getDashboardSummary, type DashboardSummary } from "../lib/api";
 import { StatusPill } from "./status-pill";
 import { collectionCoverageText } from "../lib/collection-coverage";
 import { corpusPolicy } from "../lib/corpus-policy";
-import { privateUploadPortal } from "../lib/deployment";
+import { useAssistantThreads } from "./assistant-thread-browser";
+import { assistantChatHref } from "@/lib/assistant-navigation";
+import { useWorkspaceUser } from "./workspace-boundary";
+import { privateWorkspace, privateUploadPortal } from "../lib/deployment";
 
 type CapabilityCard = {
   title: string;
@@ -30,7 +33,9 @@ const capabilityCards = [
   {
     title: "Assistant",
     href: "/case-assistant",
-    summary: "Ask about a decision, follow its citations, or return to a saved conversation.",
+    summary: privateWorkspace
+      ? "Ask about a decision and follow citations back to the original."
+      : "Ask about a decision, follow its citations, or return to a saved conversation.",
     accent: "indigo",
     icon: UserRoundPlus
   },
@@ -50,9 +55,19 @@ const capabilityCards = [
   }
 ] satisfies CapabilityCard[];
 
+function RecentChats() {
+  const { threads, hydrated } = useAssistantThreads();
+  const recent=threads.filter(thread=>thread.messages.length).slice(0,3);
+  if(!hydrated || !recent.length)return null;
+  return <section className="recent-chats" aria-label="Recent conversations"><h2>Continue a conversation</h2>
+    {recent.map(thread=><Link key={thread.id} prefetch={false} href={assistantChatHref(thread.id)}>{thread.title} <ArrowRight size={15} aria-hidden="true"/></Link>)}
+  </section>;
+}
+
 function WorkspaceCards() {
+  const user = useWorkspaceUser();
   const cards = capabilityCards.filter(card =>
-    (card.href !== "/uploads" || privateUploadPortal) &&
+    (card.href !== "/uploads" || (privateUploadPortal && (!privateWorkspace || user?.operator))) &&
     (card.href !== "/drafting" || !corpusPolicy.readOnly)
   );
   return (
@@ -61,7 +76,9 @@ function WorkspaceCards() {
         <article key={card.href} className={"action-card action-card--" + card.accent}>
           <div className="feature-icon" aria-hidden="true"><card.icon /></div>
           <h3>{card.title}</h3>
-          <p>{card.summary}</p>
+          <p>{card.summary}{privateWorkspace && card.href === "/case-assistant" && !user?.deviceHistory
+            ? " Chats stay in this tab until it closes or your session ends."
+            : ""}</p>
           <Link href={card.href} className="inline-link">Open {card.title} <ArrowRight aria-hidden="true" /></Link>
         </article>
       ))}
@@ -116,6 +133,7 @@ export default function DashboardHome() {
         {!corpusPolicy.readOnly && <StatusPill label="Workspace" />}
       </section>
 
+      {privateWorkspace && <><WorkspaceCards/><RecentChats/></>}
       <section className="hero-card dashboard-metrics">
         <div className="metric-card">
           <span className="metric-value">
@@ -137,7 +155,7 @@ export default function DashboardHome() {
       </section>
 
       {corpusPolicy.readOnly ? (
-        <WorkspaceCards />
+        !privateWorkspace && <WorkspaceCards />
       ) : (
       <section className="dashboard-grid">
         <div className="dashboard-main-column">
@@ -165,7 +183,7 @@ export default function DashboardHome() {
             </div>
           </article>
 
-          <WorkspaceCards />
+          {!privateWorkspace && <WorkspaceCards />}
         </div>
 
         <aside className="dashboard-side-column">

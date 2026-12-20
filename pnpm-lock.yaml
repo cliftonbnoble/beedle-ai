@@ -29,6 +29,9 @@ importers:
       itty-router:
         specifier: ^5.0.18
         version: 5.0.23
+      jose:
+        specifier: 6.3.1
+        version: 6.3.1
       sax:
         specifier: 1.6.1
         version: 1.6.1
@@ -42,9 +45,15 @@ importers:
       '@types/sax':
         specifier: 1.2.7
         version: 1.2.7
+      esbuild:
+        specifier: 0.27.3
+        version: 0.27.3
       eslint:
         specifier: ^10.13.0
         version: 10.13.0
+      miniflare:
+        specifier: 4.20260301.1
+        version: 4.20260301.1
       typescript:
         specifier: ^5.6.3
         version: 5.9.3
@@ -1825,6 +1834,9 @@ packages:
 
   jose@5.9.6:
     resolution: {integrity: sha512-AMlnetc9+CV9asI19zHmrgS/WYsWUwCn2R7RzlbJWD7F9eWYUTGyBmU9o6PxngtLGOiDGPRu+Uc4fhKzbpteZQ==}
+
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
   js-yaml@4.3.0:
     resolution: {integrity: sha512-1td788aAnnZ5qs7V2QIRl1owjtYpbKt749Y3xauqQgwIIGF/xXWz1wMTEBx5O3LK3lXLVuqXPdPxj2BoFHaW9Q==}
@@ -4092,6 +4104,8 @@ snapshots:
       '@pkgjs/parseargs': 0.11.0
 
   jose@5.9.6: {}
+
+  jose@6.3.1: {}
 
   js-yaml@4.3.0:
     dependencies:

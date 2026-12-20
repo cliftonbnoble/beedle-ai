@@ -5,7 +5,7 @@ import { assistantComparisonTopic, asksAssistantDispositionComparison, completeA
 import { asksConstructionExtensionRuling, asksConstructionExtensionConsiderations, constructionExtensionConsiderations } from './assistant-extension-findings';
 import { anchorAssistantQuotes } from "./assistant-quote-anchors";
 import { prepareAssistantFilters, assistantScopeKey, assistantRefundAntecedent, assistantCaseCitations, withoutAssistantCaseCitations, assistantSubjectQuery, resolveAssistantRetrieval, type AssistantRetrievalPlan } from "./assistant-retrieval-plan";
-import { eligibleAssistantDocuments, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, assistantComparisonPassageMatches, assistantDecisionHasDisposition, assistantBareCaseQuestion, assistantRentNoticeUnit } from "./assistant-passages";
+import { pairedOrderEvidence, eligibleAssistantCases, asksOrderRequirements, findAssistantCases, addAssistantPassages, relevantAssistantPassages, requestedAssistantDisposition, assistantComparisonPassageMatches, assistantDecisionHasDisposition, assistantBareCaseQuestion, assistantRentNoticeUnit } from "./assistant-passages";
 import { assistantAdjudicatedOutcomes, assistantGeneralProvision, assistantPartyRequest, completeAssistantSentences, isAssistantOrderSection, assistantEvidence, assistantQuoteChoices, validateAssistantQuoteClaims, extractiveAssistantClaims, parseAssistantClaims, renderAssistantClaims, AssistantEvidenceError, type AssistantDecision, type AssistantQuoteChoice, type AssistantEvidence } from "./assistant-evidence";
 import { searchBudgetEnvironment } from "./search-work-budget";
 import { searchCorpusRevision } from "./search-sessions";
@@ -127,6 +127,9 @@ function buildAssistantPrompts(params: {
     'Return {"claims":[]} when the excerpts do not support an answer to the current question.',
     "Name each decision in your claims by its supplied citation. Beedle adds display numbers after the answer. For examples, state what happened in that decision and cite the supporting passage.",
     "Answer the question first in plain language. Most questions need one to three supported claims. Include additional claims only when the question requires them. Do not summarize every source.",
+    ...(asksOrderRequirements(question) && /\bconditions\b/i.test(question) ? [
+      "If a separate passage states when the same remedy ends, cite that passage and explain the condition. If the cited passages do not establish any conditions, say the available evidence is incomplete. Never infer the absence of conditions."
+    ] : []),
     "For a comparison, give the outcome for each requested decision or option and explain the factual distinction the excerpts support.",
     "For an overview of a named decision, lead with what the decision ordered when the excerpts show it.",
     "When asked for examples, give distinct supported examples from different decisions if the passages allow it. Tie each issue and outcome to the same decision.",
@@ -196,7 +199,9 @@ export async function callAssistantModel(params: {
         : error instanceof RequestQuotaError ? "compute_limited"
         : error instanceof ServiceUnavailableError ? "budget_unavailable"
         : "model_unavailable";
-      return grounded(reason);
+      const fallback = grounded(reason);
+      return error instanceof AssistantEvidenceError && error.omittedClaims
+        ? {...fallback,omittedClaims:error.omittedClaims} : fallback;
     }
   }
   if (!env.LLM_API_KEY || !env.LLM_MODEL || !env.LLM_BASE_URL) {
@@ -307,11 +312,15 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
     throw new RequestValidationError("A user question is required.");
   }
 
-  const corpusMode = context.corpusMode ?? "trusted_only";
+  const corpusMode = parsed.trustedOnly ? "trusted_only" : context.corpusMode ?? "trusted_only";
   const filters=prepareAssistantFilters(parsed,corpusMode);
   const scopeKey=await assistantScopeKey(filters);
   const previousQuestion=contextWindow.messages.slice(0,-1).filter(message=>message.role==="user").at(-1)?.content;
-  let plan=resolveAssistantRetrieval(question,filters,scopeKey,parsed.previousResearch,previousQuestion);
+  // In a single explicit focus, "its conditions" refers to this order.
+  // Preserve the original question for excerpt selection and generation.
+  const retrievalQuestion=filters.documentIds?.length===1 && asksOrderRequirements(question)
+    ? "What did the final order require?" : question;
+  let plan=resolveAssistantRetrieval(retrievalQuestion,filters,scopeKey,parsed.previousResearch,previousQuestion);
   const namedCases = assistantCaseCitations(question);
   const clarify=(message:string)=>assistantChatResponseSchema.parse({answer:message,assessmentVersion:"claims-1",claims:[],citations:[],retrievedSources:[],
     effectiveScope:filters,referenceContext:parsed.previousResearch && !plan.scopeChanged?parsed.previousResearch:null,
@@ -338,8 +347,15 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   }
   if(plan.filters.documentIds?.length){
     const eligibility=searchRequestSchema.parse({query:plan.query,filters:plan.filters,corpusMode});
-    const eligible=await eligibleAssistantDocuments(snapshotEnv,eligibility,plan.filters.documentIds);
+    const eligible=await eligibleAssistantCases(snapshotEnv,eligibility,plan.filters.documentIds);
     if(eligible.length!==plan.filters.documentIds.length)return clarify("A focused decision is unavailable within the current published/approved scope and filters. Change the focus or filters.");
+    // For the focused order action, rank the already eligible case by its
+    // catalog citation. The user's question still selects the actual passages.
+    const citation=eligible.length===1 && eligible[0]?.citation?.trim();
+    if(citation && asksOrderRequirements(question)) {
+      const key=boundAssistantRetrievalQuery(citation);
+      if(!key.truncated) plan={...plan,query:key.query,resolution:"selected_case"};
+    }
   }
   const mixedExpenses=asksMixedExpenseCertification(question,Boolean(plan.filters.documentIds?.length));
   if(mixedExpenses) {
@@ -378,7 +394,10 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
         return { selected, claims };
       })()
     : null;
-  const hasGroundedFallbackEvidence = assistantEvidence(decisions).length > 0;
+  const scopeEvidence=assistantEvidence(decisions);
+  const pairedOrder=plan.filters.documentIds?.length===1 && asksOrderRequirements(question) && /\bconditions\b/i.test(question)
+    ? extractiveAssistantClaims(pairedOrderEvidence(scopeEvidence),false) : [];
+  const hasGroundedFallbackEvidence = scopeEvidence.length > 0;
   let llm = refundOrder ? {
     claims:refundClaims,model:'grounded-extractive-fallback',fallbackReason:refundClaims.length ? undefined : 'no_evidence',
     answer:refundClaims.length ? renderRefundOrder(refundClaims,unlawfulRefund,decisions[0]!.citation)
@@ -401,7 +420,9 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
       ? `Effective date in the cited order: ${claims[0]!.text} [${claims[0]!.evidence[0]!.evidenceId}]`
       : 'No unambiguous effective date for this unit was found in the retrieved orders.';
     return { answer, claims, model: 'deterministic-order-schedule', fallbackReason: claims.length ? undefined : 'no_evidence' };
-  })() : ownOrderClaims.length ? {
+  })() : pairedOrder.length ? {
+    answer:renderAssistantClaims(pairedOrder,true,scopeLabel),claims:pairedOrder,model:'grounded-extractive-fallback',fallbackReason:undefined
+  } : ownOrderClaims.length ? {
     answer:renderAssistantClaims(ownOrderClaims,true,scopeLabel),claims:ownOrderClaims,model:'deterministic-named-order',fallbackReason:undefined
   } : amountKind ? {
     answer:"I couldn’t find an operative sentence in the retrieved order that states the requested amount.",
@@ -433,6 +454,7 @@ export async function runAssistantChat(env: Env, input: unknown, context: Assist
   // decisions so readers can also refer to those by number.
   const referenceIds=preservedIds ?? [...new Set([...used,...decisions.map(row=>row.documentId)])];
   const sourceRows=decisions.map(decision=>({documentId:decision.documentId,title:decision.title,citation:decision.citation,authorName:decision.authorName,
+    ...(env.WORKSPACE_ACTOR && decision.decisionDate ? {decisionDate:decision.decisionDate} : {}),
     sourceLink:decision.sourceLink,corpusTier:decision.corpusTier,...shownAssistantPassages(decision),referenceNumber:referenceIds.indexOf(decision.documentId)+1}))
     .sort((a,b)=>a.referenceNumber-b.referenceNumber);
   return assistantChatResponseSchema.parse({

@@ -4,11 +4,12 @@ import { extractCitations } from "./legal-citations";
 import { assistantCaseCitations } from "./assistant-retrieval-plan";
 import type { AssistantChatResponse, SearchResponse } from "@beedle/shared";
 import type { AssistantQuoteSource } from "./assistant-quote-anchors";
-import { createClaimAligner, stripClaimLead } from "./assistant-claim-alignment";
+import { createClaimAligner, losesPassageQualifier, stripClaimLead } from "./assistant-claim-alignment";
 
 type AssistantPassage = NonNullable<SearchResponse['results'][number]['matchedPassage']> & { quoteSource?: AssistantQuoteSource };
 export type AssistantDecision = Pick<SearchResponse['results'][number],
  'documentId'|'title'|'citation'|'authorName'|'sourceLink'|'snippet'|'score'> & {
+   decisionDate?: SearchResponse['results'][number]['decisionDate'];
    corpusTier?: SearchResponse['results'][number]['corpusTier'];
    primaryAuthorityPassage?: AssistantPassage;
    supportingFactPassage?: AssistantPassage;
@@ -23,7 +24,9 @@ const modelSchema=z.object({claims:z.array(z.object({text:claimText,
 const selectionSchema=z.object({claims:z.array(z.object({text:claimText,
  evidence:z.array(z.object({quoteId:z.string().min(1).max(40)}).strict()).min(1).max(3)}).strict()).max(8)}).strict();
 const selectionEnvelope=z.object({claims:z.array(z.unknown()).max(8)}).strict();
-export class AssistantEvidenceError extends Error {constructor(readonly reason:string){super(reason);}}
+export class AssistantEvidenceError extends Error {
+ constructor(readonly reason:string,readonly omittedClaims?:AssistantChatResponse['omittedClaims']){super(reason);}
+}
 
 export type AssistantQuoteChoice = {quoteId:string; sourceId:string; text:string};
 
@@ -143,7 +146,7 @@ export function validateAssistantQuoteClaims(content:string,choices:AssistantQuo
    omitted.push(error.reason);
   }
  }
- if(rejection && !claims.length)throw rejection;
+ if(rejection && !claims.length)throw new AssistantEvidenceError(rejection.reason,assistantOmittedClaims(omitted));
  return {claims,partial:Boolean(rejection),omittedClaims:assistantOmittedClaims(omitted)};
 }
 
@@ -416,6 +419,20 @@ const decisionGeneralizations = [
  /\b(?:the\s+board|the\s+tribunal|the\s+alj)\s+(?:(?:has|had)\s+)?(?:always|usually|typically|generally|routinely|never)\b/i
 ];
 
+// An order is stronger than a request or a finding that relief would be
+// appropriate. Check the governing clause so "heat was not restored" later in
+// the sentence cannot suppress the test for an affirmative order.
+function ordersRentReduction(text:string) {
+ const sentence=stripClaimLead(compact(text));
+ const active=/\b(?:board|judge|hearing officer|alj|court|i|we)\s+(?:(?:has|have|hereby|therefore|also)\s+){0,2}order(?:s|ed)?\s+(?:(?:an?|the|monthly|ongoing|temporary|base|\$[\d.,]+)\s+){0,5}(?:rent reduction|reduction (?:in|of) (?:base )?rent)\b/i;
+ const passive=/\b(?:rent reduction|reduction (?:in|of) (?:base )?rent)\s+(?:is|was)\s+(?:hereby\s+)?ordered\b/i;
+ const order=active.exec(sentence) ?? passive.exec(sentence);
+ if(!order)return false;
+ const lead=sentence.slice(0,order.index);
+ return !assistantPartyRequest(lead) && !assistantGeneralProvision(lead) &&
+   !/\b(?:if|unless|whether|might|would|could|alleged|asserted|testified|believed|reported|claimed|denied|refused|not|never|no)\b/i.test(lead);
+}
+
 export function parseAssistantClaims(content:string,evidence:AssistantEvidence[],decisions:AssistantDecision[]):AssistantChatResponse['claims'] {
  let parsed:z.infer<typeof modelSchema>;
  try {parsed=modelSchema.parse(JSON.parse(content));}catch{throw new AssistantEvidenceError('invalid_claim_structure');}
@@ -459,6 +476,13 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   const citedDecisions=decisions.filter(decision=>spans.some(span=>span.documentId===decision.documentId));
   const citationsOf=(documentId:string)=>citedDecisions.filter(decision=>decision.documentId===documentId)
    .flatMap(decision=>[decision.citation,...assistantCaseCitations(decision.citation)]);
+  if (losesPassageQualifier(claim.text,spans.map(span=>span.quote))) throw new AssistantEvidenceError('qualifier_not_preserved');
+  const claimsOrder=sentenceTexts(claim.text).some(ordersRentReduction);
+  if(claimsOrder) {
+   const eligible=citedDecisions.filter(d=>!namedDecision || assistantCaseCitations(d.citation).includes(namedDecision));
+   if(eligible.length!==1 || !spans.some(s=>s.documentId===eligible[0]!.documentId &&
+      sentenceTexts(s.quote).some(ordersRentReduction)))throw new AssistantEvidenceError('claim_not_related_to_quotes');
+  }
   const aligner=createClaimAligner(spans.flatMap(span=>sentenceTexts(span.quote).map(text=>({text,citations:citationsOf(span.documentId)}))));
   let alignmentRejection:AssistantEvidenceError|undefined;
   const paraphrased:string[]=[];
@@ -608,6 +632,7 @@ export function parseAssistantClaims(content:string,evidence:AssistantEvidence[]
   if(outcomes.size) {
    const supported=new Set(spans.flatMap(span => [...assistantAdjudicatedOutcomes(span.quote,isAssistantOrderSection(span.sectionLabel))]));
    if(/\brent reduction\b/i.test(claim.text) && supported.has('red'))supported.add('gra');
+   if(claimsOrder)supported.add('red'); // Independently matched an active or passive order above.
    if([...outcomes].some(outcome=>!supported.has(outcome)))throw new AssistantEvidenceError('claim_not_related_to_quotes');
   }
   if(alignmentRejection)throw alignmentRejection;

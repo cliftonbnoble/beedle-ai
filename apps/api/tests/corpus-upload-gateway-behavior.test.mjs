@@ -29,6 +29,40 @@ test('requires actual Access context for the exact application and allowed opera
     })).status,503);
 });
 
+test('both researchers and a stale former operator are denied throughout staging intake and draft review', async () => {
+    const draft='a'.repeat(64),item='/ingest/requests/'+draft;
+    const calls=[];
+    const enabled={...env,CORPUS_DRAFT_APPROVALS:'true',CORPUS_UPLOAD_INTAKE:{
+        async fetch(request){calls.push(request);return new Response(null,{status:204});}
+    }};
+    const contexts=[
+        access('first@example.test','research-audience'),access('second@example.test','research-audience'),
+        access('second@example.test'),access('first@example.test'),access(env.UPLOAD_OPERATOR_EMAIL,'research-audience'),{}
+    ];
+    const headers={Origin:origin,'Sec-Fetch-Site':'same-origin','X-Beedle-Upload':'1','X-Beedle-Review':'1',
+        'Cf-Access-Authenticated-User-Email':env.UPLOAD_OPERATOR_EMAIL,'X-Beedle-Reviewer':env.UPLOAD_OPERATOR_EMAIL};
+    for(const ctx of contexts){
+        for(const path of ['/ingest/session','/ingest/upload','/ingest/upload-key','/ingest/review/'+draft,
+            item,item+'/source',item+'/draft',item+'/publication-packet']){
+            const response=await gateway.fetch(new Request(origin+path,{headers}),enabled,ctx);
+            assert.equal(response.status,403,path);
+            assert.match(response.headers.get('cache-control'),/no-store/);
+        }
+        for(const path of ['/ingest/decision-upload',item+'/approval',item+'/publication-preview',item+'/publish']){
+            const response=await gateway.fetch(new Request(origin+path,{method:'POST',body:'fixture',headers}),enabled,ctx);
+            assert.equal(response.status,path.endsWith('/publish')?404:403,path);
+            assert.match(response.headers.get('cache-control'),/no-store/);
+        }
+    }
+    assert.equal(calls.length,0);
+    assert.equal((await gateway.fetch(new Request(origin+'/ingest/session'),enabled,access())).status,204);
+    for(const path of ['/ingest/decision-upload',item+'/approval',item+'/publication-preview',item+'/publish']){
+        const response=await gateway.fetch(new Request(origin+path,{method:'POST',body:'fixture',headers}),enabled,access());
+        assert.equal(response.status,path.endsWith('/publish')?404:204,path);
+    }
+    assert.equal(calls.length,3);
+});
+
 test('rejects unknown and cross-site requests and keeps paused storage unreachable', async () => {
     for (const request of [upload({Origin:'https://other.example.test'}), upload({'Sec-Fetch-Site':'same-site'}),
         upload({'X-Beedle-Upload':''})])

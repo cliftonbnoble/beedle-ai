@@ -22,6 +22,32 @@ const overlayLive = (durable: ConversationThread, live: ConversationThread): Con
             return current?.streaming && current.content === message.content ? { ...message, streaming: true } : message;
         }), ...live.messages.filter(message => message.pending)] });
 export class AssistantLiveStore {
+    private disposed = false;
+    private pending = new Map<string, AbortController>();
+    beginWait(id:string) {
+        const controller = new AbortController();
+        this.pending.set(id,controller);
+        return controller.signal;
+    }
+    stopWaiting(id:string, message:ChatMessage) {
+        const controller = this.pending.get(id);
+        if (!controller) return;
+        this.complete(id,message);
+        controller.abort();
+    }
+    dispose() {
+        this.disposed = true;
+        this.pending.forEach(controller=>controller.abort());
+        this.pending.clear();
+        clearTimeout(this.timer);
+        this.listeners.clear();
+        this.live.clear();
+        this.bases.clear();
+        this.dirty.clear();
+        this.operations.clear();
+        this.queuedRefresh.clear();
+        this.state = emptyAssistantSnapshot;
+    }
     private live = new Map<string, ConversationThread>();
     private bases = new Map<string, ThreadRecord>();
     private dirty = new Set<string>();
@@ -37,6 +63,7 @@ export class AssistantLiveStore {
     snapshot = () => this.state;
     subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
     private publish(update: Partial<AssistantSnapshot> = {}) {
+        if (this.disposed) return;
         this.state = { ...this.state, ...update, threads: [...this.live.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)) };
         for (const listener of this.listeners)
             listener();
@@ -47,6 +74,7 @@ export class AssistantLiveStore {
         this.publish({ status: 'unavailable', error: `Chat changes may be lost if you close this tab. ${detail}` });
     }
     private schedule() {
+        if (this.disposed) return;
         if (!this.state.hydrated || this.state.status === 'unavailable')
             return;
         if (!this.firstDirtyAt)
@@ -145,12 +173,14 @@ export class AssistantLiveStore {
     }
     remove(id: string) { this.live.delete(id); this.operations.delete(id); this.dirty.add(id); this.publish({ status: this.state.status === 'unavailable' ? 'unavailable' : 'unsaved' }); this.schedule(); }
     complete(pendingId: string, message: ChatMessage): string | null {
+        this.pending.delete(pendingId);
+        if (this.disposed) return null;
         for (const thread of this.live.values()) {
             if (!thread.messages.some(item => item.id === pendingId && item.pending))
                 continue;
             this.update(thread.id, current => {
                 const messages = current.messages.map(item => item.id === pendingId ? message : item);
-                return { ...current, messages, interrupted: false, title: deriveThreadTitle(messages), updatedAt: Date.now() };
+                return { ...current, messages, interrupted: false, title: current.customTitle ?? deriveThreadTitle(messages), updatedAt: Date.now() };
             });
             return thread.id;
         }
@@ -199,6 +229,7 @@ export class AssistantLiveStore {
         this.bases.set(record.id, record);
     }
     async refresh(id?: string) {
+        if (this.disposed) return;
         await this.start();
         if (this.writing) {
             this.queuedRefresh.add(id || '*');
@@ -224,6 +255,7 @@ export class AssistantLiveStore {
         }
     }
     flush(): Promise<void> {
+        if (this.disposed) return Promise.resolve();
         if (this.writing)
             return this.writing;
         this.writing = this.writeDirty().finally(() => {
@@ -274,6 +306,7 @@ export class AssistantLiveStore {
         this.publish({ status: this.dirty.size ? 'unsaved' : 'saved', error: null });
     }
     private acceptCommit(operation: ThreadOperation, result: ThreadCommit) {
+        if (this.disposed) return;
         const current = this.live.get(operation.threadId);
         if (result.forkedFrom && !current) {
             this.bases.set(result.record.id, result.record);

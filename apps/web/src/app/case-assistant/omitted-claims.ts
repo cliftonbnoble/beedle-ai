@@ -6,7 +6,8 @@ const REASONS: Record<string, string> = {
   unmatched_number_or_provision: "A number, amount, date or section in the claim is not in its quotation.",
   provision_not_in_quotes: "The claim cites a rule or ordinance section its quotation does not contain.",
   possible_contradiction: "The quotation may say the opposite of the claim, for example denied rather than granted.",
-  claim_not_related_to_quotes: "The quotation does not discuss what the claim says.",
+  claim_not_related_to_quotes: "The quoted words did not support the claim closely enough.",
+  qualifier_not_preserved: "A condition, exception or attribution from the passage was left out.",
   quote_not_in_evidence: "The claim pointed to a quotation that is not among the retrieved passages.",
   unknown_evidence_id: "The claim pointed to a quotation that is not among the retrieved passages.",
   invalid_claim_structure: "The claim was not in a form the checks could read."

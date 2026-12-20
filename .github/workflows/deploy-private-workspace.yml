@@ -1,0 +1,49 @@
+name: Protected private workspace
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Release to the isolated pilot first, or explicitly close one private target
+        type: choice
+        required: true
+        default: preview
+        options: [preview, preview-and-production, close-preview, close-production]
+      close_baseline:
+        description: For closure only, exact current private Pages deployment ID
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  quality:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && !startsWith(inputs.operation, 'close-')
+    uses: ./.github/workflows/ci.yml
+
+  pilot:
+    needs: quality
+    if: needs.quality.result == 'success'
+    uses: ./.github/workflows/private-target.yml
+    with:
+      target: preview
+      action: release
+
+  production:
+    needs: pilot
+    if: inputs.operation == 'preview-and-production' && needs.pilot.result == 'success' && needs.pilot.outputs.receipt != ''
+    uses: ./.github/workflows/private-target.yml
+    with:
+      target: production
+      action: release
+      proof: ${{ needs.pilot.outputs.receipt }}
+
+  close:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && startsWith(inputs.operation, 'close-') && inputs.close_baseline != ''
+    uses: ./.github/workflows/private-target.yml
+    with:
+      target: ${{ inputs.operation == 'close-production' && 'production' || 'preview' }}
+      action: close
+      baseline: ${{ inputs.close_baseline }}

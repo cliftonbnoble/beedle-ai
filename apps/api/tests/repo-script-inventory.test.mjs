@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildScriptInventory } from "../scripts/repo-script-inventory.mjs";
+import { buildScriptInventory, readReleaseWorkflows } from "../scripts/repo-script-inventory.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const apiRoot = path.resolve(testDir, "..");
@@ -94,11 +94,32 @@ test("repo script inventory flags missing, duplicate, and unaliased scripts", ()
   ]);
 });
 
+test("only direct invocations in the designated workflow count as release entrypoints", () => {
+  const scriptFiles = ["check-private-approval.mjs", "deploy-private-workspace.mjs", "guard-public-workspace.mjs", "unused.mjs"];
+  const report = buildScriptInventory({
+    packageJson: { scripts: {} },
+    reportStats: { fileCount: 0, totalBytes: 0 },
+    scriptFiles,
+    workflows: new Map([
+      ["private-target.yml", [
+        "  run: node apps/api/scripts/check-private-approval.mjs",
+        "# run: node apps/api/scripts/deploy-private-workspace.mjs",
+        "  run: node apps/api/scripts/guard-public-workspace.mjs",
+        "  run: node apps/api/scripts/unused.mjs"
+      ].join("\n")],
+      ["deploy-api.yml", "run: node apps/api/scripts/guard-public-workspace.mjs.bak"]
+    ])
+  });
+  assert.deepEqual(report.expectedUnaliasedSupportFiles, [scriptFiles[0]]);
+  assert.deepEqual(report.actionableUnaliasedScriptFiles, scriptFiles.slice(1));
+});
+
 test("current package script inventory has no actionable alias-pruning targets", async () => {
   const packageJson = JSON.parse(await fs.readFile(path.join(apiRoot, "package.json"), "utf8"));
   const report = buildScriptInventory({
     packageJson,
     scriptFiles: await currentTopLevelScriptFiles(),
+    workflows: await readReleaseWorkflows(apiRoot),
     reportStats: { fileCount: 0, totalBytes: 0 }
   });
 
@@ -106,7 +127,10 @@ test("current package script inventory has no actionable alias-pruning targets",
   assert.equal(report.summary.duplicateTargetCount, 0);
   assert.equal(report.summary.commandVariantTargetCount, 0);
   assert.equal(report.summary.actionableUnaliasedScriptFileCount, 0);
-  for (const module of ["retired-activation-writer.mjs", "retrieval-activation-v2.mjs"]) {
+  for (const module of [
+    "retired-activation-writer.mjs", "retrieval-activation-v2.mjs",
+    "check-private-approval.mjs", "deploy-private-workspace.mjs", "guard-public-workspace.mjs"
+  ]) {
     assert.ok(report.expectedUnaliasedSupportFiles.includes(module));
   }
   assert.ok(report.expectedCommandVariantTargets.some(target => target.script === "deploy-environment.mjs" && target.commandCount === 3));

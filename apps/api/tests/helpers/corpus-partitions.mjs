@@ -2,7 +2,7 @@ import {memoryD1} from './d1-memory.mjs';
 import {loadTs} from './load-ts.mjs';
 const {corpusPartitionBinding,corpusPartitionIndex}=loadTs('src/services/corpus-partitions.ts');
 const {buildDocumentTextArtifactStatements}=loadTs('src/services/ingest.ts');
-export async function createPartitionFixture({reviewed=false}={}){
+export async function createPartitionFixture({reviewed=false,firstDate}={}){
   const stores=Array.from({length:32},()=>memoryD1());const ids=Array(32).fill(null);
   for(let n=0;ids.some(id=>!id);n++){
     const id=reviewed?'doc_00000000-0000-4000-8000-'+n.toString(16).padStart(12,'0'):'synthetic-partition-'+n;
@@ -10,9 +10,9 @@ export async function createPartitionFixture({reviewed=false}={}){
   }
   for(let index=0;index<32;index++){
     const {DB,sqlite}=stores[index],id=ids[index];
-    sqlite.prepare(`INSERT INTO documents(id,file_type,jurisdiction,title,citation,source_r2_key,source_link,created_at,updated_at,
+    sqlite.prepare(`INSERT INTO documents(id,file_type,jurisdiction,title,citation,decision_date,source_r2_key,source_link,created_at,updated_at,
       ingestion_state,ingestion_completed_at,expected_chunk_count,document_revision,published_revision,searchable_at)
-      VALUES(?,'decision_docx','Test',?,?,'source','https://example.invalid','now','now','preparing','now',1,1,1,'now')`).run(id,'Synthetic possession '+index,'Test-'+index);
+      VALUES(?,'decision_docx','Test',?,?,?,'source','https://example.invalid','now','now','preparing','now',1,1,1,'now')`).run(id,'Synthetic possession '+index,'Test-'+index,index===0&&firstDate?firstDate:null);
     const artifacts=buildDocumentTextArtifactStatements({DB},{documentId:id,citation:'Test-'+index,sections:[{canonicalKey:'conclusions_of_law',heading:'Conclusions of Law',order:0,
       paragraphs:[{anchor:'p1',order:0,text:'The tenant retained possession of the dwelling after a disputed notice. The possession claim was considered.'}]}]});
     await DB.batch(artifacts.statements);sqlite.prepare("UPDATE documents SET ingestion_state='ready' WHERE id=?").run(id);

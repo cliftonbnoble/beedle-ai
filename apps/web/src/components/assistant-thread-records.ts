@@ -1,4 +1,4 @@
-import { assistantChatResponseSchema } from '@beedle/shared';
+import { assistantScopeFiltersSchema, assistantChatResponseSchema } from '@beedle/shared';
 import type { ChatMessage, ConversationThread } from './assistant-thread-store';
 export const assistantPersistenceLimits = { threadBytes: 8 * 1024 * 1024, totalBytes: 32 * 1024 * 1024, threads: 500, messageChars: 100000, legacyBytes: 32 * 1024 * 1024 } as const;
 export type ThreadRecord = {
@@ -87,6 +87,26 @@ export function readStoredThread(raw: unknown): {
     const thread: ConversationThread = { id: raw.id, title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : 'Saved chat',
         createdAt: raw.createdAt, updatedAt: raw.updatedAt, indexCodes: [], messages,
         interrupted: raw.interrupted === true || raw.messages.some(item => object(item) && item.pending === true) };
+    if (raw.extraFilters !== undefined) {
+        const parsed=assistantScopeFiltersSchema.safeParse(raw.extraFilters);
+        if(!parsed.success || ['documentId','documentIds','indexCodes','judgeNames','indexCode','judgeName'].some(field=>field in parsed.data))
+            return {thread:null,issues:1};
+        thread.extraFilters=parsed.data;
+    }
+    if (raw.trustedOnly !== undefined) {
+        if(typeof raw.trustedOnly!=='boolean')return {thread:null,issues:1};
+        thread.trustedOnly=raw.trustedOnly;
+    }
+    if (raw.decisionChoices !== undefined) {
+        if(!Array.isArray(raw.decisionChoices) || raw.decisionChoices.length>8 ||
+           !raw.decisionChoices.every(item=>object(item) && strings([item.documentId,item.citation],2))) return {thread:null,issues:1};
+        thread.decisionChoices=raw.decisionChoices.map(({documentId,citation})=>({documentId,citation}));
+    }
+    if (raw.customTitle !== undefined) {
+        if (typeof raw.customTitle === 'string' && raw.customTitle.trim() && raw.customTitle.length <= 100)
+            thread.title = thread.customTitle = raw.customTitle;
+        else issues++;
+    }
     for (const key of ['indexCodes', 'judgeNames', 'selectedDocumentIds'] as const)
         if (raw[key] !== undefined) {
             if (strings(raw[key], key === 'selectedDocumentIds' ? 8 : key === 'judgeNames' ? 12 : 50))
@@ -125,15 +145,15 @@ export function planThreadCommit(current: ThreadRecord | null, operation: Thread
     let conflict = !base || !remote;
     const merged = { ...remote } as ConversationThread;
     if (base && remote) {
-        for (const key of ['messages', 'indexCodes', 'judgeNames', 'selectedDocumentIds', 'interrupted'] as const) {
+        for (const key of ['extraFilters', 'trustedOnly', 'decisionChoices', 'customTitle', 'messages', 'indexCodes', 'judgeNames', 'selectedDocumentIds', 'interrupted'] as const) {
             const localChanged = !same(local[key], base[key]), remoteChanged = !same(remote[key], base[key]);
             if (localChanged && remoteChanged && !same(local[key], remote[key]))
                 conflict = true;
             Object.assign(merged, { [key]: localChanged ? local[key] : remote[key] });
         }
         merged.updatedAt = Math.max(local.updatedAt, remote.updatedAt);
-        // Title follows the chosen transcript; title changes are not independent edits.
-        merged.title = !same(local.messages, base.messages) ? local.title : remote.title;
+        // Manual titles survive an independent transcript edit in another tab.
+        merged.title = merged.customTitle ?? (!same(local.messages, base.messages) ? local.title : remote.title);
     }
     if (conflict)
         return { record: record(operation.forkId, local, 1), forkedFrom: operation.threadId };
