@@ -183,12 +183,12 @@ test("search scoring uses per-search derived query context in hot row scoring", 
   // section reference becomes a mandatory AND arm on top of it. Literal quoted spans take precedence
   // over both (chunk_text-pinned exact chains, AND-ed across spans).
   assert.match(src, /const conceptPhraseFtsQuery = phraseSearchFtsQuery\(effectiveQuery, \{[\s\S]*normalizedQuery: normalizedEffectiveQuery,[\s\S]*normalizedGroups: queryDerived\.normalizedPhraseConceptGroups,[\s\S]*phraseTokens: queryDerived\.phraseTokens[\s\S]*\}\)/);
-  assert.match(src, /const literalQuotedFtsQuery = literalQuotedSpans[\s\S]*chunk_text : \$\{quoted\}/);
+  assert.match(src, /const literalQuotedFtsQuery = required\?\.fts \?\? literalQuotedSpans[\s\S]*chunk_text : \$\{quoted\}/);
   assert.match(src, /const phraseFtsQuery = literalQuotedFtsQuery\s*\?\s*literalQuotedFtsQuery\s*:\s*sectionReferenceQuery/);
   assert.match(src, /phraseFtsEligible[\s\S]*phraseFtsQuery\.length > 0/);
   assert.match(src, /allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery: phraseFtsQuery/);
   assert.match(searchQueryAnalysisSrc, /const queryTokens = tokenize\(context\.query\)/);
-  assert.match(searchQueryAnalysisSrc, /const phraseTokens = meaningfulPhraseTokens\(context\.query\)/);
+  assert.match(searchQueryAnalysisSrc, /const phraseTokens = context\.sentence\?\.terms\.map\(term => term\.word\) \?\? meaningfulPhraseTokens\(context\.query\)/);
   assert.match(searchQueryAnalysisSrc, /phraseTokens,/);
   assert.match(searchConceptsSrc, /function phraseConceptGroups\(query: string, precomputed\?: \{ phraseTokens\?: string\[\] \}\): string\[\]\[\] \{\s*const tokens = precomputed\?\.phraseTokens \?\? meaningfulPhraseTokens\(query\)/);
   assert.match(searchTypesSrc, /normalizedRetrievalPhraseConceptGroups: string\[\]\[\]/);
@@ -338,7 +338,7 @@ test("search scoring uses per-search derived query context in hot row scoring", 
   assert.match(src, /sentenceFactualTokenMetrics\(context\.query, searchableText, queryDerived\.normalizedSentenceFactualTokens,[\s\S]*normalizedText: loweredSnippet/);
   // NS-04: the user-query channel uses the selective (>6-token tolerant) variant; the retrieval-
   // expansion channel stays on the hard-cliff phraseConceptGroups.
-  assert.match(searchQueryAnalysisSrc, /normalizedPhraseConceptGroups = selectivePhraseConceptGroups\(context\.query, \{ phraseTokens \}\)\.map/);
+  assert.match(searchQueryAnalysisSrc, /normalizedPhraseConceptGroups = context\.sentence\?\.groups \?\? selectivePhraseConceptGroups\(context\.query, \{ phraseTokens \}\)\.map/);
   assert.match(searchQueryAnalysisSrc, /normalizedRetrievalPhraseConceptGroups = phraseConceptGroups\(context\.retrievalQuery\)\.map/);
   assert.match(src, /precomputed\?\.normalizedGroups \?\?/);
   assert.match(src, /phraseConceptCoverage\(context\.query, searchableText,[\s\S]*queryDerived\.normalizedPhraseConceptGroups/);

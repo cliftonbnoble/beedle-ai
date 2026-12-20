@@ -26,5 +26,5 @@ test("retrieval debug response explicitly distinguishes debug query type from pr
   assert.match(search, /matchesProductionSearchPath: requestedQueryType === "keyword"/);
   assert.match(search, /wholeQueryQuotedPhrase\(parsed\.query\)/);
   assert.match(search, /await searchPage\(env,parsed,"search",options.session!==false\|\|Boolean\(parsed.cursor\)\)/);
-  assert.match(search, /runSearchInternal\(env,normalized,parsed.queryType\|\|"keyword",kind==="debug"\)/);
+  assert.match(search, /runSearchInternal\(env,normalized,parsed\.queryType\|\|"keyword",kind==="debug", \{ assistantTopic \}\)/);
 });

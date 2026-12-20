@@ -142,3 +142,19 @@ test("a passage caption is a short label, never a sentence of the decision", () 
   assert.equal(passageSectionLabel([], "Passage"), "Passage");
   assert.equal(passageSectionLabel(["Witness Testimony"]), "Witness Testimony");
 });
+
+test("unquoted glue stays unmarked even on a verbatim hit, while quoted glue and inflections are visible", () => {
+  const html = (text, query) => renderToStaticMarkup(createElement("p", null, renderHighlightedSearchText(text, query)))
+    .replaceAll("<span>", "").replaceAll("</span>", "");
+  assert.equal(html("mold in the kitchen windows", "mold in the kitchen windows"),
+    "<p><mark>mold</mark> in the <mark>kitchen windows</mark></p>");
+  assert.equal(html("the windows were also broken", "the windows were also broken"),
+    "<p>the <mark>windows</mark> were also <mark>broken</mark></p>");
+  assert.equal(html("the and for", "the and for"), "<p>the and for</p>");
+  assert.match(html("Mold at the window", 'mold "the window"'), /<mark>the window<\/mark>/);
+  assert.match(html("The owner is refusing entry.", "refused entry"), /<mark>refusing entry<\/mark>/);
+  assert.equal(html("Windows in the kitchen. Kitchen, window.", '“kitchen window”'),
+    "<p>Windows in the kitchen. <mark>Kitchen, window</mark>.</p>");
+  assert.equal(html("Mildew and mold", '"mold"'), "<p>Mildew and <mark>mold</mark></p>");
+  assert.equal(html("floor molding", "mold"), "<p>floor molding</p>");
+});

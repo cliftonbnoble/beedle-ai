@@ -1,8 +1,9 @@
 // Pure source-passage and snippet presentation.
+import { sentenceFit, type PassageFit } from "./search-sentence";
 import { phraseConceptCoverage } from "./search-concepts";
-import { getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
+import { cachedNormalizedChunkText, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
 import { hasAccommodationContext, hasBuyoutContext, hasHarassmentContext, hasRepairNoticeContext, hasSection8Context, hasUnlawfulDetainerContext, hasWrongfulEvictionContext, hasWrongfulEvictionLockoutContext, isHousingServicesDefinitionBoilerplate } from "./search-query-classification";
-import { containsWholeWord, normalize, uniq } from "./search-text";
+import { containsWholeWord, normalize, tokenize, uniq } from "./search-text";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 import { habitabilityCoverageSignals, isGenericAweDecisionLayer, sentenceFactualTokenMetrics } from './search-evidence-policy';
 
@@ -509,4 +510,60 @@ export function toSearchResultPassage(
     chunkType: normalizeChunkTypeLabel(candidate.row.sectionLabel),
     score: candidate.diagnostics.rerankScore
   };
+}
+
+// The list uses a short excerpt even when it requests a 1,200 character
+// preview. Window both lengths around the same evidence in the original text.
+function windowAroundHits(text: string, hits: PassageFit["hits"], limit: number): string {
+  if (text.length <= limit) return text;
+  const first = hits[0]!.start;
+  const last = Math.max(...hits.map(hit => hit.end));
+  const width = last - first;
+  if (width <= limit - 2) {
+    const length = limit - 2;
+    const start = Math.max(0, Math.min(text.length - length, first - Math.floor((length - width) / 2)));
+    return snapSnippetWindow(text, start, start + length);
+  }
+
+  // Spread-out matches get separate windows. Merge overlapping windows so
+  // repeated words and nearby terms never cause duplicated text.
+  const ranges: Array<{ start: number; end: number }> = [];
+  const pad = Math.max(0, Math.floor((limit - hits.length * 3 - hits.reduce((n, h) => n + h.end - h.start, 0)) / (2 * hits.length)));
+  for (const hit of hits) {
+    const start = Math.max(0, hit.start - pad);
+    const end = Math.min(text.length, hit.end + pad);
+    const previous = ranges.at(-1);
+    if (previous && previous.end >= start) previous.end = Math.max(previous.end, end);
+    else ranges.push({ start, end });
+  }
+  return ranges.map(range => snapSnippetWindow(text, range.start, range.end)).join(" ").replace(/…\s+…/g, " … ").slice(0, limit);
+}
+
+export function sentencePreview(context: SearchContext, row: ChunkRow) {
+  const fit = sentenceFit(context, row);
+  if (!fit && !context.requiredPhrases) return;
+  const hits = [...(fit?.hits ?? [])];
+  if (context.requiredPhrases) {
+    const body = cachedNormalizedChunkText(row, context);
+    for (const pattern of context.requiredPhrases) {
+      const found = pattern.exec(body);
+      if (found) hits.push({ start: found.index, end: found.index + found[0].length, term: -1 });
+    }
+    hits.sort((a, b) => a.start - b.start);
+  }
+  if (!hits.length) return;
+  const match = { matched: [] as string[], viaSynonym: [] as string[], missing: [] as string[] };
+  if (fit && context.sentence) {
+    for (const [i, term] of context.sentence.terms.entries()) {
+      const group = fit.exact & (1 << i) ? match.matched : fit.related & (1 << i) ? match.viaSynonym : match.missing;
+      group.push(term.word);
+    }
+  }
+  if (context.requiredPhrases) {
+    match.matched = uniq([...match.matched, ...(context.literalSpans ?? []).flatMap(tokenize)]).slice(0, 8);
+  }
+  const text = row.chunkText.replace(/\s+/g, " ").trim().normalize("NFC");
+  const full = windowAroundHits(text, hits, context.snippetMaxLength);
+  const short = full.length <= 270 ? full : windowAroundHits(text, hits, 270);
+  return { full, short, match };
 }

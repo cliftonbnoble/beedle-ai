@@ -1,4 +1,4 @@
-import { SHORT_SEARCH_DOMAIN_TOKENS, SHORT_SEARCH_FILLER_TOKENS } from "@beedle/shared";
+import { SEARCH_STOPWORDS, SHORT_SEARCH_DOMAIN_TOKENS, SHORT_SEARCH_FILLER_TOKENS } from "@beedle/shared";
 
 // Pure text primitives extracted from search.ts (SEARCH-02c module split, step 2).
 //
@@ -82,84 +82,33 @@ export function wholeQueryQuotedSpans(input: string): string[] {
   return spans;
 }
 
-export const STOPWORD_TOKENS = new Set([
-  "a",
-  "an",
-  "and",
-  "are",
-  "as",
-  "at",
-  "be",
-  "but",
-  "by",
-  "for",
-  "from",
-  "if",
-  "in",
-  "into",
-  "is",
-  "it",
-  "no",
-  "not",
-  "of",
-  "on",
-  "or",
-  "such",
-  "that",
-  "the",
-  "their",
-  "then",
-  "there",
-  "these",
-  "they",
-  "this",
-  "to",
-  "was",
-  "will",
-  "with",
-  // NS-07: natural-language question scaffolding. Interrogatives, modals, auxiliaries, and pronouns
-  // survived the original list, so "can my landlord raise rent twice in one year" spent term slots on
-  // "can"/"my"/"about" and overflowed the 6-token phrase-engine ceiling (NS-04). None of these appear
-  // in any golden query (verified against the fixture before adding).
-  "about",
-  "am",
-  "been",
-  "being",
-  "can",
-  "could",
-  "did",
-  "do",
-  "does",
-  "done",
-  "had",
-  "has",
-  "have",
-  "having",
-  "her",
-  "him",
-  "his",
-  "how",
-  "its",
-  "may",
-  "might",
-  "must",
-  "my",
-  "our",
-  "shall",
-  "she",
-  "should",
-  "what",
-  "when",
-  "where",
-  "which",
-  "who",
-  "whom",
-  "whose",
-  "why",
-  "without",
-  "would",
-  "your"
-]);
+// Ranked search and Browse share one literal grammar. Preserve stopwords,
+// normalize punctuation like the word index and require all spans in one body.
+// Assistant discovery retains its separate whole-query helpers above.
+export function requiredQuotedQuery(input: string) {
+  const text = input.replace(/[“”„‟]/g, '"');
+  if (!text.includes('"')) return;
+  const spans: string[] = [];
+  const remainder = text.replace(/"([^"]*)"/g, (_, inner: string) => {
+    spans.push(inner.trim());
+    return " ";
+  });
+  if (!spans.length || remainder.includes('"')) return;
+  const whole = !remainder.replace(/\band\b/gi, " ").trim();
+  const unquoted = whole ? "" : normalizeWhitespace(remainder);
+  const words = spans.map(span => normalize(span).match(/[\p{L}\p{N}]+/gu) ?? []);
+  if (words.some(group => !group.length)) return;
+  const patterns = words.map(group => new RegExp(
+    "(?<![\\p{L}\\p{N}])" + group.join("[^\\p{L}\\p{N}]+") + "(?![\\p{L}\\p{N}])", "u"
+  ));
+  return {
+    whole, spans, unquoted, patterns,
+    query: [unquoted, ...spans].filter(Boolean).join(" "),
+    fts: words.map(group => 'chunk_text : "' + group.join(" ") + '"').join(" AND ")
+  };
+}
+
+export const STOPWORD_TOKENS = new Set(SEARCH_STOPWORDS);
 
 // Shared 3-letter domain allowlist and generic 3-letter filler denylist (see @beedle/shared)
 // so filler words ("you", "get", "new", "any", "all", "due") never enter lexical scoring even

@@ -1,3 +1,4 @@
+import { ALL_TERMS_BOOST, SENTENCE_FIT_BOOST, sentenceFit } from "./search-sentence";
 // Candidate assembly, ordering and decision presentation; no persistence.
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
 import { getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, isSupportingFactSectionLabel, normalizeChunkTypeLabel, textContainsIssueSignal } from "./search-query-analysis";
@@ -917,8 +918,28 @@ export function orderDecisionFirst(
         ];
       }
 
+      let sentenceBoost = 0;
+      if (context.sentence) {
+        let bestFit = 0;
+        let matched = displayRows[0]!;
+        for (const candidate of displayRows) {
+          const fit = sentenceFit(context, candidate.row)!;
+          const boost = SENTENCE_FIT_BOOST * fit.score + (fit.complete ? ALL_TERMS_BOOST : 0);
+          if (boost > sentenceBoost) {
+            sentenceBoost = boost;
+            bestFit = fit.score;
+            matched = candidate;
+          }
+        }
+        // Pick the reader anchor after the authority and supporting layers have
+        // been built, so those fields remain independent of the preview.
+        if (decisionLayerMap && matched !== displayRows[0]) {
+          displayRows = [matched, ...displayRows.filter(candidate => candidate !== matched)];
+        }
+        layerReasons.push(`query_fit:${bestFit.toFixed(3)}`);
+      }
       const baseDocScore = Number(
-        ((top?.diagnostics.rerankScore || 0) + supportScore + docBoost + evidenceBoost + trustBoost + (evidence?.docBoost || 0) + layerBoost).toFixed(6)
+        ((top?.diagnostics.rerankScore || 0) + supportScore + docBoost + evidenceBoost + trustBoost + (evidence?.docBoost || 0) + layerBoost + sentenceBoost).toFixed(6)
       );
 
       return {

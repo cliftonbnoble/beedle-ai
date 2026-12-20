@@ -2,6 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { loadTs } from "./support/load-ts.mjs";
+
+test("search accepts old responses and validates term evidence on ranked and debug results", () => {
+  const { searchResultSchema, searchDebugResultSchema } = loadTs("../../packages/shared/src/index.ts");
+  const terms = { matched: ["window"], viaSynonym: ["bedroom"], missing: ["kitchen"] };
+  for (const schema of [searchResultSchema, searchDebugResultSchema]) {
+    const field = schema.shape.queryMatch;
+    assert.equal(field.parse(undefined), undefined);
+    assert.deepEqual(field.parse(terms), terms);
+    assert.equal(field.safeParse({ ...terms, missing: "kitchen" }).success, false);
+    assert.equal(field.safeParse({ ...terms, matched: Array(9).fill("window") }).success, false);
+  }
+});
 
 const apiPath = path.resolve(process.cwd(), "src/lib/api.ts");
 

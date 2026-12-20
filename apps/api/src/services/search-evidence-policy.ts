@@ -2,7 +2,7 @@
 import { canonicalizeJudgeName, inferJudgeFromTextFragments, judgeSearchTerms, normalizeJudgeLookupKey, queryReferencesJudge, sanitizeDisplayJudgeName } from "./judges";
 import { normalizeFilterValue } from "./legal-references";
 import { meaningfulPhraseTokens, normalizedPhraseConceptVariantsForToken, phraseConceptCoverage, wholePhraseIndexInNormalizedText } from "./search-concepts";
-import { buildAdaptiveRecallConfig, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel, requiredHabitabilityPrimarySignals, sentenceIssueAnchorTerms, sentenceSecondaryFactTokens, textContainsIssueSignal } from "./search-query-analysis";
+import { cachedNormalizedChunkText, buildAdaptiveRecallConfig, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel, requiredHabitabilityPrimarySignals, sentenceIssueAnchorTerms, sentenceSecondaryFactTokens, textContainsIssueSignal } from "./search-query-analysis";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBathroomLocationContext, hasBathroomWindowContext, hasBuyoutContext, hasBuyoutPressureContext, hasCameraPrivacyContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasCommonAreasContext, hasCoolingProxyDrift, hasDivorceContext, hasDogContext, hasGarageSpaceContext, hasHarassmentContext, hasHomeownersExemptionContext, hasIntercomContext, hasLeakWindowContext, hasMootContext, hasNuisanceContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasOwnerMoveInPhrase, hasPackageDeliverySecurityContext, hasPetPolicyDrift, hasPoopContext, hasRemoteWorkContext, hasRentReductionContext, hasRepairNoticeContext, hasSection827RentIncreaseDrift, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasStairsContext, hasUnlawfulDetainerContext, hasWrongfulEvictionContext, hasWrongfulEvictionLockoutContext, hasWrongfulEvictionPhrase, isAccommodationQuery, isAdjudicatedQuery, isBuyoutQuery, isCapitalImprovementBoilerplate, isCaregiverQuery, isCollegeQuery, isCoolingIssueQuery, isDivorceQuery, isDogQuery, isEvictionProtectionQuery, isLeakWindowQuery, isMootQuery, isNuisanceQuery, isPackageSecurityQuery, isPoopQuery, isRemoteWorkQuery, isRentReductionQuery, isSection8UnlawfulDetainerQuery, isSelfEmployedQuery, isShortAlphabeticQuery, isSocialMediaQuery } from "./search-query-classification";
 import { containsWholeWord, meaningfulLexicalTokens, memoizedForText, normalize, normalizeWhitespace, uniq, wholeWordCountRegex, wholeWordRegex } from "./search-text";
 import type { ChunkRow, QueryIntent, RankingDiagnostics, RowMetadata, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
@@ -200,6 +200,10 @@ function rowHasLiteralKeywordMatch(
 
 
 export function rowMatchesQueryGuard(row: ChunkRow, query: string, context: SearchContext): boolean {
+  if (context.requiredPhrases) {
+    const body = cachedNormalizedChunkText(row, context);
+    return context.requiredPhrases.every(pattern => pattern.test(body));
+  }
   const normalizedText = cachedNormalizedSearchableText(row, context);
   const queryDerived = getQueryDerivedContext(context);
   // The guard reads the query and the row's normalized text alone, and runs before scoring and again for decision scope.

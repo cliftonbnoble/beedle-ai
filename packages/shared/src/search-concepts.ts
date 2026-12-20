@@ -91,6 +91,10 @@ export const searchIrregularTokenVariants: Record<string, string[]> = {
   bedbugs: ["bedbug"]
 };
 
+export function irregularVariantsForToken(token: string): string[] {
+  return Object.hasOwn(searchIrregularTokenVariants, token) ? searchIrregularTokenVariants[token]! : [];
+}
+
 type SearchConceptVariantRule = {
   pattern: RegExp;
   search: string[];

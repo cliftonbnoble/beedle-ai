@@ -47,6 +47,8 @@ export interface RankingDiagnostics {
 }
 
 export interface SearchContext {
+  sentence?: import("./search-sentence").SentencePlan;
+  sentenceFits?: WeakMap<ChunkRow, import("./search-sentence").PassageFit>;
   workBudget?: import("./search-work-budget").SearchWorkBudget;
   query: string;
   retrievalQuery: string;
@@ -58,6 +60,7 @@ export interface SearchContext {
   // Set by the quoted-span upgrade in runSearch; snippet selection uses it to guarantee the
   // displayed snippet actually shows the literal text the user quoted.
   literalSpans?: string[];
+  requiredPhrases?: RegExp[];
   derived?: QueryDerivedContext;
   rowSearchableTextCache?: Map<string, string>;
   normalizedRowSearchableTextCache?: Map<string, string>;

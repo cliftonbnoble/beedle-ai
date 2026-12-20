@@ -1,7 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
 import {
   conceptVariantsForToken,
-  searchIrregularTokenVariants,
+  SEARCH_STOPWORDS,
+  regularSearchForms,
+  irregularVariantsForToken,
   SHORT_SEARCH_DOMAIN_TOKENS,
   SHORT_SEARCH_FILLER_TOKENS
 } from "@beedle/shared";
@@ -11,42 +13,18 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-const HIGHLIGHT_STOPWORDS = new Set([
-  "a", "about", "am", "an", "and", "are", "as", "at", "be", "been", "being",
-  "but", "by", "can", "could", "did", "do", "does", "done", "for", "from",
-  "had", "has", "have", "having", "her", "him", "his", "how", "if", "in",
-  "into", "is", "it", "its", "may", "might", "must", "my", "no", "not", "of",
-  "on", "or", "our", "shall", "she", "should", "such", "that", "the", "their",
-  "then", "there", "these", "they", "this", "to", "was", "were", "what",
-  "when", "where", "which", "who", "whom", "whose", "why", "will", "with",
-  "without", "would", "your"
-]);
+const HIGHLIGHT_STOPWORDS = new Set(SEARCH_STOPWORDS);
 
 function tokenizeHighlightQuery(query: string) {
   return String(query || "")
-    .split(/[\s,.;:()/"'-]+/)
+    .split(/[\s,.;:()/"“”„‟'-]+/)
     .map((term) => term.trim())
     .filter(Boolean);
 }
 
-function tokenSurfaceVariants(token: string) {
-  const normalized = token.toLowerCase();
-  const variants = new Set([normalized, ...(searchIrregularTokenVariants[normalized] || [])]);
-  if (normalized.endsWith("ies") && normalized.length > 4) variants.add(`${normalized.slice(0, -3)}y`);
-  if (/[^aeiou]y$/.test(normalized) && normalized.length > 3) variants.add(`${normalized.slice(0, -1)}ies`);
-  if (normalized.endsWith("es") && normalized.length > 4) variants.add(normalized.slice(0, -2));
-  if (normalized.endsWith("s") && normalized.length > 3) variants.add(normalized.slice(0, -1));
-  const skipNaivePlural =
-    normalized.endsWith("s") ||
-    /[^aeiou]y$/.test(normalized) ||
-    /(?:ed|ing|ly|ous|ful|less)$/.test(normalized);
-  if (!skipNaivePlural) variants.add(`${normalized}s`);
-  return Array.from(variants).filter(Boolean);
-}
-
 function highlightConceptVariantsForToken(token: string) {
   const normalized = token.toLowerCase();
-  const variants = new Set<string>(tokenSurfaceVariants(normalized));
+  const variants = new Set([...regularSearchForms(normalized), ...irregularVariantsForToken(normalized)]);
   for (const value of conceptVariantsForToken(normalized, "highlight")) {
     const item = value.toLowerCase().replace(/\s+/g, " ").trim();
     if (item) variants.add(item);
@@ -95,15 +73,24 @@ function conceptPhrasePatterns(groups: string[][]) {
 }
 
 function buildHighlightPattern(query: string) {
-  const rawTerms = tokenizeHighlightQuery(query);
-  const meaningfulTerms = meaningfulHighlightTerms(query);
+  const patterns: string[] = [];
+  // A quote highlights only that word chain, including its stopwords. Individual
+  // words inside it and loose synonyms should not mark unrelated text.
+  const ordinary = query.replace(/[“”„‟]/g, '"').replace(/"([^"]+)"/g, (_, span: string) => {
+    const words = tokenizeHighlightQuery(span);
+    if (words.length) patterns.push(boundedPhrasePattern(words));
+    return " ";
+  });
+  const rawTerms = tokenizeHighlightQuery(ordinary);
+  const meaningfulTerms = meaningfulHighlightTerms(ordinary);
   const conceptGroups = meaningfulTerms.map(highlightConceptVariantsForToken).filter((group) => group.length > 0);
   const conceptTerms = Array.from(new Set(conceptGroups.flat()))
     .filter((term) => term.length >= 3 && !HIGHLIGHT_STOPWORDS.has(term))
     .sort((a, b) => b.length - a.length);
-  const patterns: string[] = [];
-
-  if (rawTerms.length >= 2) patterns.push(boundedPhrasePattern(rawTerms));
+  if (rawTerms.length >= 2 && rawTerms.every(term => !HIGHLIGHT_STOPWORDS.has(term.toLowerCase())
+      && !SHORT_HIGHLIGHT_FILLER_TOKENS.has(term.toLowerCase()))) {
+    patterns.push(boundedPhrasePattern(rawTerms));
+  }
   patterns.push(...conceptPhrasePatterns(conceptGroups));
   for (const term of conceptTerms) {
     patterns.push(`(?<![A-Za-z0-9])${escapeRegExp(term)}(?![A-Za-z0-9])`);

@@ -2478,6 +2478,13 @@ mark {
   overflow-wrap: anywhere;
 }
 
+.search-result-card__missing {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .search-excerpt-box__eyebrow {
   display: inline-block;
   margin-right: 0.5rem;

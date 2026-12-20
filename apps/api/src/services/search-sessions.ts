@@ -1,11 +1,15 @@
 import { VECTOR_PIPELINE_VERSION, CHUNKER_VERSION, RETRIEVAL_CHUNKER_VERSION } from "./vector-profile";
 import type { Env, DatabaseEnv } from '../lib/types';
-import type { SearchRequest } from '@beedle/shared';
+import type { SearchRequest, SearchResponse } from '@beedle/shared';
+import { tokenize } from './search-text';
 import { RequestConflictError, RequestValidationError, SearchIndexUnavailableError } from '../lib/http';
 import { assertCorpusPartitionRevisions } from './corpus-partitions';
 import {corpusPartitionPolicy} from '../../scripts/lib/corpus-partition-contract.mjs';
 export const searchRankingVersion='search-ranking-m08-v1';
-export const rankingVersionFor=(env:Env)=>env.CORPUS_PARTITIONS_JSON?corpusPartitionPolicy.rankingVersion:searchRankingVersion;
+// Keep the recovery-pinned corpus policy as the base. Invalidate old application
+// snapshots on an ordering change without modifying the sealed release contract.
+export const rankingVersionFor = (env: Env) =>
+  (env.CORPUS_PARTITIONS_JSON ? corpusPartitionPolicy.rankingVersion : searchRankingVersion) + '-sentence-v1';
 export const searchSessionPolicy={scope:'public-published-corpus-v1',ttlMs:600_000,maxBytes:524_288,maxExpandedBytes:8*1024*1024,totalBytes:16*1024*1024,totalSessions:256,maxResults:200,cleanupBatch:32,candidatePageSize:20} as const;
 // Older Workers reject this scope as expired if the deployment is rolled back.
 const compressedScope = 'public-published-corpus-gzip-v1';
@@ -22,7 +26,39 @@ const browseLifetime = { idleMs: 10 * 60_000, maximumMs: 30 * 60_000 };
 const isRenewableBrowse = (scope: string) => scope === renewableBrowseScope || scope === compressedRenewableBrowseScope;
 type SessionKind = 'search' | 'debug' | 'browse';
 type Row={id:string;secret:string;request_hash:string;scope:string;ranking_version:string;corpus_revision:number;payload_json:string;expires_at:number};
-type Snapshot={results:Array<{documentId:string;corpusTier?:string;[key:string]:unknown}>;[key:string]:unknown};
+type QueryMatch = NonNullable<SearchResponse['results'][number]['queryMatch']>;
+type MatchPositions = Record<keyof QueryMatch, number[]>;
+type Snapshot = {
+  results: Array<{ documentId: string; corpusTier?: string; queryMatch?: QueryMatch; matchPositions?: MatchPositions; [key: string]: unknown }>;
+  [key: string]: unknown;
+};
+
+// Missing words in particular are private user input. Keep only token positions
+// in the saved snapshot and resolve them after the cursor's request check.
+function packMatches(results: Snapshot['results'], query: string) {
+  const tokens = tokenize(query);
+  const positions = (terms: string[]) => terms.map(term => tokens.indexOf(term)).filter(i => i >= 0);
+  return results.map(result => {
+    if (!result.queryMatch) return result;
+    const { queryMatch, ...rest } = result;
+    return { ...rest, matchPositions: {
+      matched: positions(queryMatch.matched), viaSynonym: positions(queryMatch.viaSynonym), missing: positions(queryMatch.missing)
+    } };
+  });
+}
+
+function restoreMatches(results: Snapshot['results'], query: string) {
+  const tokens = tokenize(query);
+  const words = (indices: number[]) => indices.flatMap(i => tokens[i] ?? []);
+  for (const result of results) {
+    const positions = result.matchPositions;
+    if (!positions) continue;
+    result.queryMatch = {
+      matched: words(positions.matched), viaSynonym: words(positions.viaSynonym), missing: words(positions.missing)
+    };
+    delete result.matchPositions;
+  }
+}
 type Input=SearchRequest&{queryType?:string};
 const encode=new TextEncoder();
 const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -137,6 +173,7 @@ export async function createSearchSession(env:Env,input:Input,kind:SessionKind,s
   await expireSearchSessions(env);
   // Store public evidence and numeric diagnostics, without the raw query or filters.
   const {query:_query,filters:_filters,...payload}=snapshot;
+  if (kind !== 'browse') payload.results = packMatches(payload.results, input.query);
   const { json, bytes, scope } = await serializeSnapshot(payload, kind);
   env.SEARCH_WORK_BUDGET?.assertAvailable();
   const now=Date.now();const secret=randomKey();const id=crypto.randomUUID();
@@ -176,6 +213,7 @@ export async function readSearchSession(env: Env, input: Input, kind: SessionKin
   if (cursorExpiresAt !== undefined && (cursorExpiresAt <= now || cursorExpiresAt > row.expires_at)) expired();
   if (await searchCorpusRevision(env) !== row.corpus_revision) expired();
   const snapshot = await parseSnapshot(row);
+  if (kind !== 'browse') restoreMatches(snapshot.results, input.query);
   if (kind === 'debug') snapshot.filters = input.filters;
   if (position > snapshot.results.length) throw new RequestValidationError('Invalid search cursor position');
   return {row, snapshot, position, cursorExpiresAt};

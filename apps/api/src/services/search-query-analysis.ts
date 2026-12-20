@@ -214,7 +214,7 @@ export function keywordBoundaryGuardTerms(query: string, precomputed?: { normali
   const normalized = precomputed?.normalizedQuery ?? normalize(query || "");
   const normalizedQueryContext = { normalizedQuery: normalized };
   const tokens = tokenize(normalized);
-  if (tokens.length === 0 || tokens.length > 4) return [];
+  if (tokens.length === 0 || tokens.filter(token => !STOPWORD_TOKENS.has(token)).length > 4) return [];
   const curatedExpansions = curatedKeywordExpansionTerms(query, normalizedQueryContext);
   if (curatedExpansions.length > 0) {
     return uniq([...keywordSurfaceVariants(query, normalizedQueryContext), ...curatedExpansions]).slice(0, 32);
@@ -362,7 +362,7 @@ export function lexicalTerms(query: string): string[] {
     return wrongfulEvictionTerms.slice(0, fullTokens.length <= 3 ? 4 : 7);
   }
   const broadIssueQuery = fullTokens.length <= 12 && inferredIssueTerms.length > 0;
-  const shortBroadIssueQuery = broadIssueQuery && fullTokens.length <= 3;
+  const shortBroadIssueQuery = broadIssueQuery && fullTokens.filter(token => !STOPWORD_TOKENS.has(token)).length <= 3;
   if (broadIssueQuery && !shortBroadIssueQuery) {
     const normalizedInferredIssueTerms = inferredIssueTerms.map((term) => ({
       term,
@@ -1283,10 +1283,8 @@ function isSentenceStyleReasoningQuery(context: SearchContext): boolean {
     return false;
   }
 
-  const tokens = tokenize(raw).filter((token) => token.length > 2);
-  if (tokens.length >= 9) return true;
-  if (tokens.length >= 7) return true;
-  if (raw.length >= 70) return true;
+  const tokens = tokenize(raw).filter(token => token.length > 2 && !STOPWORD_TOKENS.has(token));
+  if (tokens.length >= 7 || tokens.join(" ").length >= 70) return true;
   if (/[,:;]/.test(raw) && tokens.length >= 6) return true;
 
   return /\b(?:burden of proving|failed to prove|did not establish|based on all of the evidence|credible testimony|substantial decrease(?: in housing services)?|good faith efforts|not justified|is justified|not entitled|entitled to|rent reduction|corresponding rent reduction|code violation)\b/.test(
@@ -1305,7 +1303,7 @@ function isStructuralIntent(context: SearchContext, precomputed?: { normalizedQu
 
 function isShortBroadIssueSearch(parsed: SearchRequest, precomputed?: { issueTerms?: string[] }): boolean {
   if (isKeywordFamilyRecallQuery(parsed.query || "")) return false;
-  const tokens = tokenize(parsed.query || "");
+  const tokens = tokenize(parsed.query || "").filter(token => !STOPWORD_TOKENS.has(token));
   if (tokens.length === 0 || tokens.length > 3) return false;
   return (precomputed?.issueTerms ?? inferIssueTerms(parsed.query || "")).length > 0;
 }
@@ -1798,16 +1796,16 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
   const explicitJudgeFilters = requestedJudgeFilters(context.filters);
   const referencedJudges = queryReferencesJudge(`${context.query} ${context.retrievalQuery}`);
   const queryTokens = tokenize(context.query);
-  const phraseTokens = meaningfulPhraseTokens(context.query);
+  const phraseTokens = context.sentence?.terms.map(term => term.word) ?? meaningfulPhraseTokens(context.query);
   const normalizedSentenceFactualTokens = uniq([...sentenceIssueAnchors, ...sentenceSecondaryTokens])
     .map((token) => normalize(token))
     .filter(Boolean)
     .slice(0, 8);
-  // NS-04: the USER-query channel tolerates >6 meaningful tokens (selective longest-6), so long
+  // Use the six most selective user terms (length when no rarity data is available) so long
   // natural-language questions keep phrase understanding. The retrieval-expansion channel below stays
   // on the hard-cliff phraseConceptGroups — family expansions routinely exceed 6 tokens and their
   // ranking is golden-pinned around the >6 no-op.
-  const normalizedPhraseConceptGroups = selectivePhraseConceptGroups(context.query, { phraseTokens }).map((group) =>
+  const normalizedPhraseConceptGroups = context.sentence?.groups ?? selectivePhraseConceptGroups(context.query, { phraseTokens }).map((group) =>
     group.map((variant) => normalizeWhitespace(normalize(variant))).filter(Boolean)
   );
   const normalizedRetrievalPhraseConceptGroups = phraseConceptGroups(context.retrievalQuery).map((group) =>

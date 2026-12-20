@@ -1,3 +1,4 @@
+export { SEARCH_STOPWORDS, regularSearchForms } from "./search-terms";
 export {ingestionReceiptResultSchemaV1,type IngestionReceiptResultV1} from "./ingestion-contract";
 import { z } from "zod";
 import { assistantContextLimits, assistantQuestionError } from "./assistant-context";
@@ -7,6 +8,7 @@ export { canonicalIndexCodeOptions, type CanonicalIndexCodeOption } from "./inde
 export {
   conceptVariantsForToken,
   searchConceptVariantRules,
+  irregularVariantsForToken,
   searchIrregularTokenVariants,
   SHORT_SEARCH_DOMAIN_TOKENS,
   SHORT_SEARCH_FILLER_TOKENS,
@@ -196,6 +198,11 @@ export const searchResultSchema = z.object({
   chunkType: z.string().default(""),
   retrievalReason: z.array(z.string()).default([]),
   matchedPassage: searchResultPassageSchema.optional(),
+  queryMatch: z.object({
+    matched: z.array(z.string()).max(8),
+    viaSynonym: z.array(z.string()).max(8),
+    missing: z.array(z.string()).max(8)
+  }).optional(),
   primaryAuthorityPassage: searchResultPassageSchema.optional(),
   supportingFactPassage: searchResultPassageSchema.optional(),
   supportingFactDebug: searchSupportingFactDebugSchema.optional(),

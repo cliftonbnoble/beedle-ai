@@ -28,9 +28,10 @@ test("shared search highlighter prefers phrases and concept evidence without sub
   assert.match(src, /\(\?!\[A-Za-z0-9\]\)/);
   assert.match(src, /new RegExp\(patterns\.join\("\|"\), "gi"\)/);
 
-  const phrasePatternIndex = src.indexOf("if (rawTerms.length >= 2) patterns.push(boundedPhrasePattern(rawTerms));");
+  const phrasePatternIndex = src.indexOf("patterns.push(boundedPhrasePattern(rawTerms));");
   const conceptPatternIndex = src.indexOf("patterns.push(...conceptPhrasePatterns(conceptGroups));");
   const termPatternIndex = src.indexOf("for (const term of conceptTerms)");
+  assert.match(src, /rawTerms\.every\(term => !HIGHLIGHT_STOPWORDS\.has/);
   assert.ok(phrasePatternIndex > -1, "Expected phrase highlight pattern to be built from raw query terms");
   assert.ok(conceptPatternIndex > -1, "Expected concept phrase pattern fallback");
   assert.ok(termPatternIndex > -1, "Expected individual concept term fallback");
@@ -86,4 +87,16 @@ test("search requests expanded conclusion previews and highlights them before op
   assert.match(src, /snippetMaxLength: SEARCH_PREVIEW_MAX_LENGTH/);
   assert.match(src, /previewText\.length >= SEARCH_PREVIEW_MAX_LENGTH/);
   assert.match(src, /renderHighlightedSearchText\(editorialPreview\.previewText, response\.query,/);
+});
+
+test("ranked cards expose the matching excerpt, missing words and ordinary and mixed quote examples", async () => {
+  const src = await fs.readFile(searchPagePath, "utf8");
+  assert.match(src, /queryMatch && group\.top\.matchedPassage\?\.snippet/);
+  assert.match(src, /queryMatch\.missing\.length > 0/);
+  assert.match(src, /Missing from this passage/);
+  assert.match(src, /encodeURIComponent\(group\.top\.paragraphAnchor\)/);
+  assert.match(src, /mold in the kitchen windows/);
+  assert.match(src, /“kitchen window” mold/);
+  assert.match(src, /remove the quotes/);
+  assert.doesNotMatch(src, /noisy junk/);
 });
