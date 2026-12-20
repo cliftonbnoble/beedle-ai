@@ -1,3 +1,4 @@
+import {rehearseFirstInstall} from './helpers/first-protected-install.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -501,7 +502,7 @@ for (const profile of ['preview','pilot-unpinned','pilot',...(productionStatic?[
      assert.equal((await request('/gateway/v1/session')).status,503);
    }
  });
- if(pins)await t.test('remove a reader, close and restore the protected pair without restoring the revoked grant',async()=>{
+ if(pins)await t.test('remove a reader, close and restore the protected pair without restoring the revoked grant',async recoveryTest=>{
    const [pages,member]=local.workers;
    const retained=await new SignJWT({type:'app',iss:issuer,aud:[audience],sub:'two',email:members[1].email})
      .setProtectedHeader({alg:'RS256',kid:'test'}).setIssuedAt().setExpirationTime('20m').sign(privateKey);
@@ -554,6 +555,67 @@ for (const profile of ['preview','pilot-unpinned','pilot',...(productionStatic?[
      assert.equal((await read('/gateway/v1/source/hidden')).status,404);
      assert.equal(hash(new Uint8Array(await (await read('/gateway/v1/source/one')).arrayBuffer())),hash(text));
    };
+   if(production)await recoveryTest.test('first private installation starts without an API and closes on any interrupted transition', async first=>{
+     const {ip,d1Persist,r2Persist}=local;
+     const bindings=fallback[1].bindings;
+     const corpus=fingerprint([fixture.databases.map(d=>d.binding),fixture.partitionManifest,fixture.collectionInventory]);
+     const plan={
+       mf, options:{ip,d1Persist,r2Persist}, closed, pair:fallback,
+       expected:{target:'local-staging',revision:prior.rev,documents:published,archive:claim.sha256,
+         artifact:prior.digest,size:archive.length,roster:digest(raw),corpus,
+         history:digest(pages.bindings.WORKSPACE_PRODUCTION_HISTORY_SECRET)},
+       recover:async()=>{
+         const folder=join(mkdtempSync(join(scratch,'first-')),'restored');
+         restorePrivateArchive(archive,folder,claim);
+         return folder;
+       },
+       checkData:async()=>{
+         let documents=0,sources=0;
+         // Every synthetic row deliberately references the same fixture body.
+         const copies=await mf.getR2Bucket('SOURCE_BUCKET','member');
+         assert.equal(await (await copies.get('source/test.md')).text(),text);
+         for(const [i,name] of fallback[1].d1Databases.entries()){
+           const db=await mf.getD1Database(name,'member');
+           const counted=await db.prepare("SELECT count(*) n,sum(source_r2_key='source/test.md') matches FROM documents WHERE searchable_at IS NOT NULL").first();
+           assert.equal(counted.n,recoverySizes[i]);
+           documents+=counted.n;
+           sources+=counted.matches;
+         }
+         return {documents,sources,shards:fallback[1].d1Databases.length,
+           matches:fingerprint([fallback[1].d1Databases,bindings.CORPUS_PARTITIONS_JSON,bindings.CORPUS_COLLECTION_INVENTORY])};
+       },
+       checkPair:async()=>{
+         const path='/gateway/v1/dashboard', response=await read(path);
+         assert.equal(response.status,200);
+         return {documents:(await response.json()).searchableDecisionCount,
+           revision:response.headers.get('x-beedle-private-revision'),
+           unsigned:(await request(path,false)).status,revoked:(await request(path)).status,
+           researcherUpload:(await read('/uploads')).status};
+       }
+     };
+     await assert.rejects(rehearseFirstInstall({...plan,options:{...plan.options,ip:'0.0.0.0'}}), /local target/);
+     await assert.rejects(rehearseFirstInstall({...plan,expected:{...plan.expected,target:'production'}}), /local target/);
+     const stops=[
+       ['modified package',{expected:{...plan.expected,archive:'0'.repeat(64)}},/retained bytes/],
+       ['wrong history root',{expected:{...plan.expected,history:'0'.repeat(64)}},/identity pins/],
+       ['original reused as backup',{recover:async()=>prior.base},/independent readback/],
+       ['API interrupted',{checkData:async()=>{throw Error('fixture interruption');}},/fixture interruption/],
+       ['partial storage',{checkData:async()=>({...await plan.checkData(),sources:published-1})},/corpus readback/],
+       ['revoked user unexpectedly admitted',{checkPair:async()=>({...await plan.checkPair(),revoked:200})},/served pair/],
+       ['lost Pages acknowledgement',{checkPair:async()=>{throw Error('fixture lost acknowledgement');}},/fixture lost acknowledgement/]
+     ];
+     for(const [name,overrides,pattern] of stops)await first.test(name,async()=>{
+       await assert.rejects(rehearseFirstInstall({...plan,...overrides}),e=>
+         e.message==='First installation held in maintenance' && pattern.test(e.cause?.message));
+       const denial=await read('/gateway/v1/session');
+       assert.equal(denial.status,403);
+       assert.equal(await denial.text(),'Workspace temporarily closed.');
+     });
+     const result=await rehearseFirstInstall(plan);
+     assert.deepEqual(result,{localOnly:true,maintenanceChecks:22,
+       steps:['closed-without-member','restored-package','member-behind-maintenance','verified-data','verified-protected-baseline']});
+     await verify(prior.rev);
+   });
    await apply([closed,member]);
    assert.equal((await read('/gateway/v1/session')).status,403);
    await apply(fallback);
