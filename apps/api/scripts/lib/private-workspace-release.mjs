@@ -87,9 +87,46 @@ export function privateTarget(config,review){
     r2_buckets:t.r2_buckets.map(({binding,bucket_name})=>({binding,bucket_name}))}};
 }
 
+// A Git-connected Pages project retains its source even when every branch
+// is disabled. Pin its identity and both sets of switches independently.
+export function linkedPagesFingerprint(project){
+  return fingerprint({id:project.id,name:project.name,root:project.subdomain,
+    production:project.production_branch,source:project.source});
+}
+
+function checkLinkedSource(dest,project){
+  const git=project.source?.config;
+  requireCheck(dest.target==='production'&&dest.project==='beedle-ai'&&id.test(project.id)&&
+    project.source?.type==='github'&&git?.owner==='cliftonbnoble'&&git.owner_id==='12377813'&&
+    git.repo_name==='beedle-ai'&&git.repo_id==='1199803353'&&git.production_branch==='main'&&
+    git.deployments_enabled===false&&git.production_deployments_enabled===false&&
+    git.preview_deployment_setting==='none','private Pages Git controls');
+  // Branch previews cannot inherit private settings, even if an administrator
+  // later starts a build. Fail closed on any new preview binding category.
+  const {preview,production}=project.deployment_configs??{};
+  const options=new Set(['fail_open','always_use_latest_compatibility_date','compatibility_date',
+    'compatibility_flags','build_image_major_version','usage_model','placement','wrangler_config_hash']);
+  const emptyOrSetting=([key,value])=>options.has(key)||
+    (value!==null&&typeof value==='object'&&!Object.keys(value).length);
+  // Git-linked Pages can return env_vars: null for an unconfigured preview.
+  // Keep other null bindings invalid and require the production secrets below.
+  const emptyPreview=([key,value])=>key==='env_vars'
+    ?value===null||(typeof value==='object'&&!Array.isArray(value)&&!Object.keys(value).length)
+    :emptyOrSetting([key,value]);
+  requireCheck(preview?.fail_open===false&&Object.entries(preview).every(emptyPreview),'private Pages preview isolation');
+  requireCheck(production&&Object.entries(production).every(entry=>
+    ['services','env_vars'].includes(entry[0])||emptyOrSetting(entry)),'private Pages production isolation');
+  const active=project.canonical_deployment;
+  requireCheck(active?.project_name===dest.project&&active.is_skipped===false&&
+    active.latest_stage?.name==='deploy'&&active.deployment_trigger?.type==='ad_hoc'&&
+    active.deployment_trigger.metadata?.commit_dirty===false&&
+    revision.test(active.deployment_trigger.metadata.commit_hash),'private Pages manual deployment');
+}
+
 export function checkProject(dest,project){
   const live=dest.target==='production', cfg=project.deployment_configs?.[dest.target];
-  requireCheck(project.name===dest.project&&project.subdomain===dest.root&&!project.source&&
+  if(project.source!=null)checkLinkedSource(dest,project);
+  requireCheck(project.name===dest.project&&project.subdomain===dest.root&&
     project.production_branch===(live?'main':'reserved-no-deploy')&&
     (live||!project.canonical_deployment)&&project.domains?.length===1&&project.domains[0]===dest.root&&
     cfg?.fail_open===false&&Object.keys(cfg.services??{}).length===1&&

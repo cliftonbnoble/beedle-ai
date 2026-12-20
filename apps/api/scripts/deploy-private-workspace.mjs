@@ -11,7 +11,7 @@ import {assemble} from './build-private-workspace.mjs';
 import {readProtectedReleaseConfig,withProtectedWranglerConfig} from './lib/protected-release-files.mjs';
 import {preflight} from './lib/release-preflight.mjs';
 import {parseCorpusPartitionManifest,partitionResourceBindings} from './lib/corpus-partition-contract.mjs';
-import {checkAccess,checkProject,checkWorker,destination,fingerprint,privateTarget,requireCheck,requireLogin,
+import {checkAccess,checkProject,checkWorker,destination,fingerprint,linkedPagesFingerprint,privateTarget,requireCheck,requireLogin,
   resourceFingerprint,reviewFor,rollout,verifyStagingOperator} from './lib/private-workspace-release.mjs';
 
 const cli=createRequire(import.meta.url).resolve('wrangler');
@@ -38,6 +38,7 @@ function invoke(cwd,args){
 
 export function cloudReader(account,token,send=fetch){
   requireCheck(/^[0-9a-f]{32}$/.test(account)&&!!token,'management credentials');
+  const histories=new Map();
   return async path=>{
     const response=await send('https://api.cloudflare.com/client/v4/accounts/'+account+path,
       {headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)});
@@ -57,15 +58,23 @@ export function cloudReader(account,token,send=fetch){
       return {deployments:[rows[0]]};
     }
     requireCheck(data.success===true&&!data.errors?.length&&data.result&&
-      (page ? Array.isArray(data.result)&&(!info?.page||info.page===Number(page[1]))&&
-        (!(info?.total_pages>Number(page[1]))||data.result.length===25) : !(info?.total_pages>1)),
+      (page||!(info?.total_pages>1)),
       'management response or pagination');
+    if(page){
+      const n=Number(page[1]), key=path.split('?')[0], previous=histories.get(key);
+      const total=info?.total_count;
+      requireCheck(Array.isArray(data.result)&&info?.page===n&&info.per_page===25&&
+        Number.isSafeInteger(total)&&total>0&&total<=250&&
+        info.count===data.result.length&&info.count===Math.min(25,total-25*(n-1))&&
+        (n===1||(previous?.next===n&&previous.total===total)),'incomplete Pages history');
+      histories.set(key,{next:n+1,total});
+    }
     return data.result;
   };
 }
 
 // Old deployment URLs remain separate entry points after a branch moves.
-export async function deploymentHosts(get,dest,active){
+export async function deploymentHosts(get,dest,active,visit=undefined){
   const hosts=new Set([dest.root,dest.host]),seen=new Set();
   for(let n=1;n<=11;n++){
     const batch=await get('/pages/projects/'+dest.project+'/deployments?page='+n+'&per_page=25');
@@ -74,6 +83,7 @@ export async function deploymentHosts(get,dest,active){
       requireCheck(typeof row.id==='string'&&!seen.has(row.id)&&seen.size<250&&
         (row.environment==='preview'||(row.environment==='production'&&dest.target==='production')),'deployment identity');
       seen.add(row.id);
+      if(visit)visit(row,seen.size);
       for(const value of [row.url,...(row.aliases??[])]){
         const u=new URL(value);
         requireCheck(value==='https://'+u.hostname&&(u.hostname===dest.root||
@@ -90,6 +100,51 @@ export async function deploymentHosts(get,dest,active){
   }
   throw Error('Private workspace hold at deployment inventory');
 }
+
+// Skipped Git pushes stay "queued/idle" in the Pages history. A real queued
+// build, an unknown status or a stale project snapshot must block a release.
+export async function inspectPages(get,dest,review,{closing=false,afterClose=false}={}){
+  const path='/pages/projects/'+dest.project;
+  const project=await get(path);
+  const active=checkProject(dest,project);
+  if(project.source==null){
+    requireCheck(review?.linkedPages===undefined,'missing reviewed Pages source');
+    return active;
+  }
+  const pin=linkedPagesFingerprint(project);
+  if(!closing){
+    const evidence=review?.linkedPages;
+    requireCheck(evidence?.project===pin&&typeof evidence.rehearsal==='string'&&
+      /^[a-f0-9]{64}$/.test(evidence.rehearsal)&&evidence.rehearsal!==pin&&
+      !Object.values(review).includes(evidence.rehearsal),'reviewed Git-linked Pages rehearsal');
+  }
+  // Keep space for the candidate, emergency closure and restoration. Closure
+  // itself does not require a new release review or recovery credential.
+  const reserve=closing?(afterClose?1:2):(review.baselinePages===active.id?3:2);
+  let latestSeen=false;
+  await deploymentHosts(get,dest,active,(row,count)=>{
+    requireCheck(count+reserve<=250,'Pages recovery capacity');
+    const stage=row.latest_stage;
+    const skipped=row.is_skipped===true&&stage?.name==='queued'&&stage.status==='idle';
+    const finished=row.is_skipped===false&&((stage?.name==='deploy'&&stage.status==='success')||
+      stage?.status==='failure'||stage?.status==='canceled');
+    requireCheck(skipped||finished,'pending Pages deployment');
+    if(row.id===active.id)requireCheck(finished&&row.environment==='production'&&
+      stage.name==='deploy'&&stage.status==='success'&&row.deployment_trigger?.type==='ad_hoc'&&
+      row.deployment_trigger.metadata?.branch===dest.branch&&row.deployment_trigger.metadata.commit_dirty===false&&
+      row.deployment_trigger.metadata?.commit_hash===active.deployment_trigger.metadata.commit_hash,
+      'serving Pages record');
+    if(count===1)latestSeen=row.id===project.latest_deployment?.id;
+  });
+  const end=await get(path);
+  const verified=checkProject(dest,end);
+  requireCheck(latestSeen&&end.latest_deployment?.id===project.latest_deployment.id&&
+    linkedPagesFingerprint(end)===pin&&verified.id===active.id&&verified.url===active.url&&
+    verified.deployment_trigger.metadata.commit_hash===active.deployment_trigger.metadata.commit_hash,
+    'Pages changed during inspection');
+  return verified;
+}
+
 export function compareBindings(settings,worker){
   const b=new Map(settings.bindings.map(item=>[item.name,item]));
   const expected=1+worker.d1_databases.length+worker.services.length+worker.r2_buckets.length+
@@ -135,7 +190,6 @@ export function checkProductionFallback(review,active,serving,settings,worker){
 
 export function controls(get,dest,review,worker,challenge=requireLogin){
   const script='/workers/scripts/'+dest.api;
-  const pages='/pages/projects/'+dest.project;
   const inspect=async()=>{
     requireCheck(/^[a-f0-9-]{36}$/.test(review.appId),'Access identifier');
     const app='/access/apps/'+review.appId;
@@ -144,8 +198,7 @@ export function controls(get,dest,review,worker,challenge=requireLogin){
     const policies=await get(app+'/policies');
     checkAccess(dest,review,current,policies,await get('/access/identity_providers/'+current.allowed_idps[0]));
     if(dest.target==='preview')await verifyStagingOperator(get,current,policies);
-    const project=await get(pages);
-    const active=checkProject(dest,project);
+    const active=await inspectPages(get,dest,review);
     const settings=await get(script+'/settings');
     const deployment=async()=>(await get(script+'/deployments')).deployments[0];
     const head=await deployment();
@@ -220,13 +273,12 @@ async function run(dir){
     '--commit-hash',revision,'--commit-dirty=false','--commit-message','Private workspace '+action]);
   if(action==='close'){
     // No old public build is eligible as a fallback, including on the first cutover.
-    const read=async()=>checkProject(dest,await get('/pages/projects/'+dest.project));
-    const prior=await read();
+    const prior=await inspectPages(get,dest,null,{closing:true});
     requireCheck(prior.id===environment.CLOSE_BASELINE,'exact maintenance target');
     const path=mkdtempSync(join(dir,'closed-'));
     writeClosedPackage(path);
     const output=upload(path);
-    const closed=await read();
+    const closed=await inspectPages(get,dest,null,{closing:true,afterClose:true});
     requireCheck(closed.id!==prior.id,'maintenance readback');
     checkPagesAck(dest,closed,output,revision);
     await requireLogin(dest.host,'/gateway/v1/session');
