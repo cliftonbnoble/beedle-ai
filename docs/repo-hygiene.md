@@ -2,6 +2,12 @@
 
 This repository keeps operational commands available, but generated artifacts and one-off experiments should not become permanent surface area by accident.
 
+## Private document inputs
+
+Keep `Found Documents/`, `import-batches/` and `recovery-bundles/` at the project root outside version control. Use synthetic fixtures when a test needs an input. Run `node --test tests/repo-hygiene-policy-source.test.mjs` from `apps/api` in a Git checkout before pushing. It checks the current index without printing private paths and uses a disposable repository to test the ignore rules.
+
+Git can still track ignored files through a forced add. If the index check fails, stop before pushing and review what was staged locally. The CI check can block a merge, but files already pushed to a branch have already reached GitHub.
+
 ## API Reports
 
 - `apps/api/reports/` is generated output and must stay ignored by git.
