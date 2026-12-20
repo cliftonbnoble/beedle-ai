@@ -66,6 +66,34 @@ test('each independent Git control is mandatory even when the new fingerprint is
   }
 });
 
+test('Pages can return null for a preview with no environment variables',()=>{
+  const {project,active}=fixture();
+  const {preview,production}=project.deployment_configs;
+  preview.env_vars=null;
+  assert.deepEqual(checkProject(live,project),active);
+  for(const value of [false,0,'',[],{OTHER:{type:'plain_text'}}]){
+    assert.throws(()=>checkProject(live,{...project,deployment_configs:{
+      preview:{...preview,env_vars:value},production}}),/preview isolation/);
+  }
+  for(const key of ['services','d1_databases','r2_buckets','future_binding']){
+    assert.throws(()=>checkProject(live,{...project,deployment_configs:{
+      preview:{...preview,[key]:null},production}}),/preview isolation/);
+  }
+  production.env_vars=null;
+  assert.throws(()=>checkProject(live,project),/private Pages bindings/);
+});
+
+test('native rollback serves the restored version even when a newer manual deployment is listed first',async()=>{
+  const {get,review,rows,active,project}=fixture();
+  const newer={...structuredClone(active),id:randomUUID(),url:'https://bb001122.'+live.root};
+  newer.deployment_trigger.metadata.commit_hash=sha('candidate').slice(0,40);
+  rows.splice(0,rows.length,newer,active);
+  project.latest_deployment=newer;
+  assert.deepEqual(await inspectPages(get,live,review),active);
+  rows.pop();
+  await assert.rejects(inspectPages(get,live,review),/active deployment in inventory/);
+});
+
 test('no implicit preview data access, services, keys or fail-open behavior',()=>{
   for(const key of ['env_vars','services','d1_databases','r2_buckets','kv_namespaces','durable_object_namespaces',
     'queues','ai_bindings','vectorize_bindings','unknown_future_binding']){

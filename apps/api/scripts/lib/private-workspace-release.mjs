@@ -108,7 +108,12 @@ function checkLinkedSource(dest,project){
     'compatibility_flags','build_image_major_version','usage_model','placement','wrangler_config_hash']);
   const emptyOrSetting=([key,value])=>options.has(key)||
     (value!==null&&typeof value==='object'&&!Object.keys(value).length);
-  requireCheck(preview?.fail_open===false&&Object.entries(preview).every(emptyOrSetting),'private Pages preview isolation');
+  // Git-linked Pages can return env_vars: null for an unconfigured preview.
+  // Keep other null bindings invalid and require the production secrets below.
+  const emptyPreview=([key,value])=>key==='env_vars'
+    ?value===null||(typeof value==='object'&&!Array.isArray(value)&&!Object.keys(value).length)
+    :emptyOrSetting([key,value]);
+  requireCheck(preview?.fail_open===false&&Object.entries(preview).every(emptyPreview),'private Pages preview isolation');
   requireCheck(production&&Object.entries(production).every(entry=>
     ['services','env_vars'].includes(entry[0])||emptyOrSetting(entry)),'private Pages production isolation');
   const active=project.canonical_deployment;
