@@ -73,6 +73,10 @@ export async function mapPartitions<T, R>(parts: readonly T[], run: (part: T) =>
   return results;
 }
 
+export function assertPartitionRevision(revision: number | null, expected: number): asserts revision is number {
+  if (!Number.isSafeInteger(revision) || revision !== expected) throw new RequestConflictError("The restored corpus changed. Reload after the release state is reconciled.");
+}
+
 // The first restoration release is immutable/read-only. Every partition epoch
 // must match its sealed release manifest; a changed partition fails closed even
 // when the coordinator's own epoch has not changed.
@@ -83,8 +87,8 @@ export async function assertCorpusPartitionRevisions(env: PartitionEnvironment):
     let revision: number | null;
     try { revision = await part.database.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").first<number>("revision"); }
     catch { throw new SearchIndexUnavailableError("Restored corpus revision is unavailable."); }
-    if (!Number.isSafeInteger(revision) || revision !== part.revision) throw new RequestConflictError("The restored corpus changed. Reload after the release state is reconciled.");
-    return revision!;
+    assertPartitionRevision(revision, part.revision);
+    return revision;
   });
   return revisions[0]!;
 }

@@ -9,7 +9,7 @@ import type { Env } from "../lib/types";
 import { SearchIndexUnavailableError } from "../lib/http";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
-import { prepareSentencePlan, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
+import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
 import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
 import { ftsQuote, requiredQuotedQuery, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
 import { andOfGroupsFtsQuery, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
@@ -352,8 +352,14 @@ export async function runSearchInternal(
       : "";
   let lexicalRows: ChunkRow[] = [];
   const literalSpanChunkTextByDocument = new Map<string, string>();
+  const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
+  const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
+  const supplement = !skipLexicalForVectorFirstIssueSearch && !required && literalQuotedSpans.length === 0 && hasIndexedTrigramTerm;
+  const readSubstrings = () => indexedLexicalSearch(env, where, params, indexedLexicalTerms,
+    recallConfig.lexicalSearchLimit, lexicalScopeDocumentIds, { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch });
+  let substringRows: ChunkRow[] | undefined;
   if (phraseFtsEligible) {
-    lexicalRows = await ftsSearch(
+    const phraseRead = ftsSearch(
       env,
       where,
       params,
@@ -362,6 +368,14 @@ export async function runSearchInternal(
       lexicalScopeDocumentIds,
       { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery: phraseFtsQuery }
     );
+    // For an unquoted sentence the two bounded reads use the same fixed
+    // document scope. Always merge phrase hits first, even if D1 returns the
+    // substrings earlier. Relaxed phrase tiers still depend on the exact read.
+    if (supplement && context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined) {
+      [lexicalRows, substringRows] = await Promise.all([phraseRead, readSubstrings()]);
+    } else {
+      lexicalRows = await phraseRead;
+    }
     logStage("phrase_fts_search", { enabled: searchFtsAvailable, rowCount: lexicalRows.length });
     // Remember the best all-spans-containing chunk per document NOW — later stages can promote a
     // different chunk of the same document (vector neighbor, decision-layer authority passage) as
@@ -492,10 +506,8 @@ export async function runSearchInternal(
     }
   }
   const phraseFtsRowCount = lexicalRows.length;
-  const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
-  const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
-  if(!skipLexicalForVectorFirstIssueSearch && literalQuotedSpans.length===0 && hasIndexedTrigramTerm) {
-    const indexedRows=await indexedLexicalSearch(env,where,params,indexedLexicalTerms,recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch});
+  if (supplement) {
+    const indexedRows = substringRows ?? await readSubstrings();
     const seen=new Set(lexicalRows.map(row=>row.chunkId));
     lexicalRows=[...lexicalRows,...indexedRows.filter(row=>!seen.has(row.chunkId))];
   } else if(!skipLexicalForVectorFirstIssueSearch && lexicalRows.length===0 && hasIndexedTrigramTerm) {
@@ -1645,6 +1657,22 @@ export async function runSearchInternal(
     .filter(([, layers]) => !isConclusionsLikeSectionLabel(layers.primaryAuthorityPassage?.sectionLabel || ""))
     .map(([documentId]) => documentId)
     .slice(0, decisionLayerFallbackLimit);
+  // Only plan both passes up front when all decisions fit the fallback window.
+  // Wider searches still choose the capped fact list after authority selection.
+  const prefetchLayers = context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && decisionLayerMap.size <= decisionLayerFallbackLimit;
+  if (prefetchLayers) {
+    const authorities = new Set(authorityFallbackDocumentIds);
+    const requests = [];
+    for (const [documentId, layers] of decisionLayerMap) {
+      const authority = authorities.has(documentId);
+      const facts = shouldRetrySupportingFactFallback(layers, context);
+      if (!authority && !facts) continue;
+      const row = decisionFirstByDecision.get(documentId)![0]!.row;
+      const role = authority && facts ? "both" : authority ? "authority" : "facts";
+      requests.push({ row, role } as const);
+    }
+    await prefetchDecisionLayerChunks(env, requests, where, params, decisionLayerChunkCache);
+  }
   if (authorityFallbackDocumentIds.length > 0) {
     const authorityFallbackRows = await fetchAuthorityChunksByDocumentIds(
       env,
@@ -1668,6 +1696,9 @@ export async function runSearchInternal(
       let supportingFactPassage = existing.supportingFactPassage;
       let supportingFactDebug = existing.supportingFactDebug;
       if (supportingFactPassage?.chunkId === primaryAuthorityPassage.chunkId) {
+        // Promotion can create a new fact request. Never satisfy it from an
+        // authority-only prefetch, even when a label matches both classifiers.
+        if (prefetchLayers && !shouldRetrySupportingFactFallback(existing, context)) decisionLayerChunkCache.delete(documentId);
         supportingFactPassage = undefined;
         supportingFactDebug = undefined;
       }

@@ -2,11 +2,13 @@ import type { SearchRequest } from '@beedle/shared';
 import type { Env } from '../lib/types';
 import type { SearchContext } from './search-types';
 import { SearchIndexUnavailableError } from '../lib/http';
-import { corpusPartitions, corpusPartitionIndex, mapPartitions } from './corpus-partitions';
-import { searchReadyEnvironment } from './search-readiness';
+import { assertPartitionRevision, corpusPartitions, corpusPartitionIndex, mapPartitions } from './corpus-partitions';
+import { readSearchReadiness, searchReadyEnvironment } from './search-readiness';
+import { buildSentencePlan, sentenceSeeds, type SentencePlan } from './search-sentence';
+import { combineVocabulary, vocabularyForms } from './search-vocabulary';
 import { runSearchInternal } from './search-pipeline';
 import { prepareSentencePlan } from './search-fts';
-import { searchSessionPolicy } from './search-sessions';
+import { searchCorpusRevision, searchSessionPolicy } from './search-sessions';
 import { buildSearchScope, requestedIndexCodeFilters } from './search-filter-policy';
 import { hasAnyExactIndexCodeCoverage } from './search-scope-repository';
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from './search-scoring';
@@ -142,15 +144,38 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const preferOlder=assistantTopic && assistantPreferOlder && !selected;
   const parts=layout.partitions.filter(part=>!selected||selected.has(part.index));
   const ready = new Map<number, Env>();
-  const checkReady = async (part: typeof parts[number]) => {
-    const child = await searchReadyEnvironment({...env,DB:part.database,CORPUS_PARTITIONS_JSON:undefined,
+  const local = (part: typeof parts[number]) => ({...env,DB:part.database,CORPUS_PARTITIONS_JSON:undefined,
       CORPUS_COORDINATOR_DB:undefined,CORPUS_LOCAL_PARTITION:part.index});
+  const checkReady = async (part: typeof parts[number]) => {
+    const child = await searchReadyEnvironment(local(part));
     ready.set(part.index,child);
     return child;
   };
   // The legacy soft index-code fallback is a corpus-wide decision, never a
   // separate fallback in partitions that happen not to contain that code.
   const codes = requestedIndexCodeFilters(input.filters);
+  const keyword = !assistantTopic && (!input.queryType || input.queryType === 'keyword');
+  const sample = parts.filter(part => part.publishedDocuments > 0).slice(0, 3);
+  const seeds = keyword && kind === 'search' && !selected && !codes.length ? sentenceSeeds(input.query) : [];
+  let revision:number;
+  let preparedSentence:SentencePlan|undefined;
+  if (seeds.length) {
+    // This path always visits the whole layout. Read each sealed revision,
+    // readiness state and optional vocabulary in one trip before discovery.
+    // A document filter must still check revisions outside the requested set.
+    const forms = env.SEARCH_CAPABILITIES?.vocabulary === false ? undefined : vocabularyForms(seeds);
+    const samples = await mapPartitions(parts, async part => {
+      const sampled = sample.includes(part);
+      const state = await readSearchReadiness(local(part),sampled ? forms : undefined);
+      assertPartitionRevision(state.revision,part.revision);
+      ready.set(part.index,state.child);
+      return sampled ? [state.vocabulary] : [];
+    });
+    revision = layout.partitions[0]!.revision;
+    preparedSentence = buildSentencePlan(seeds,combineVocabulary(samples.flat()));
+  } else {
+    revision = await searchCorpusRevision(env);
+  }
   const prepared = codes.length ? await mapPartitions(parts,checkReady) : [];
   let exactCoverage = codes.length>0;
   for(const code of codes){
@@ -166,11 +191,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const topical=assistantTopic && !selected ? assistantTopicTerms(input.query) : [];
   const rawDiscoveryTerms=meaningfulDiscoveryTerms(input.query);
   const hasNonStopwordToken=tokenize(input.query).some(term=>!STOPWORD_TOKENS.has(term));
-  const keyword = !assistantTopic && (!input.queryType || input.queryType === 'keyword');
   const required = keyword || (!assistantTopic && input.queryType === "exact_phrase")
     ? requiredQuotedQuery(input.query) : undefined;
   if(!hasNonStopwordToken && !required && !wholeQueryQuotedSpans(input.query).length) {
-    return {snapshots:[],results:[]};
+    return {snapshots:[],results:[],revision};
   }
   const comparingOutcomes=topical.length > 0 && /\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?)\b/i.test(input.query)
     && /\b(?:den(?:y|ies|ied|ying)|dismiss(?:es|ed|ing)?)\b/i.test(input.query);
@@ -187,7 +211,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Hash routing makes a fixed sample representative. All shards, including
   // those outside the sample, receive the exact same weights and word forms.
   const sentence = keyword && !quoted
-    ? await prepareSentencePlan(env, input.query, parts.filter(part => part.publishedDocuments > 0).slice(0, 3).map(part => part.database))
+    ? preparedSentence ?? await prepareSentencePlan(env, input.query, sample.map(part => part.database))
     : undefined;
   const publicTopicTerms=!assistantTopic && !selected && (quoted || rawDiscoveryTerms.length >= 2)
     ? rawDiscoveryTerms : [];
@@ -301,5 +325,5 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const preserveLowSignalOrder=input.queryType==='citation_lookup'
     || input.queryType==='party_name'
     || /appearance|appearances|caption|questions presented|parties/i.test(input.query);
-  return {snapshots,results:mergePartitionSearchResults(snapshots,preference,{preserveLowSignalOrder})};
+  return {snapshots,results:mergePartitionSearchResults(snapshots,preference,{preserveLowSignalOrder}),revision};
 }

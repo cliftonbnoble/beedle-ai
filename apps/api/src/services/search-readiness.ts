@@ -1,5 +1,6 @@
 import type { Env, DatabaseEnv } from '../lib/types';
 import { SearchIndexUnavailableError } from '../lib/http';
+import { sentenceVocabularySql, type VocabularyRow } from './search-vocabulary';
 export const searchSchemaVersion=28;
 export const requiredSearchObjects=[
  'documents','document_sections','section_paragraphs','document_chunks','retrieval_search_chunks','document_reference_links','legal_catalog_state','vector_lifecycle_epoch','vector_lifecycle_dirty',
@@ -49,20 +50,39 @@ export async function inspectSearchReadiness(env:DatabaseEnv){
 
  return {ready,reason:ready?null:'maintenance_required',schemaVersion:state?.schemaVersion||0,missing,...state};
 }
-export async function searchReadyEnvironment(env:Env):Promise<Env>{
- try{
-  // Check the required object types and builder state in the same D1 read.
-  // The inspection endpoint still lists individual missing objects.
-  const row=await env.DB.prepare(`SELECT state.*,
+type ReadyRow = SearchState & {schemaObjects:string; revision:number|null} & Partial<VocabularyRow>;
+function readReadyRow(env:Env,forms?:string) {
+  return env.DB.prepare(`SELECT state.*,
+    ${env.CORPUS_LOCAL_PARTITION === undefined ? 'NULL' : '(SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)'} AS revision,
     (SELECT json_group_array(json_object('name',name,'type',type)) FROM (${searchObjectsSql})) AS schemaObjects
-    FROM (SELECT 1) LEFT JOIN (${searchStateSql}) state ON 1=1`)
-   .bind(searchObjectNames).first<SearchState&{schemaObjects:string}>();
+    ${forms ? ', sample.passages, sample.frequencies' : ''}
+    FROM (SELECT 1) LEFT JOIN (${searchStateSql}) state ON 1=1
+    ${forms ? `CROSS JOIN (${sentenceVocabularySql}) sample` : ''}`)
+   .bind(searchObjectNames,...(forms ? [forms] : [])).first<ReadyRow>();
+}
+
+export async function readSearchReadiness(env:Env,forms?:string){
+ try{
+  // A vocabulary failure may drop term weighting, never a mandatory check.
+  let row:ReadyRow|null;
+  try { row=await readReadyRow(env,forms); }
+  catch(error) {
+    if(!forms)throw error;
+    env.SEARCH_WORK_BUDGET?.assertAvailable();
+    row=await readReadyRow(env);
+  }
   if(!row||missingSearchObjects(JSON.parse(row.schemaObjects)).length)throw new SearchIndexUnavailableError('Search schema is incomplete. Complete migrations before serving search.');
   if(!searchStateIsReady(row))throw new SearchIndexUnavailableError('Search index maintenance is incomplete. Complete the bounded builders before serving search.');
-  return {...env,SEARCH_CAPABILITIES:{schemaVersion:row.schemaVersion,fts:true,vocabulary:true}};
+  const vocabulary = row.passages !== undefined && row.frequencies !== undefined
+    ? {passages:row.passages,frequencies:row.frequencies} : null;
+  const child:Env={...env,SEARCH_CAPABILITIES:{schemaVersion:row.schemaVersion,fts:true,vocabulary:true}};
+  return {child,revision:row.revision,vocabulary};
  }catch(error){
   if(error instanceof SearchIndexUnavailableError)throw error;
   env.SEARCH_WORK_BUDGET?.assertAvailable();
   throw new SearchIndexUnavailableError(isSearchSchemaError(error)?'Search schema is incomplete. Complete migrations before serving search.':'Search readiness is temporarily unavailable. Please retry.');
  }
+}
+export async function searchReadyEnvironment(env:Env):Promise<Env>{
+ return (await readSearchReadiness(env)).child;
 }

@@ -1,4 +1,5 @@
 import { buildSentencePlan, sentenceSeeds } from "./search-sentence";
+import { combineVocabulary, sentenceVocabularySql, vocabularyForms, type VocabularyRow } from "./search-vocabulary";
 import {operationalReason} from "../lib/telemetry";
 import { isSearchSchemaError } from "./search-readiness";
 import { SearchIndexUnavailableError } from "../lib/http";
@@ -53,31 +54,17 @@ import type { ChunkRow, SearchContext } from "./search-types";
 // Empty/error identity remains distinct; no request failure mutates isolate state.
 export const FTS_SEARCH_ERROR_RESULT: ChunkRow[] = [];
 const maxSqliteIdBatchSize = 30;
-// COUNT(*) on the compact FTS docsize B-tree uses SQLite's Count opcode.
-// One bound JSON array and one row per database, independent of query length.
 export async function prepareSentencePlan(env: Env, query: string, databases: Env["DB"][] = [env.DB]) {
   const required = requiredQuotedQuery(query);
   if (required?.whole) return;
   const seeds = sentenceSeeds(required?.unquoted ?? query, Boolean(required));
   if (!seeds.length) return;
   if (env.SEARCH_CAPABILITIES?.vocabulary === false || !databases.length) return buildSentencePlan(seeds);
-  const forms = JSON.stringify(uniq(seeds.flatMap(seed => seed.forms)));
+  const forms = vocabularyForms(seeds);
   try {
-    const rows = await Promise.all(databases.map(db => db.prepare(`
-      SELECT (SELECT count(*) FROM search_chunks_fts_docsize) AS passages,
-             json_group_object(term, doc) AS frequencies
-      FROM search_chunks_fts_vocab WHERE term IN (SELECT value FROM json_each(?))`)
-      .bind(forms).first<{ passages: number; frequencies: string }>()));
-    const counts = new Map<string, number>();
-    let passages = 0;
-    for (const row of rows) {
-      if (!row || !Number.isSafeInteger(row.passages)) return buildSentencePlan(seeds);
-      passages += row.passages;
-      for (const [term, count] of Object.entries<number>(JSON.parse(row.frequencies))) {
-        counts.set(term, (counts.get(term) ?? 0) + count);
-      }
-    }
-    return buildSentencePlan(seeds, passages ? { passages, counts } : undefined);
+    const rows = await Promise.all(databases.map(db => db.prepare(sentenceVocabularySql)
+      .bind(forms).first<VocabularyRow>()));
+    return buildSentencePlan(seeds, combineVocabulary(rows));
   } catch {
     // Never swallow cancellation or a work limit. Required schema and readiness
     // are checked separately for each partition, including the sampled ones.
@@ -996,6 +983,63 @@ export async function fetchChunksByDocumentIds(
     } catch (error) {
       if (isRetryableSearchError(error)) return [];
       throw error;
+    }
+  }
+}
+
+type PassageFields = Pick<ChunkRow,
+  "documentId" | "documentRevision" | "retrievalRevision" | "isTrustedTier" | "chunkId" |
+  "sectionLabel" | "paragraphAnchor" | "citationAnchor" | "chunkText" | "createdAt">;
+
+// On sealed partitions every admitted decision already has a full matched row.
+// Read the needed sections together, with the original publication/filter scope.
+// Only document metadata can be shared across passages, never ranks or anchors.
+export async function prefetchDecisionLayerChunks(
+  env: Env,
+  requests: Array<{ row: ChunkRow; role: "authority" | "facts" | "both" }>,
+  where: string,
+  params: Array<string | number>,
+  cache: Map<string, ChunkRow[]>
+): Promise<void> {
+  if (!requests.length) return;
+  const sections = (column: string) =>
+    `((d.role != 'facts'${decisionLayerSectionLabelClause(column, "authority")})
+      OR (d.role != 'authority'${decisionLayerSectionLabelClause(column, "facts")}))`;
+  // Drive both indexed chunk lookups from the same small list. Materializing
+  // it also evaluates trust and the scope binds just once per decision.
+  const sql = `WITH selected AS MATERIALIZED (
+      SELECT d.id AS documentId, d.document_revision AS documentRevision,
+        d.retrieval_revision AS retrievalRevision, ${trustLabelSql()} AS isTrustedTier, ids.value AS role
+      FROM json_each(?) AS ids CROSS JOIN documents d
+      ${where} AND d.id = ids.key
+    )
+    SELECT d.documentId, d.documentRevision, d.retrievalRevision, d.isTrustedTier,
+      c.id AS chunkId, c.section_label AS sectionLabel, c.paragraph_anchor AS paragraphAnchor,
+      c.citation_anchor AS citationAnchor, c.chunk_text AS chunkText, c.created_at AS createdAt
+    FROM selected d CROSS JOIN document_chunks c
+    WHERE c.document_id = d.documentId AND ${sections("c.section_label")}
+    UNION ALL
+    SELECT d.documentId, d.documentRevision, d.retrievalRevision, d.isTrustedTier,
+      rs.chunk_id, rs.section_label, rs.paragraph_anchor, rs.citation_anchor, rs.chunk_text, rs.created_at
+    FROM selected d CROSS JOIN retrieval_search_chunks rs
+    WHERE rs.document_id = d.documentId AND rs.active = 1 AND ${sections("rs.section_label")}`;
+  for (let index = 0; index < requests.length; index += maxSqliteIdBatchSize) {
+    const batch = requests.slice(index, index + maxSqliteIdBatchSize);
+    const sources = new Map(batch.map(({ row }) => [row.documentId, row]));
+    const roles = Object.fromEntries(batch.map(({ row, role }) => [row.documentId, role]));
+    const { results } = await env.DB.prepare(sql).bind(JSON.stringify(roles), ...params).all<PassageFields>();
+    for (const id of sources.keys()) cache.set(id, []);
+    for (const passage of results) {
+      const source = sources.get(passage.documentId);
+      if (!source || source.documentRevision !== passage.documentRevision || source.retrievalRevision !== passage.retrievalRevision) {
+        throw new SearchIndexUnavailableError("The search corpus changed. Please retry.");
+      }
+      const { title, citation, authorName, decisionDate, fileType, sourceFileRef, sourceLink,
+        indexCodesJson, rulesSectionsJson, ordinanceSectionsJson } = source;
+      cache.get(passage.documentId)!.push({
+        ...passage, title, citation, authorName, decisionDate, fileType, sourceFileRef, sourceLink,
+        indexCodesJson, rulesSectionsJson, ordinanceSectionsJson
+      });
     }
   }
 }
