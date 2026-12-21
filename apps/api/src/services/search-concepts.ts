@@ -14,6 +14,7 @@ import {
   memoizedForText,
   normalize,
   normalizeWhitespace,
+  possibleWordMatch,
   STOPWORD_TOKENS,
   tokenize,
   uniq,
@@ -320,11 +321,12 @@ function measurePhraseConceptCoverage(groups: string[][], normalizedQuery: strin
   const exactPhrase = Boolean(normalizedQuery && containsWholeWord(normalizedText, normalizedQuery, {
     normalizedText: normalizedText.replace(/ {2,}/g, " ")
   }));
+  const possible = possibleWordMatch(normalizedText);
   const matchedPositions = groups
     .map((group) => {
       let bestIndex = -1;
       for (const normalizedVariant of group) {
-        if (!normalizedVariant) continue;
+        if (!normalizedVariant || !possible(normalizedVariant)) continue;
         const index = wholePhraseIndexInNormalizedText(normalizedText, normalizedVariant);
         if (index >= 0 && (bestIndex < 0 || index < bestIndex)) bestIndex = index;
       }

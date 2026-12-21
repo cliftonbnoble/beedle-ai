@@ -1213,12 +1213,24 @@ export function isMissingDocumentFacetTableError(error: unknown): boolean {
 }
 
 
+// Multiple scoring rules inspect the same heading on consecutive calls.
+// Keep a bounded set of short labels, never passage text.
+const normalizedLabels = new Map<string, string>();
 export function normalizeChunkTypeLabel(value: string): string {
-  return String(value || "")
+  const raw = String(value || "");
+  if (!raw) return "";
+  const cached = normalizedLabels.get(raw);
+  if (cached !== undefined) return cached;
+  const normalized = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
+  if (raw.length <= 96) {
+    if (normalizedLabels.size >= 128) normalizedLabels.clear();
+    normalizedLabels.set(raw, normalized);
+  }
+  return normalized;
 }
 
 

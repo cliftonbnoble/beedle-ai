@@ -263,9 +263,15 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const preferredJoin=preferred ? 'LEFT JOIN preferred_ids AS p ON p.documentId=d.id' : '';
   const discoverySource=preferred ? 'scoped_documents d' : 'documents d';
   const discoveryScope=preferred ? 'WHERE 1' : scope.where;
+  // Defer the broad OR lookup when a shard alone supplies at least twice
+  // its share of the global pool. This only schedules the lookup. A sparse
+  // or uneven distribution still gets every missing fallback row below.
+  const deferAt = plainSentence && match
+    ? Math.min(perShardLimit, Math.ceil(2 * candidateLimit / parts.length))
+    : perShardLimit;
   const matches = preferred && !quoted
     ? `CASE WHEN p.documentId IS NOT NULL THEN 1
-        WHEN (SELECT count(*) FROM preferred_ids) < ${perShardLimit} THEN (${matchingDocuments}) ELSE 0 END`
+        WHEN (SELECT count(*) FROM preferred_ids) < ${deferAt} THEN (${matchingDocuments}) ELSE 0 END`
     : `${preferred?'p.documentId IS NOT NULL OR ':''}${matchingDocuments}`;
   const requirePreferred = 'AND p.documentId IS NOT NULL';
   const text=required?.citation ? 'AND (p.documentId IS NOT NULL OR d.citation = ? COLLATE NOCASE)'
@@ -299,6 +305,27 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     }
     return rows.map(row=>({...row,partition:part.index}));
   });
+  if (deferAt < perShardLimit && preferredCount < candidateLimit) {
+    // All preferred rows precede all broad hits. Fill only the free slots
+    // on deferred shards, keeping the original scope, date and ID ordering.
+    const pending = groups.filter(rows => rows.length >= deferAt && rows.length < perShardLimit
+      && rows.every(row => row.lane != null));
+    await mapPartitions(pending, async rows => {
+      const partition = rows[0]!.partition;
+      const child = ready.get(partition)!;
+      const fallback = await child.DB.prepare(`SELECT d.id AS documentId, COALESCE(d.decision_date,'') AS decisionDate
+        FROM documents d ${scope.where}
+        AND d.id NOT IN (SELECT value FROM json_each(?)) AND (${matchingDocuments})
+        ORDER BY ${dateOrder},d.id LIMIT ?`)
+        .bind(...scope.params, JSON.stringify(rows.map(row => row.documentId)), match, match, perShardLimit - rows.length)
+        .all<{documentId:string;decisionDate:string}>();
+      for (const row of fallback.results) {
+        if (await corpusPartitionIndex(row.documentId) !== partition)
+          throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
+        rows.push({...row, partition, topicalRank:null, lane:null});
+      }
+    });
+  }
   const rows = groups.flat();
   const compareDates = (a:typeof rows[number],b:typeof rows[number]) => b.decisionDate.localeCompare(a.decisionDate);
   const compareTopical = (a:typeof rows[number],b:typeof rows[number]) =>

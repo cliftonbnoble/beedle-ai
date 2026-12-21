@@ -1418,10 +1418,15 @@ export async function runSearchInternal(
   // measurably let layer-boosted topical docs displace phrase-containing docs (eval-caught).
   const decisionScopeAdmissionLimit =
     queryType === "exact_phrase" ? recallConfig.decisionScopeDocumentLimit : recallConfig.decisionScopeDocumentLimit * 3;
-  const topDecisionIds = uniq(orderDecisionFirst(reranked, context).map((candidate) => candidate.row.documentId)).slice(
-    0,
-    decisionScopeAdmissionLimit
-  );
+  // A partitioned sentence search uses these IDs only for membership in the
+  // merged rows below. If every decision fits, the preliminary order cannot
+  // affect admission. The two ranking passes with decision evidence still run.
+  const sentenceIds = context.sentence && queryType === "keyword" && env.CORPUS_LOCAL_PARTITION !== undefined
+    ? uniq(reranked.map(candidate => candidate.row.documentId))
+    : undefined;
+  const topDecisionIds = sentenceIds && sentenceIds.length <= decisionScopeAdmissionLimit
+    ? sentenceIds
+    : uniq(orderDecisionFirst(reranked, context).map(candidate => candidate.row.documentId)).slice(0, decisionScopeAdmissionLimit);
   const issueSpecificSeedDecisionIds =
     issueSpecificScopeRequired && lexicalScopeDocumentIds.length > 0
       ? lexicalScopeDocumentIds.slice(0, Math.max(recallConfig.decisionScopeDocumentLimit, pageWindow * 2))

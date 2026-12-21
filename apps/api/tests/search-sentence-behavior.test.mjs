@@ -201,9 +201,63 @@ test("a long full match survives a shard crowded with short partial matches", as
   assert.ok(ranked.total > 1 && ranked.total <= 40);
 });
 
+test("an uneven sentence search fills a partial partition with scoped fallback hits in date and ID order", async t => {
+  const f = await createPartitionFixture({ passageFor: () => "Unrelated testimony." });
+  t.after(() => f.close());
+  const shard = f.stores[17];
+  const ids = [];
+  for (let n = 0; ids.length < 47; n++) {
+    const id = "uneven-" + n;
+    if (await corpusPartitionIndex(id) === 17) ids.push(id);
+  }
+  const strong = ids.slice(0, 14);
+  const weak = ids.slice(14).sort();
+  await corpus(t, Object.fromEntries(ids.map(id => [id, strong.includes(id)
+    ? "Mold on the kitchen window." : "The tenant reported mold."])), shard);
+  const newest = weak.pop();
+  const excluded = weak.shift();
+  shard.sqlite.prepare("UPDATE documents SET decision_date = '2022-01-01'").run();
+  shard.sqlite.prepare("UPDATE documents SET decision_date = '2023-01-01' WHERE id = ?").run(newest);
+  shard.sqlite.prepare("UPDATE documents SET decision_date = '2024-01-01' WHERE id = ?").run(excluded);
+  // A changed decision date invalidates the published revision of the fixture.
+  shard.sqlite.exec("UPDATE documents SET searchable_at = 'now', published_revision = document_revision");
+  const manifest = JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+  for (const item of [manifest, manifest.partitions[17]]) {
+    item.documents += ids.length;
+    item.publishedDocuments += ids.length;
+  }
+  manifest.partitions[17].revision = shard.sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
+  f.env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
+
+  const { prepare } = shard.DB;
+  const reads = [];
+  let failure = false;
+  shard.DB.prepare = sql => {
+    const stmt = prepare(sql);
+    const initial = sql.includes("strict_hits");
+    if (!initial && !sql.includes("d.id NOT IN (SELECT value FROM json_each(?))")) return stmt;
+    const { all } = stmt;
+    stmt.all = async function () {
+      if (!initial && failure) throw Error("deferred lookup failed");
+      const result = await all.call(this);
+      reads.push(result.results.map(r => r.documentId));
+      return result;
+    };
+    return stmt;
+  };
+  const input = request("mold kitchen window");
+  input.filters.toDate = "2023-12-31";
+  await search(f.env, input, { session: false });
+  assert.deepEqual(reads.map(rows => rows.length), [14, 26]);
+  assert.deepEqual(reads[0].sort(), strong.sort());
+  assert.deepEqual(reads[1], [newest, ...weak.slice(0, 25)]);
+  failure = true;
+  await assert.rejects(search(f.env, input, { session: false }), /deferred lookup failed/);
+});
+
 test("a full candidate pool skips only weaker matches and still checks the last partition", async t => {
   const f = await createPartitionFixture({
-    passageFor: i => i === 31 ? "Mold kitchen window." : "Unrelated petition."
+    passageFor: i => i === 31 ? "Mold kitchen window." : i === 0 ? "Only mold." : "Unrelated petition."
   });
   t.after(() => f.close());
   // Even with five of the six workers still busy on early shards, at least
@@ -231,15 +285,19 @@ test("a full candidate pool skips only weaker matches and still checks the last 
   }
   f.env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
   const calls = [];
+  const broadReads = [];
   for (const [index, { DB }] of f.stores.entries()) {
     const prepare = DB.prepare;
     DB.prepare = sql => {
       const stmt = prepare(sql);
-      if (!sql.includes("strict_hits")) return stmt;
+      const deferred = sql.includes("d.id NOT IN (SELECT value FROM json_each(?))");
+      if (!sql.includes("strict_hits") && !deferred) return stmt;
       const all = stmt.all;
-      stmt.all = function () {
-        calls.push({ index, broad: sql.includes("search_metadata_substrings"), topical: this.args.at(-2) !== 0 });
-        return all.call(this);
+      stmt.all = async function () {
+        const reply = await all.call(this);
+        if (deferred || reply.results.some(row => row.lane == null)) broadReads.push(index);
+        if (!deferred) calls.push({ index, broad: sql.includes("search_metadata_substrings"), topical: this.args.at(-2) !== 0 });
+        return reply;
       };
       return stmt;
     };
@@ -250,8 +308,10 @@ test("a full candidate pool skips only weaker matches and still checks the last 
     ["mold missingterm otherabsent", true, true]
   ]) {
     calls.length = 0;
+    broadReads.length = 0;
     await search(f.env, request(query));
     assert.equal(calls.length, 32);
+    assert.equal(broadReads.includes(0), broad);
     assert.deepEqual(calls.find(call => call.index === 31), { index: 31, broad, topical });
   }
   const ranked = await search(f.env, request("mold kitchen window"));

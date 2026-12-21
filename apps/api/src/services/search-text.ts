@@ -218,6 +218,14 @@ export function wholeWordCountRegex(term: string): RegExp {
   return regex;
 }
 
+// Most expansions are absent. Rule out those literals before running the
+// case-insensitive boundary expressions. Keep the regex for other alphabets
+// and for callers that pass mixed-case text as a precomputed value.
+export function possibleWordMatch(text: string) {
+  const hasCapitals = /[A-Z]/.test(text);
+  return (term: string) => hasCapitals || /[^a-z0-9 ]/.test(term) || text.includes(term);
+}
+
 export function containsWholeWord(text: string, term: string, precomputed?: { normalizedText?: string }): boolean {
   const normalizedText = precomputed?.normalizedText ?? normalize(text);
   const normalizedTerm = normalize(term);
