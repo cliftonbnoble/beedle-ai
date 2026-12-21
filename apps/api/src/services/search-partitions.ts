@@ -228,21 +228,35 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     ? `CASE WHEN p.documentId IS NOT NULL THEN 1
         WHEN (SELECT count(*) FROM preferred_ids) < ${perShardLimit} THEN (${matchingDocuments}) ELSE 0 END`
     : `${preferred?'p.documentId IS NOT NULL OR ':''}${matchingDocuments}`;
-  const text=required ? 'AND p.documentId IS NOT NULL' : match ? `AND (${matches})` : '';
+  const requirePreferred = 'AND p.documentId IS NOT NULL';
+  const text=required ? requirePreferred : match ? `AND (${matches})` : '';
   const dateOrder=preferOlder
     ? "CASE WHEN d.decision_date IS NULL OR d.decision_date='' THEN 1 ELSE 0 END,d.decision_date"
     : "COALESCE(d.decision_date,'') DESC";
+  // For ordinary sentence searches the merge sorts by lane before any score
+  // or date. Once enough higher-priority documents have passed the shard
+  // limits, lower lanes on remaining shards cannot enter the candidate set.
+  // Always check every partition for ties and better hits in the winning lane.
+  let strictCount = 0;
+  let preferredCount = 0;
+  const prune = Boolean(strict && !required);
   // Combine readiness and discovery on the same shard when there is no global
   // index-code decision to make. Each completed shard frees a slot immediately.
   const groups = await mapPartitions(parts, async part => {
     const child = ready.get(part.index) ?? await checkReady(part);
+    const skipFallback = prune && preferredCount >= candidateLimit;
+    const topicalLimit = prune && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
     const rows=(await child.DB.prepare(`${preferredSelection} SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
       ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''} FROM ${discoverySource} ${preferredJoin}
-      ${discoveryScope} ${text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
-      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(preferred?[preferred,discoveryLimit*2]:[]),...(match?[match,match]:[]),perShardLimit)
+      ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
+      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(preferred?[preferred,topicalLimit]:[]),...(match && !skipFallback?[match,match]:[]),perShardLimit)
       .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null}>()).results;
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
+    if (prune) for (const row of rows) {
+      if (row.lane === 0) strictCount++;
+      if (row.lane != null) preferredCount++;
+    }
     return rows.map(row=>({...row,partition:part.index}));
   });
   const rows = groups.flat();
