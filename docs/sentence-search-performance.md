@@ -1,12 +1,12 @@
 # Why some sentence searches slowed down
 
-## Combined result against the preview revision
+## Combined result against the #42 baseline
 
-Most of the extra time after #41 went into choosing which decisions to rank. The largest measured saving came from removing redundant work in a separate substring lookup. The optimizations below are confined to the local branch `codex/sentence-search-performance`. They are separate from the API release.
+Most of the extra time after #41 went into choosing which decisions to rank. The largest measured saving came from removing redundant work in a separate substring lookup. The comparison uses the API code from `codex/sentence-search-performance` and the earlier preview revision `edd3f62`.
 
 I ran the original 26 synthetic searches twice per version over 32 read-only local snapshots covering 14,031 published decisions and 466,210 passages. I compared the combined optimizations with the file tree at `edd3f62`, which includes [#41](https://github.com/cliftonbnoble/beedle-ai/pull/41) and the exact citation fix in [#42](https://github.com/cliftonbnoble/beedle-ai/pull/42). Across 52 paired searches the experiment was faster in 43. It saved an average of 465 ms per search. All 4,565 ranked results in each pass and all first pages were identical, including order, scores, snippets and missing words. These measurements exclude the hosted service.
 
-| Local measurement | Preview revision | Experiment | Change |
+| Local measurement | #42 baseline | Optimized | Change |
 | --- | ---: | ---: | ---: |
 | Mean per search | 4.71 s | 4.24 s | -9.9% |
 | Median | 4.70 s | 4.07 s | -13.5% |
@@ -18,7 +18,7 @@ I ran the original 26 synthetic searches twice per version over 32 read-only loc
 | Rows returned | 353,376 | 349,821 | -1.0% |
 | Scoring operations | 539,094 | 539,094 | 0.0% |
 
-| Examples, two runs each | Preview mean | Experiment mean | Change |
+| Examples, two runs each | #42 mean | Optimized mean | Change |
 | --- | ---: | ---: | ---: |
 | Entry without notice | 8.23 s | 6.72 s | -18.4% |
 | Roommate moved out | 8.57 s | 6.32 s | -26.3% |
@@ -48,7 +48,7 @@ The largest initial slowdowns did not persist. The bathtub backup example still 
 
 ## Investigation history
 
-The comparisons below were run separately using the same paired measurement procedure as the combined result above. Compare the two versions within each experiment. Absolute clock times vary across runs.
+The comparisons below were run separately. Compare the two versions within each experiment. Absolute clock times vary across runs.
 
 ## Where the extra time went
 
@@ -117,7 +117,7 @@ Across eight slow and representative sentences, I tested the actual SQL from ten
 
 ## Verification
 
-The API behavior, source, phrase and queryability suites passed 1,209 tests on this local branch. One optional Assistant test lacked its separate fixture. Type checking and lint passed. All six retained preview searches also returned the expected decisions in a read-only replay restricted to the preview document membership. The protected release runs on the API from main. It excludes this performance experiment.
+The API behavior, source, phrase and queryability suites passed 1,209 tests locally. One optional Assistant test lacked its separate fixture. Type checking and lint passed. All six retained preview searches also returned the expected decisions in a read-only replay restricted to the preview document membership. The protected API preview workflow independently checks the release from main.
 
 ## Limits
 
