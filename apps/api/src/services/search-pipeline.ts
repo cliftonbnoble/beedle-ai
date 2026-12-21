@@ -13,7 +13,7 @@ import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, 
 import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
 import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
 import { ftsQuote, requiredQuotedQuery, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
-import { andOfGroupsFtsQuery, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
+import { andOfGroupsFtsQuery, missingRequiredWord, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBuyoutContext, hasBuyoutPressureContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasDivorceContext, hasHomeownersExemptionContext, hasMootContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPoopContext, hasRemoteWorkContext, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasUnlawfulDetainerContext } from "./search-query-classification";
 import { sanitizeDisplayJudgeName } from "./judges";
 import { effectiveSourceLink } from "./storage";
@@ -34,7 +34,7 @@ export async function runSearchInternal(
   parsed: SearchRequest,
   queryType: SearchContext["queryType"],
   includeDiagnostics: boolean,
-  internalOptions?: { spellCorrected?: boolean; sentence?: SentencePlan; assistantTopic?: boolean }
+  internalOptions?: { spellCorrected?: boolean; sentence?: SentencePlan; assistantTopic?: boolean; localCounts?: ReadonlyMap<string, number> }
 ) {
   env.SEARCH_WORK_BUDGET?.consume("pipelinePasses");
   const searchFtsAvailable=Boolean(env.SEARCH_CAPABILITIES?.fts);
@@ -359,24 +359,25 @@ export async function runSearchInternal(
   const readSubstrings = () => indexedLexicalSearch(env, where, params, indexedLexicalTerms,
     recallConfig.lexicalSearchLimit, lexicalScopeDocumentIds, { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch });
   let substringRows: ChunkRow[] | undefined;
-  if (phraseFtsEligible) {
-    const phraseRead = ftsSearch(
-      env,
-      where,
-      params,
-      effectiveQuery,
-      phraseFtsSearchLimit(recallConfig, pageWindow),
-      lexicalScopeDocumentIds,
-      { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery: phraseFtsQuery }
-    );
-    // For an unquoted sentence the two bounded reads use the same fixed
-    // document scope. Always merge phrase hits first, even if D1 returns the
-    // substrings earlier. Relaxed phrase tiers still depend on the exact read.
-    if (supplement && context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined) {
-      [lexicalRows, substringRows] = await Promise.all([phraseRead, readSubstrings()]);
-    } else {
-      lexicalRows = await phraseRead;
+  const localCounts = context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && !required && !literalQuotedSpans.length && !sectionReferenceQuery
+    ? internalOptions?.localCounts : undefined;
+  // Overlap substring recall with the first viable phrase tier. Each later
+  // tier still depends on the previous result, and phrase hits merge first.
+  const readPhrase = async (ftsQuery: string, limit: number) => {
+    const phraseRead = ftsSearch(env, where, params, effectiveQuery, limit, lexicalScopeDocumentIds,
+      { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery });
+    if (supplement && context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && !substringRows) {
+      const [phrases, substrings] = await Promise.all([phraseRead, readSubstrings()]);
+      substringRows = substrings;
+      return phrases;
     }
+    return phraseRead;
+  };
+  if (phraseFtsEligible) {
+    // Both the exact phrase and the AND of variant groups must be impossible.
+    // The independent substring channel can still find metadata or partial words.
+    const skipPhrase = missingRequiredWord(queryDerived.normalizedPhraseConceptGroups, localCounts, queryDerived.phraseTokens);
+    if (!skipPhrase) lexicalRows = await readPhrase(phraseFtsQuery, phraseFtsSearchLimit(recallConfig, pageWindow));
     logStage("phrase_fts_search", { enabled: searchFtsAvailable, rowCount: lexicalRows.length });
     // Remember the best all-spans-containing chunk per document NOW — later stages can promote a
     // different chunk of the same document (vector neighbor, decision-layer authority passage) as
@@ -429,10 +430,6 @@ export async function runSearchInternal(
     );
     logStage("keyword_fts_first_search", { enabled: searchFtsAvailable, rowCount: lexicalRows.length });
   }
-  // NS-37: real document frequencies (FTS row counts per token) for 3+-group queries. Feeds two
-  // consumers: rarity-first group ordering in the relaxed tiers below, and common-token pruning of
-  // the parity-fetch OR vocabulary further down. Empty map = fall back to prior behavior.
-  let parityDocFrequencies = new Map<string, number>();
   if (!skipLexicalForVectorFirstIssueSearch && lexicalRows.length === 0) {
     // NS-04/NS-07 (relaxed phrase tiers): queries whose full AND-across-concept-groups FTS query
     // matched nothing retry with only the 4, then 3, then 2 most selective groups — the constraint
@@ -445,10 +442,9 @@ export async function runSearchInternal(
     // fetch (measured 10-12s). Rarest-first ordering makes the k=2 tier the constraint core.
     if (queryType === "keyword" && phraseFtsEligible && searchFtsAvailable) {
       const ladderGroups = queryDerived.normalizedPhraseConceptGroups;
-      if (ladderGroups.length >= 3) {
-        parityDocFrequencies = await fetchFtsTokenDocFrequencies(env, ladderGroups.map((group) => group[0] ?? ""));
-      }
-      const docFrequencies = parityDocFrequencies;
+      const docFrequencies = localCounts ?? (ladderGroups.length >= 3
+        ? await fetchFtsTokenDocFrequencies(env, ladderGroups.map((group) => group[0] ?? ""))
+        : new Map<string, number>());
       const rarityRankedGroups =
         docFrequencies.size > 0
           ? ladderGroups
@@ -475,18 +471,11 @@ export async function runSearchInternal(
                   normalizedGroups: ladderGroups,
                   phraseTokens: queryDerived.phraseTokens
                 },
-                keepGroups
+                keepGroups,
+                localCounts
               );
         if (!relaxedFtsQuery) continue;
-        const tierRows = await ftsSearch(
-          env,
-          where,
-          params,
-          effectiveQuery,
-          recallConfig.lexicalSearchLimit,
-          lexicalScopeDocumentIds,
-          { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery: relaxedFtsQuery }
-        );
+        const tierRows = await readPhrase(relaxedFtsQuery, recallConfig.lexicalSearchLimit);
         // A tier only wins if its rows can survive the row guard — a relaxed AND that dropped the
         // guard-required group (the length proxy can prefer a corpus-ubiquitous token like
         // "decision" over the topical one) delivers rows the guard eliminates wholesale, which then
