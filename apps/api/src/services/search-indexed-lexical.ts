@@ -1,6 +1,6 @@
 import type { Env } from '../lib/types';
 import type { ChunkRow } from './search-types';
-import { RequestValidationError } from '../lib/http';
+import { RequestValidationError, SearchIndexUnavailableError } from '../lib/http';
 import { trustLabelSql } from './publication-policy';
 import { requireSubstringIndex } from './search-index-build';
 import { searchDocumentIdSetSql } from './search-filter-policy';
@@ -10,7 +10,8 @@ const quote=(value:string)=>'"'+value.replace(/"/g,'""')+'"';
 export async function indexedLexicalSearch(env:Env,where:string,params:Array<string|number>,terms:string[],limit:number,scopedDocumentIds:string[]=[],options:{allowActiveDocumentChunkSearch?:boolean;wholeWord?:boolean;metadataOnly?:boolean;includeParagraphEnd?:boolean}={}) {
   const supported=[...new Set(terms.filter(term=>Array.from(term).length>=3))];
   if(!supported.length)throw new RequestValidationError('Text search requires at least three characters; use structured filters for shorter identifiers');
-  await requireSubstringIndex(env);
+  const partitioned = env.CORPUS_LOCAL_PARTITION !== undefined;
+  if (!partitioned) await requireSubstringIndex(env);
   // This trigram OR only gathers row IDs in rowid order. A row containing
   // a full sentence already matches its shorter terms. Keep all terms for
   // scoring below. Removing any from a BM25 expression would change rank.
@@ -27,12 +28,22 @@ export async function indexedLexicalSearch(env:Env,where:string,params:Array<str
   // Numbered bindings reuse the scope in both independent indexed channels.
   let position=0;const numberedScope=postingScope.replace(/\?/g,()=>`?${++position}`);
   const matchPosition=++position;const primary=options.allowActiveDocumentChunkSearch?'1=1':`NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=d.id AND a.active=1)`;
-  const rows=await env.DB.prepare(`WITH
+  const lookup=`WITH
     body AS MATERIALIZED (SELECT m.row_id FROM search_body_substrings JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid JOIN documents d ON d.id=m.document_id ${numberedScope} AND search_body_substrings MATCH ?${matchPosition} AND ${options.metadataOnly?'0':'1'} AND ((m.source_kind='document' AND ${primary}) OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1))) ORDER BY search_body_substrings.rowid LIMIT ${substringRecallLimits.body}),
     metadata AS MATERIALIZED (SELECT d.id FROM search_metadata_substrings JOIN search_document_identity m ON m.row_id=search_metadata_substrings.rowid JOIN documents d ON d.id=m.document_id ${numberedScope} AND search_metadata_substrings MATCH ?${matchPosition} ORDER BY search_metadata_substrings.rowid LIMIT ${substringRecallLimits.metadataDocuments}),
     candidates AS (SELECT row_id FROM body UNION SELECT m.row_id FROM metadata JOIN search_body_identity m ON m.row_id IN (SELECT x.row_id FROM search_body_identity x WHERE x.document_id=metadata.id AND ((x.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=x.document_id AND a.active=1)) OR (x.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=x.chunk_id AND a.active=1))) ORDER BY x.row_id LIMIT ${substringRecallLimits.metadataChunksPerDocument}))
     SELECT m.chunk_id AS chunkId,d.id AS documentId,d.document_revision AS documentRevision,d.retrieval_revision AS retrievalRevision,d.title,d.citation,d.author_name AS authorName,d.decision_date AS decisionDate,d.file_type AS fileType,d.source_r2_key AS sourceFileRef,d.source_link AS sourceLink,d.index_codes_json AS indexCodesJson,d.rules_sections_json AS rulesSectionsJson,d.ordinance_sections_json AS ordinanceSectionsJson,COALESCE(c.section_label,r.section_label) AS sectionLabel,COALESCE(c.paragraph_anchor,r.paragraph_anchor) AS paragraphAnchor${options.includeParagraphEnd ? ",c.paragraph_anchor_end AS paragraphAnchorEnd" : ""},COALESCE(c.citation_anchor,r.citation_anchor) AS citationAnchor,COALESCE(c.chunk_text,r.chunk_text) AS chunkText,COALESCE(c.created_at,r.created_at) AS createdAt,${trustLabelSql()} AS isTrustedTier,d.searchable_at AS searchableAt,CASE WHEN m.source_kind='document' THEN c.chunk_order ELSE 999999 END AS orderRank
-    FROM candidates JOIN search_body_identity m USING(row_id) JOIN documents d ON d.id=m.document_id LEFT JOIN document_chunks c ON m.source_kind='document' AND c.id=m.chunk_id LEFT JOIN retrieval_search_chunks r ON m.source_kind='retrieval' AND r.chunk_id=m.chunk_id`).bind(...scopedParams,match).all<ChunkRow>();
+    FROM candidates JOIN search_body_identity m USING(row_id) JOIN documents d ON d.id=m.document_id LEFT JOIN document_chunks c ON m.source_kind='document' AND c.id=m.chunk_id LEFT JOIN retrieval_search_chunks r ON m.source_kind='retrieval' AND r.chunk_id=m.chunk_id`;
+  // Check the phase in the same snapshot as the hits. An absent or unfinished
+  // build yields a single null row even when the lookup has no matches.
+  const sql = partitioned ? `SELECT hit.* FROM
+    (SELECT (SELECT phase FROM search_index_build WHERE singleton=1) AS phase) build
+    LEFT JOIN (${lookup}) hit ON build.phase='ready'
+    WHERE hit.chunkId IS NOT NULL OR build.phase IS NOT 'ready'` : lookup;
+  const rows=await env.DB.prepare(sql).bind(...scopedParams,match).all<ChunkRow>();
+  if (partitioned && rows.results[0]?.chunkId === null) {
+    throw new SearchIndexUnavailableError('Search index backfill must complete before search is enabled');
+  }
   // Every term is tested against the same few fields of each row, so each field is folded once.
   const once=(prepare:(value:string)=>string)=>{const prepared=new Map<string,string>();return (value:string)=>{let result=prepared.get(value);if(result===undefined)prepared.set(value,result=prepare(value));return result;};};
   const fold=once(value=>value.replace(/[A-Z]/g,c=>c.toLowerCase()));

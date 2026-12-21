@@ -1,4 +1,5 @@
 import { buildSentencePlan, sentenceSeeds } from "./search-sentence";
+import { combineVocabulary, sentenceVocabularySql, vocabularyForms, type VocabularyRow } from "./search-vocabulary";
 import {operationalReason} from "../lib/telemetry";
 import { isSearchSchemaError } from "./search-readiness";
 import { SearchIndexUnavailableError } from "../lib/http";
@@ -53,31 +54,17 @@ import type { ChunkRow, SearchContext } from "./search-types";
 // Empty/error identity remains distinct; no request failure mutates isolate state.
 export const FTS_SEARCH_ERROR_RESULT: ChunkRow[] = [];
 const maxSqliteIdBatchSize = 30;
-// COUNT(*) on the compact FTS docsize B-tree uses SQLite's Count opcode.
-// One bound JSON array and one row per database, independent of query length.
 export async function prepareSentencePlan(env: Env, query: string, databases: Env["DB"][] = [env.DB]) {
   const required = requiredQuotedQuery(query);
   if (required?.whole) return;
   const seeds = sentenceSeeds(required?.unquoted ?? query, Boolean(required));
   if (!seeds.length) return;
   if (env.SEARCH_CAPABILITIES?.vocabulary === false || !databases.length) return buildSentencePlan(seeds);
-  const forms = JSON.stringify(uniq(seeds.flatMap(seed => seed.forms)));
+  const forms = vocabularyForms(seeds);
   try {
-    const rows = await Promise.all(databases.map(db => db.prepare(`
-      SELECT (SELECT count(*) FROM search_chunks_fts_docsize) AS passages,
-             json_group_object(term, doc) AS frequencies
-      FROM search_chunks_fts_vocab WHERE term IN (SELECT value FROM json_each(?))`)
-      .bind(forms).first<{ passages: number; frequencies: string }>()));
-    const counts = new Map<string, number>();
-    let passages = 0;
-    for (const row of rows) {
-      if (!row || !Number.isSafeInteger(row.passages)) return buildSentencePlan(seeds);
-      passages += row.passages;
-      for (const [term, count] of Object.entries<number>(JSON.parse(row.frequencies))) {
-        counts.set(term, (counts.get(term) ?? 0) + count);
-      }
-    }
-    return buildSentencePlan(seeds, passages ? { passages, counts } : undefined);
+    const rows = await Promise.all(databases.map(db => db.prepare(sentenceVocabularySql)
+      .bind(forms).first<VocabularyRow>()));
+    return buildSentencePlan(seeds, combineVocabulary(rows));
   } catch {
     // Never swallow cancellation or a work limit. Required schema and readiness
     // are checked separately for each partition, including the sampled ones.

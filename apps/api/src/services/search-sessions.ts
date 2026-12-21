@@ -91,14 +91,21 @@ async function boundedStreamBytes(stream: ReadableStream<Uint8Array>, limit: num
   return output;
 }
 
-async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>, kind: SessionKind) {
+// A partitioned first page can save hundreds of KB even below the hard cap.
+// Keep small pages cheap and fall back to plain JSON if compression costs space.
+const compressAboveBytes = 64 * 1024;
+async function serializeSnapshot(payload: Omit<Snapshot, 'query' | 'filters'>, kind: SessionKind, compressForTransfer: boolean) {
   const json = JSON.stringify(payload);
   const raw = encode.encode(json);
-  if (raw.byteLength <= searchSessionPolicy.maxBytes) {
-    return { json, bytes: raw.byteLength, scope: kind === 'browse' ? renewableBrowseScope : searchSessionPolicy.scope };
-  }
   if (raw.byteLength > searchSessionPolicy.maxExpandedBytes) throw snapshotTooLarge();
+  if (raw.byteLength > searchSessionPolicy.maxBytes) return gzipSnapshot(raw, kind);
+  const plain = { json, bytes: raw.byteLength, scope: kind === 'browse' ? renewableBrowseScope : searchSessionPolicy.scope };
+  if (!compressForTransfer || raw.byteLength <= compressAboveBytes) return plain;
+  const compressed = await gzipSnapshot(raw, kind).catch(() => null);
+  return compressed && compressed.bytes < plain.bytes ? compressed : plain;
+}
 
+async function gzipSnapshot(raw: Uint8Array, kind: SessionKind) {
   // The existing D1 column requires valid JSON. A quoted Base64 string adds
   // two quote bytes and four bytes per three compressed bytes.
   const gzipLimit = Math.floor((searchSessionPolicy.maxBytes - 2) / 4) * 3;
@@ -156,8 +163,11 @@ export async function searchCorpusRevision(env:DatabaseEnv & Pick<Env,'CORPUS_PA
   const value=await env.DB.prepare('SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1').first<number>('revision');
   if(!Number.isSafeInteger(value))throw new SearchIndexUnavailableError('Search corpus revision is unavailable');return value!;
 }
+function expiredSessionsStatement(env:Env,now:number) {
+  return env.DB.prepare('DELETE FROM search_sessions WHERE id IN (SELECT id FROM search_sessions WHERE expires_at<=? ORDER BY expires_at,id LIMIT 32)').bind(now);
+}
 export async function expireSearchSessions(env:Env,now=Date.now()) {
-  await env.DB.prepare('DELETE FROM search_sessions WHERE id IN (SELECT id FROM search_sessions WHERE expires_at<=? ORDER BY expires_at,id LIMIT 32)').bind(now).run();
+  await expiredSessionsStatement(env,now).run();
 }
 function cursorIdentity(row: Row, position: number, expiresAt?: number) {
   const identity = `${row.id}|${position}|${row.request_hash}|${row.corpus_revision}|${row.ranking_version}|${row.scope}`;
@@ -170,11 +180,12 @@ async function cursor(row: Row, position: number, expiresAt?: number) {
 }
 function expired():never{throw new RequestConflictError('This search has expired or the corpus changed. Run the search again.');}
 export async function createSearchSession(env:Env,input:Input,kind:SessionKind,snapshot:Snapshot,revision:number) {
-  await expireSearchSessions(env);
+  const partitionedSearch = kind === 'search' && Boolean(env.CORPUS_PARTITIONS_JSON);
+  if (!partitionedSearch) await expireSearchSessions(env);
   // Store public evidence and numeric diagnostics, without the raw query or filters.
   const {query:_query,filters:_filters,...payload}=snapshot;
   if (kind !== 'browse') payload.results = packMatches(payload.results, input.query);
-  const { json, bytes, scope } = await serializeSnapshot(payload, kind);
+  const { json, bytes, scope } = await serializeSnapshot(payload, kind, partitionedSearch);
   env.SEARCH_WORK_BUDGET?.assertAvailable();
   const now=Date.now();const secret=randomKey();const id=crypto.randomUUID();
   const row:Row={id,secret,request_hash:await hmac(secret,requestIdentity(input,kind,env)),scope,ranking_version:rankingVersionFor(env),corpus_revision:revision,payload_json:json,expires_at:now+(kind==='browse'?browseLifetime.maximumMs:searchSessionPolicy.ttlMs)};
@@ -185,8 +196,13 @@ export async function createSearchSession(env:Env,input:Input,kind:SessionKind,s
     FROM search_sessions WHERE scope IN (${browseScopes.map(()=>'?').join(',')})
   ) WHERE sessions < ? AND bytes+? <= ?)`:'';
   const capacityBindings=kind==='browse'?[...browseScopes,browseCapacity.sessions,bytes,browseCapacity.bytes]:[];
-  const inserted=await env.DB.prepare(`INSERT INTO search_sessions(id,secret,request_hash,scope,ranking_version,corpus_revision,payload_json,payload_bytes,created_at,expires_at)
-   SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)=? AND EXISTS(SELECT 1 FROM search_session_capacity WHERE singleton=1 AND reserved_count<? AND reserved_bytes+?<=?)${browseLimit} RETURNING id`).bind(id,secret,row.request_hash,row.scope,row.ranking_version,revision,json,bytes,now,row.expires_at,revision,searchSessionPolicy.totalSessions,bytes,searchSessionPolicy.totalBytes,...capacityBindings).first();
+  const insert=env.DB.prepare(`INSERT INTO search_sessions(id,secret,request_hash,scope,ranking_version,corpus_revision,payload_json,payload_bytes,created_at,expires_at)
+   SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)=? AND EXISTS(SELECT 1 FROM search_session_capacity WHERE singleton=1 AND reserved_count<? AND reserved_bytes+?<=?)${browseLimit} RETURNING id`).bind(id,secret,row.request_hash,row.scope,row.ranking_version,revision,json,bytes,now,row.expires_at,revision,searchSessionPolicy.totalSessions,bytes,searchSessionPolicy.totalBytes,...capacityBindings);
+  // D1 applies the bounded expiry and its capacity triggers before the guarded
+  // insert in the same transaction. The request budget still counts both.
+  const inserted = partitionedSearch
+    ? (await env.DB.batch<{id:string}>([expiredSessionsStatement(env,now),insert]))[1]?.results[0]
+    : await insert.first();
   if(!inserted){if(await searchCorpusRevision(env)!==revision)expired();throw new SearchIndexUnavailableError('Search pagination is temporarily at capacity. Please retry shortly.');}
   return row;
 }

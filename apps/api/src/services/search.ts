@@ -33,7 +33,7 @@ async function searchPage(original:Env,parsed:SearchRequest&{queryType?:SearchCo
   const env=partitioned?budgeted:await searchReadyEnvironment(budgeted);
   const schema=kind==="debug"?searchDebugResponseSchema:searchResponseSchema;
   if(parsed.cursor){const {row,snapshot,position}=await readSearchSession(env,parsed,kind);return schema.parse(await searchSnapshotPage(env,parsed,snapshot,position,row.corpus_revision,row));}
-  const revision=await searchCorpusRevision(env);
+  let revision:number;
   const normalized={...parsed,offset:0,limit:searchSessionPolicy.candidatePageSize};
   // Check publication through its document index before opening a corpus-wide
   // FTS candidate stream. Migration can leave millions of held passages behind.
@@ -41,9 +41,11 @@ async function searchPage(original:Env,parsed:SearchRequest&{queryType?:SearchCo
   let snapshot;
   if(partitioned){
     const combined=await runPartitionedSearch(env,normalized,kind,assistantTopic,assistantPreferOlder,assistantDisposition);
+    revision=combined.revision;
     snapshot={...emptySnapshot(env,normalized,kind),results:combined.results,total:combined.results.length,
       combinedFilterZeroHitRecoveryUsed:combined.snapshots.some(value=>'combinedFilterZeroHitRecoveryUsed' in value&&value.combinedFilterZeroHitRecoveryUsed)};
   }else{
+    revision=await searchCorpusRevision(env);
     const published=await env.DB.prepare(`SELECT 1 AS present FROM documents d WHERE ${searchPublicationSql(parsed)} LIMIT 1`).first();
     snapshot=published?await runSearchInternal(env,normalized,parsed.queryType||"keyword",kind==="debug", { assistantTopic }):emptySnapshot(env,normalized,kind);
   }
