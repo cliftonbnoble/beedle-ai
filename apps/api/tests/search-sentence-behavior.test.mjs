@@ -210,6 +210,46 @@ test("distant hits remain visible in a short passage preview", async t => {
 });
 
 
+test("a single quoted citation matches the entire visible identifier within the requested scope", async t => {
+  const f = await createPartitionFixture();
+  t.after(() => f.close());
+  // The fixture has Test-1 and Test-10 through Test-19. No body includes its citation.
+  for (const run of [search, browseSearch]) {
+    const input = request('“TEST-1”');
+    const found = await run(f.env, input);
+    assert.deepEqual(found.results.map(row => row.documentId), [f.ids[1]]);
+    assert.equal(found.results[0].citation, "Test-1");
+    const scoped = ids => run(f.env, { ...input, filters: { ...input.filters, documentIds: ids } });
+    assert.equal((await scoped([f.ids[1]])).total, 1);
+    assert.equal((await scoped([f.ids[10]])).total, 0);
+    for (const query of ['"Test-100"', '"Test 1"', '"Test-1" tenant', '"Test-1" "tenant"', '"Synthetic possession 1"']) {
+      assert.equal((await run(f.env, request(query))).total, 0);
+    }
+  }
+});
+
+test("quoted identifiers also retain literal passage matches and never invent a matching passage", async t => {
+  const { env } = await corpus(t, {
+    "A123456-order": "A decision on repairs.",
+    "A123456-order-copy": "Another decision on repairs.",
+    b: "The decision cited A123456-order on repairs.",
+    C123456: "A decision on rent.",
+    "rent-control": "An unrelated decision."
+  });
+  const query = '"A123456-order"';
+  const found = await searchDebug(env, { ...request(query), queryType: "keyword" });
+  assert.equal(found.query, query);
+  assert.equal(found.queryType, "exact_phrase");
+  assert.deepEqual(found.results.map(row => row.documentId).sort(), ["A123456-order", "b"]);
+  const citation = found.results.find(row => row.documentId === "A123456-order");
+  assert.equal(citation.queryMatch, undefined);
+  assert.doesNotMatch(citation.snippet, /A123456-order/i);
+  assert.match(found.results.find(row => row.documentId === "b").snippet, /A123456-order/i);
+  assert.equal((await search(env, request('"C123456"'))).total, 1);
+  assert.equal((await search(env, request('"rent-control"'))).total, 0);
+  assert.deepEqual((await search(env, request('"A123456-order" "repairs"'))).results.map(row => row.documentId), ["b"]);
+});
+
 test("fully quoted queries never relax to words in other passages, metadata or a spelling correction", async t => {
   const { env } = await corpus(t, {
     a: ["Mold was present.", "The kitchen window had a leak."],
