@@ -9,7 +9,7 @@ import type { Env } from "../lib/types";
 import { SearchIndexUnavailableError } from "../lib/http";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
-import { prepareSentencePlan, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
+import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
 import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
 import { ftsQuote, requiredQuotedQuery, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
 import { andOfGroupsFtsQuery, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
@@ -1645,6 +1645,22 @@ export async function runSearchInternal(
     .filter(([, layers]) => !isConclusionsLikeSectionLabel(layers.primaryAuthorityPassage?.sectionLabel || ""))
     .map(([documentId]) => documentId)
     .slice(0, decisionLayerFallbackLimit);
+  // Only plan both passes up front when all decisions fit the fallback window.
+  // Wider searches still choose the capped fact list after authority selection.
+  const prefetchLayers = context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && decisionLayerMap.size <= decisionLayerFallbackLimit;
+  if (prefetchLayers) {
+    const authorities = new Set(authorityFallbackDocumentIds);
+    const requests = [];
+    for (const [documentId, layers] of decisionLayerMap) {
+      const authority = authorities.has(documentId);
+      const facts = shouldRetrySupportingFactFallback(layers, context);
+      if (!authority && !facts) continue;
+      const row = decisionFirstByDecision.get(documentId)![0]!.row;
+      const role = authority && facts ? "both" : authority ? "authority" : "facts";
+      requests.push({ row, role } as const);
+    }
+    await prefetchDecisionLayerChunks(env, requests, where, params, decisionLayerChunkCache);
+  }
   if (authorityFallbackDocumentIds.length > 0) {
     const authorityFallbackRows = await fetchAuthorityChunksByDocumentIds(
       env,
@@ -1668,6 +1684,9 @@ export async function runSearchInternal(
       let supportingFactPassage = existing.supportingFactPassage;
       let supportingFactDebug = existing.supportingFactDebug;
       if (supportingFactPassage?.chunkId === primaryAuthorityPassage.chunkId) {
+        // Promotion can create a new fact request. Never satisfy it from an
+        // authority-only prefetch, even when a label matches both classifiers.
+        if (prefetchLayers && !shouldRetrySupportingFactFallback(existing, context)) decisionLayerChunkCache.delete(documentId);
         supportingFactPassage = undefined;
         supportingFactDebug = undefined;
       }

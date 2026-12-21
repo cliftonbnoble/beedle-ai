@@ -1748,12 +1748,14 @@ export function buildAdaptiveRecallConfig(parsed: SearchRequest, pageWindow: num
 // chunks are discarded by the JS classifiers today). The keyword set is a strict superset
 // of those classifiers, so the JS filtering that runs afterward returns identical rows.
 // Values are hardcoded (no user input) and safe to inline.
-const DECISION_LAYER_SECTION_LABEL_KEYWORDS = [
+const AUTHORITY_SECTION_LABEL_KEYWORDS = [
   "conclusion",
   "authority",
   "analysis",
   "reasoning",
-  "discussion",
+  "discussion"
+];
+const FACT_SECTION_LABEL_KEYWORDS = [
   "finding",
   "fact",
   "evidence",
@@ -1768,12 +1770,15 @@ const DECISION_LAYER_SECTION_LABEL_KEYWORDS = [
 const decisionLayerSectionLabelClauseCache = new Map<string, string>();
 
 
-export function decisionLayerSectionLabelClause(column: string): string {
-  const cached = decisionLayerSectionLabelClauseCache.get(column);
+export function decisionLayerSectionLabelClause(column: string, role: "authority" | "facts" | "both" = "both"): string {
+  const key = `${role}:${column}`;
+  const cached = decisionLayerSectionLabelClauseCache.get(key);
   if (cached) return cached;
-  const ors = DECISION_LAYER_SECTION_LABEL_KEYWORDS.map((keyword) => `lower(${column}) LIKE '%${keyword}%'`).join(" OR ");
+  const keywords = role === "authority" ? AUTHORITY_SECTION_LABEL_KEYWORDS
+    : role === "facts" ? FACT_SECTION_LABEL_KEYWORDS : [...AUTHORITY_SECTION_LABEL_KEYWORDS, ...FACT_SECTION_LABEL_KEYWORDS];
+  const ors = keywords.map((keyword) => `lower(${column}) LIKE '%${keyword}%'`).join(" OR ");
   const clause = ` AND (${ors})`;
-  decisionLayerSectionLabelClauseCache.set(column, clause);
+  decisionLayerSectionLabelClauseCache.set(key, clause);
   return clause;
 }
 
