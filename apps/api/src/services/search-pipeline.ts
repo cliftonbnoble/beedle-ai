@@ -352,8 +352,14 @@ export async function runSearchInternal(
       : "";
   let lexicalRows: ChunkRow[] = [];
   const literalSpanChunkTextByDocument = new Map<string, string>();
+  const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
+  const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
+  const supplement = !skipLexicalForVectorFirstIssueSearch && !required && literalQuotedSpans.length === 0 && hasIndexedTrigramTerm;
+  const readSubstrings = () => indexedLexicalSearch(env, where, params, indexedLexicalTerms,
+    recallConfig.lexicalSearchLimit, lexicalScopeDocumentIds, { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch });
+  let substringRows: ChunkRow[] | undefined;
   if (phraseFtsEligible) {
-    lexicalRows = await ftsSearch(
+    const phraseRead = ftsSearch(
       env,
       where,
       params,
@@ -362,6 +368,14 @@ export async function runSearchInternal(
       lexicalScopeDocumentIds,
       { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery: phraseFtsQuery }
     );
+    // For an unquoted sentence the two bounded reads use the same fixed
+    // document scope. Always merge phrase hits first, even if D1 returns the
+    // substrings earlier. Relaxed phrase tiers still depend on the exact read.
+    if (supplement && context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined) {
+      [lexicalRows, substringRows] = await Promise.all([phraseRead, readSubstrings()]);
+    } else {
+      lexicalRows = await phraseRead;
+    }
     logStage("phrase_fts_search", { enabled: searchFtsAvailable, rowCount: lexicalRows.length });
     // Remember the best all-spans-containing chunk per document NOW — later stages can promote a
     // different chunk of the same document (vector neighbor, decision-layer authority passage) as
@@ -492,10 +506,8 @@ export async function runSearchInternal(
     }
   }
   const phraseFtsRowCount = lexicalRows.length;
-  const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
-  const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
-  if(!skipLexicalForVectorFirstIssueSearch && literalQuotedSpans.length===0 && hasIndexedTrigramTerm) {
-    const indexedRows=await indexedLexicalSearch(env,where,params,indexedLexicalTerms,recallConfig.lexicalSearchLimit,lexicalScopeDocumentIds,{allowActiveDocumentChunkSearch:allowDocumentChunkLexicalSearch});
+  if (supplement) {
+    const indexedRows = substringRows ?? await readSubstrings();
     const seen=new Set(lexicalRows.map(row=>row.chunkId));
     lexicalRows=[...lexicalRows,...indexedRows.filter(row=>!seen.has(row.chunkId))];
   } else if(!skipLexicalForVectorFirstIssueSearch && lexicalRows.length===0 && hasIndexedTrigramTerm) {
