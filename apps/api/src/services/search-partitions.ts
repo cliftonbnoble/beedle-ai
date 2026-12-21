@@ -111,15 +111,19 @@ function cooccurringTerms(groups: string[][]) {
 
 // Both lanes use the same corpus filters and active generation predicate. A
 // literal word hit outranks a looser trigram hit regardless of their BM25 scales.
-function passageHits(index: 'search_chunks_fts' | 'search_body_substrings') {
-  return `SELECT d.id AS documentId,${index}.rank AS hitRank
+function passageHits(index: 'search_chunks_fts' | 'search_body_substrings', sentence: boolean) {
+  // These FTS5 tables use default BM25 weights. Naming the function lets
+  // SQLite apply the bounded sort after the joins instead of requesting an
+  // ordered stream of every hit from the virtual table.
+  const rank = sentence ? `bm25(${index})` : `${index}.rank`;
+  return `SELECT d.id AS documentId,${rank} AS hitRank
     FROM ${index}
     JOIN search_body_identity m ON m.row_id=${index}.rowid
     JOIN scoped_documents d ON d.id=m.document_id
     WHERE ${index} MATCH ?
     AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
       OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1)))
-    ORDER BY ${index}.rank LIMIT ?`;
+    ORDER BY ${rank} LIMIT ?`;
 }
 
 const matchingDocuments = `d.id IN (SELECT m.document_id FROM search_body_substrings
@@ -214,9 +218,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Rank co-occurring passages before the corpus-wide date-based cutoff.
   // Materializing the bounded FTS lane keeps the auxiliary rank inside its
   // MATCH cursor. The OR lane still admits metadata and looser body matches.
+  const plainSentence = Boolean(strict && !required);
   const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date FROM documents d ${scope.where}),
-    ${strict ? `strict_hits AS MATERIALIZED (${passageHits('search_chunks_fts')}),` : ''}
-    topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings')}),
+    ${strict ? `strict_hits AS MATERIALIZED (${passageHits('search_chunks_fts', plainSentence)}),` : ''}
+    topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence)}),
     preferred_ids AS MATERIALIZED (
       SELECT documentId, COALESCE(MIN(CASE WHEN lane=0 THEN hitRank END),MIN(hitRank)) AS topicalRank, MIN(lane) AS lane
       FROM (${strict ? 'SELECT *,0 AS lane FROM strict_hits UNION ALL ' : ''}
@@ -239,13 +244,12 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Always check every partition for ties and better hits in the winning lane.
   let strictCount = 0;
   let preferredCount = 0;
-  const prune = Boolean(strict && !required);
   // Combine readiness and discovery on the same shard when there is no global
   // index-code decision to make. Each completed shard frees a slot immediately.
   const groups = await mapPartitions(parts, async part => {
     const child = ready.get(part.index) ?? await checkReady(part);
-    const skipFallback = prune && preferredCount >= candidateLimit;
-    const topicalLimit = prune && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
+    const skipFallback = plainSentence && preferredCount >= candidateLimit;
+    const topicalLimit = plainSentence && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
     const rows=(await child.DB.prepare(`${preferredSelection} SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
       ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''} FROM ${discoverySource} ${preferredJoin}
       ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
@@ -253,7 +257,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
       .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null}>()).results;
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
-    if (prune) for (const row of rows) {
+    if (plainSentence) for (const row of rows) {
       if (row.lane === 0) strictCount++;
       if (row.lane != null) preferredCount++;
     }
