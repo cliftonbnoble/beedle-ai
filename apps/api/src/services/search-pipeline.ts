@@ -99,6 +99,7 @@ export async function runSearchInternal(
     sentence: internalOptions?.sentence ?? (queryType === "keyword" && !internalOptions?.assistantTopic && env.CORPUS_LOCAL_PARTITION === undefined
       ? await prepareSentencePlan(env, requestedQuery) : undefined),
     requiredPhrases: required?.patterns,
+    quotedCitation: required?.citation,
     workBudget: env.SEARCH_WORK_BUDGET,
     query: effectiveQuery,
     retrievalQuery,
@@ -369,13 +370,20 @@ export async function runSearchInternal(
     // results with parity/futility fetches whose rows match an OR vocabulary, not the literal AND
     // (measured: a judge-filtered quoted chain returned the judge's other decisions too).
     if (required) {
-      // A miss on a mandatory span cannot enter the relaxed, spell correction
-      // or metadata paths, even on a shard where no literal passage was found.
+      // A miss on a mandatory span cannot enter relaxed recall or spell correction.
       env.SEARCH_WORK_BUDGET?.assertAvailable();
       if (!searchFtsAvailable || lexicalRows === FTS_SEARCH_ERROR_RESULT) {
         throw new SearchIndexUnavailableError("Quoted search is temporarily unavailable.");
       }
       lexicalRows = lexicalRows.filter(row => rowMatchesQueryGuard(row, effectiveQuery, context));
+      if (required.citation) {
+        // Use the indexed metadata channel only for a whole citation. Retain
+        // any literal passage already found for the same decision.
+        const citations = await indexedLexicalSearch(env, where + " AND d.citation = ? COLLATE NOCASE",
+          [...params, required.citation], [required.citation], recallConfig.lexicalSearchLimit, [], { metadataOnly: true });
+        const withPassage = new Set(lexicalRows.map(row => row.documentId));
+        lexicalRows.push(...citations.filter(row => !withPassage.has(row.documentId)));
+      }
       if (!lexicalRows.length) {
         return emptySnapshot(env, { ...parsed, query: requestedQuery }, includeDiagnostics ? "debug" : "search");
       }
