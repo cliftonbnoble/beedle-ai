@@ -5,13 +5,14 @@ import { SearchIndexUnavailableError } from '../lib/http';
 import { corpusPartitions, corpusPartitionIndex, mapPartitions } from './corpus-partitions';
 import { searchReadyEnvironment } from './search-readiness';
 import { runSearchInternal } from './search-pipeline';
+import { prepareSentencePlan } from './search-fts';
 import { searchSessionPolicy } from './search-sessions';
 import { buildSearchScope, requestedIndexCodeFilters } from './search-filter-policy';
 import { hasAnyExactIndexCodeCoverage } from './search-scope-repository';
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from './search-scoring';
 import { MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, isLowSignalStructuralChunkType } from './search-evidence-policy';
 import { phraseConceptVariantsForToken } from './search-concepts';
-import { STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
+import { ftsQuote, requiredQuotedQuery, STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
 import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contract.mjs';
 
 export { mapPartitions } from './corpus-partitions';
@@ -97,12 +98,28 @@ function assistantTopicMatch(query:string, topicTerms:string[]) {
     return phrases.length <= 4 && phrases.every(phrase => phrase.length >= 3 && phrase.length <= 160)
       ? phrases.map(quoteSubstring).join(' AND ') : '';
   }
-  const concepts = topicTerms.slice(0,4).map(phraseConceptVariantsForToken)
-    .map(group => group.filter(term => Array.from(term).length >= 3).slice(0,4))
+  return cooccurringTerms(topicTerms.slice(0,4).map(phraseConceptVariantsForToken));
+}
+
+function cooccurringTerms(groups: string[][]) {
+  const concepts = groups.map(group => group.filter(term => Array.from(term).length >= 3).slice(0,4))
     .filter(group => group.length).map(group => `(${group.map(quoteSubstring).join(' OR ')})`);
   if (concepts.length === 1) return concepts[0]!;
   // Co-occurring concepts enter the bounded document pool before dates break ties.
   return concepts.slice(0,-1).map((concept,index) => `(${concept} AND (${concepts.slice(index+1).join(' OR ')}))`).join(' OR ');
+}
+
+// Both lanes use the same corpus filters and active generation predicate. A
+// literal word hit outranks a looser trigram hit regardless of their BM25 scales.
+function passageHits(index: 'search_chunks_fts' | 'search_body_substrings') {
+  return `SELECT d.id AS documentId,${index}.rank AS hitRank
+    FROM ${index}
+    JOIN search_body_identity m ON m.row_id=${index}.rowid
+    JOIN scoped_documents d ON d.id=m.document_id
+    WHERE ${index} MATCH ?
+    AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
+      OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1)))
+    ORDER BY ${index}.rank LIMIT ?`;
 }
 
 const matchingDocuments = `d.id IN (SELECT m.document_id FROM search_body_substrings
@@ -145,7 +162,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const topical=assistantTopic && !selected ? assistantTopicTerms(input.query) : [];
   const rawDiscoveryTerms=meaningfulDiscoveryTerms(input.query);
   const hasNonStopwordToken=tokenize(input.query).some(term=>!STOPWORD_TOKENS.has(term));
-  if(!hasNonStopwordToken && !wholeQueryQuotedSpans(input.query).length) {
+  const keyword = !assistantTopic && (!input.queryType || input.queryType === 'keyword');
+  const required = keyword || (!assistantTopic && input.queryType === "exact_phrase")
+    ? requiredQuotedQuery(input.query) : undefined;
+  if(!hasNonStopwordToken && !required && !wholeQueryQuotedSpans(input.query).length) {
     return {snapshots:[],results:[]};
   }
   const comparingOutcomes=topical.length > 0 && /\b(?:grant(?:s|ed|ing)?|award(?:s|ed|ing)?)\b/i.test(input.query)
@@ -159,20 +179,33 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Outcome terms alone are too common to identify the actual issue behind an
   // award, such as a broken service or requested repair.
   const issueTerms=assistantDisposition ? topical.filter(term=>!dispositionFramingTerms.has(term)) : discoveryTopics;
-  const quoted=Boolean(wholeQueryQuotedSpans(input.query).length);
-  const publicTopicTerms=!assistantTopic && !selected && (quoted || rawDiscoveryTerms.length >= 2) ? rawDiscoveryTerms : [];
-  const topicMatch=assistantTopic && !selected
+  const quoted = required?.whole ?? Boolean(wholeQueryQuotedSpans(input.query).length);
+  // Hash routing makes a fixed sample representative. All shards, including
+  // those outside the sample, receive the exact same weights and word forms.
+  const sentence = keyword && !quoted
+    ? await prepareSentencePlan(env, input.query, parts.filter(part => part.publishedDocuments > 0).slice(0, 3).map(part => part.database))
+    : undefined;
+  const publicTopicTerms=!assistantTopic && !selected && (quoted || rawDiscoveryTerms.length >= 2)
+    ? rawDiscoveryTerms : [];
+  const direct = sentence && !selected
+    ? sentence.discovery.map(term => term.exact.map(ftsQuote).filter(Boolean))
+      .filter(group => group.length).map(group => 'chunk_text : (' + group.join(' OR ') + ')').join(' AND ')
+    : '';
+  const strict = direct && required ? required.fts + ' AND ' + direct : direct;
+  const topicMatch = required ? required.fts : assistantTopic && !selected
     ? assistantTopicMatch(input.query,issueTerms.length ? issueTerms : topical)
-    : publicTopicTerms.length || (!assistantTopic && !selected && quoted)
-      ? assistantTopicMatch(input.query,publicTopicTerms)
-      : '';
+    : sentence && !selected
+      ? cooccurringTerms(sentence.discovery.map(term => [...term.exact, ...term.loose]))
+      : publicTopicTerms.length || (!assistantTopic && !selected && quoted)
+        ? assistantTopicMatch(input.query,publicTopicTerms)
+        : '';
   // Outcome wording improves recall here. The passage layer still checks
   // negation, the ruling actor, and whether the outcome addresses the issue.
   const outcomes=assistantDisposition ? dispositionTerms[assistantDisposition] : [];
   const preferred=topicMatch && outcomes.length
     ? `(${topicMatch}) AND (${outcomes.map(quoteSubstring).join(' OR ')})`
     : topicMatch;
-  const match=terms.map(quoteSubstring).join(' OR ');
+  const match = required ? '' : terms.map(quoteSubstring).join(' OR ');
   const discoveryLimit=searchSessionPolicy.maxResults;
   const perShardLimit=preferred ? 2*searchSessionPolicy.candidatePageSize : discoveryLimit;
   const candidateLimit=assistantTopic && preferred && !preferOlder && !quoted
@@ -182,16 +215,12 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Materializing the bounded FTS lane keeps the auxiliary rank inside its
   // MATCH cursor. The OR lane still admits metadata and looser body matches.
   const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date FROM documents d ${scope.where}),
-    topical_hits AS MATERIALIZED (
-    SELECT d.id AS documentId,search_body_substrings.rank AS topicalRank
-    FROM search_body_substrings
-    JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid
-    JOIN scoped_documents d ON d.id=m.document_id
-    WHERE search_body_substrings MATCH ?
-    AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
-      OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1)))
-    ORDER BY search_body_substrings.rank LIMIT ?),
-    preferred_ids AS MATERIALIZED (SELECT documentId,MIN(topicalRank) AS topicalRank FROM topical_hits GROUP BY documentId)` : '';
+    ${strict ? `strict_hits AS MATERIALIZED (${passageHits('search_chunks_fts')}),` : ''}
+    topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings')}),
+    preferred_ids AS MATERIALIZED (
+      SELECT documentId, COALESCE(MIN(CASE WHEN lane=0 THEN hitRank END),MIN(hitRank)) AS topicalRank, MIN(lane) AS lane
+      FROM (${strict ? 'SELECT *,0 AS lane FROM strict_hits UNION ALL ' : ''}
+        SELECT *,1 AS lane FROM topical_hits) GROUP BY documentId)` : '';
   const preferredJoin=preferred ? 'LEFT JOIN preferred_ids AS p ON p.documentId=d.id' : '';
   const discoverySource=preferred ? 'scoped_documents d' : 'documents d';
   const discoveryScope=preferred ? 'WHERE 1' : scope.where;
@@ -199,7 +228,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     ? `CASE WHEN p.documentId IS NOT NULL THEN 1
         WHEN (SELECT count(*) FROM preferred_ids) < ${perShardLimit} THEN (${matchingDocuments}) ELSE 0 END`
     : `${preferred?'p.documentId IS NOT NULL OR ':''}${matchingDocuments}`;
-  const text=match ? `AND (${matches})` : '';
+  const text=required ? 'AND p.documentId IS NOT NULL' : match ? `AND (${matches})` : '';
   const dateOrder=preferOlder
     ? "CASE WHEN d.decision_date IS NULL OR d.decision_date='' THEN 1 ELSE 0 END,d.decision_date"
     : "COALESCE(d.decision_date,'') DESC";
@@ -208,10 +237,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const groups = await mapPartitions(parts, async part => {
     const child = ready.get(part.index) ?? await checkReady(part);
     const rows=(await child.DB.prepare(`${preferredSelection} SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
-      ${preferred?',p.topicalRank AS topicalRank':''} FROM ${discoverySource} ${preferredJoin}
-      ${discoveryScope} ${text} ORDER BY ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
-      .bind(...scope.params,...(preferred?[preferred,discoveryLimit*2]:[]),...(match?[match,match]:[]),perShardLimit)
-      .all<{documentId:string;decisionDate:string;topicalRank?:number|null}>()).results;
+      ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''} FROM ${discoverySource} ${preferredJoin}
+      ${discoveryScope} ${text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
+      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(preferred?[preferred,discoveryLimit*2]:[]),...(match?[match,match]:[]),perShardLimit)
+      .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null}>()).results;
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
     return rows.map(row=>({...row,partition:part.index}));
@@ -219,7 +248,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const rows = groups.flat();
   const compareDates = (a:typeof rows[number],b:typeof rows[number]) => b.decisionDate.localeCompare(a.decisionDate);
   const compareTopical = (a:typeof rows[number],b:typeof rows[number]) =>
-    (a.topicalRank ?? Number.MAX_VALUE) - (b.topicalRank ?? Number.MAX_VALUE);
+    (a.lane ?? 2) - (b.lane ?? 2) || (a.topicalRank ?? Number.MAX_VALUE) - (b.topicalRank ?? Number.MAX_VALUE);
   const byRelevance=rows.sort((a,b)=>compareTopical(a,b)||compareDates(a,b)||a.documentId.localeCompare(b.documentId));
   const datedTopics=preferOlder ? byRelevance.filter(row=>row.topicalRank != null && row.decisionDate)
     .sort((a,b)=>compareDates(b,a)||compareTopical(a,b)||a.documentId.localeCompare(b.documentId)) : [];
@@ -242,7 +271,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const child={...ready.get(part.index)!,DB:database,CORPUS_EXACT_INDEX_COVERAGE:exactCoverage,SEARCH_WORK_BUDGET:budget};
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,filters:{...input.filters,documentIds},cursor:undefined,offset:0,
-      limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug');
+      limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',{sentence, assistantTopic});
   });
   const preference=new Map<string,number>();
   for(const row of candidates) {

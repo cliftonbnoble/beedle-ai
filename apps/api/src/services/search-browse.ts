@@ -8,7 +8,7 @@ import { searchReadyEnvironment } from "./search-readiness";
 import { hasAnyExactIndexCodeCoverage } from "./search-scope-repository";
 import { createSearchSession, readSearchSession, searchCorpusRevision, searchSnapshotPage } from "./search-sessions";
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from "./search-query-plan";
-import { STOPWORD_TOKENS, tokenize } from "./search-text";
+import { requiredQuotedQuery, STOPWORD_TOKENS, tokenize } from "./search-text";
 import { searchBudgetEnvironment } from "./search-work-budget";
 
 type Match = BrowseSearchResponse["results"][number];
@@ -77,7 +77,9 @@ export async function browseSearch(original: Env, body: unknown): Promise<Browse
   const expandedTerms = tokenize(expandQueryForRetrieval(enhanceQueryWithIndexCodeContext(input.query, input.filters)))
     .filter(term => Array.from(term).length >= 3 && !STOPWORD_TOKENS.has(term));
   const terms = [...new Set([...rawTerms, ...expandedTerms])].slice(0, 16);
-  if (!terms.length) throw new RequestValidationError("Enter a search term of at least three characters.");
+  const required = requiredQuotedQuery(input.query);
+  const bodyIndex = required ? "search_chunks_fts" : "search_body_substrings";
+  if (!terms.length && !required) throw new RequestValidationError("Enter a search term of at least three characters.");
   const match = terms.map(term => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
   const revision = await searchCorpusRevision(env);
   const requestedIds = input.filters.documentIds ?? (input.filters.documentId ? [input.filters.documentId] : null);
@@ -110,13 +112,14 @@ export async function browseSearch(original: Env, body: unknown): Promise<Browse
       await searchReadyEnvironment({ ...env, DB: part.database });
       const { results } = await part.database.prepare(`SELECT d.id AS documentId, d.valid_decision_date AS decisionDate
        FROM documents d ${scope.where}
-       AND (d.id IN (SELECT m.document_id FROM search_body_substrings
-         JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid WHERE search_body_substrings MATCH ?
+       AND (d.id IN (SELECT m.document_id FROM ${bodyIndex}
+         JOIN search_body_identity m ON m.row_id=${bodyIndex}.rowid
+         WHERE ${bodyIndex} MATCH ?
          AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
            OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1))))
-         OR d.id IN (SELECT m.document_id FROM search_metadata_substrings
-           JOIN search_document_identity m ON m.row_id=search_metadata_substrings.rowid WHERE search_metadata_substrings MATCH ?))`)
-        .bind(...scope.params, match, match).all<BrowseCandidate>();
+         ${required ? '' : `OR d.id IN (SELECT m.document_id FROM search_metadata_substrings
+           JOIN search_document_identity m ON m.row_id=search_metadata_substrings.rowid WHERE search_metadata_substrings MATCH ?)`})`)
+        .bind(...scope.params, ...(required ? [required.fts] : [match, match])).all<BrowseCandidate>();
       if (results.length > part.publishedDocuments) throw new SearchIndexUnavailableError("Browse corpus totals disagree.");
       for (const row of results) {
         if (await corpusPartitionIndex(row.documentId) !== part.index) {

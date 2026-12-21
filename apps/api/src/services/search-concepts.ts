@@ -6,7 +6,7 @@
 // behavior-neutral. (exactMultiWordPhraseScore stays in search-scoring because it calls
 // query-classification predicates not yet split.)
 
-import { conceptVariantsForToken, searchIrregularTokenVariants } from "@beedle/shared";
+import { conceptVariantsForToken, irregularVariantsForToken } from "@beedle/shared";
 import {
   containsWholeWord,
   ftsQuote,
@@ -37,7 +37,7 @@ export function phraseSurfaceVariants(value: string): string[] {
 export function tokenSurfaceVariants(token: string): string[] {
   const normalized = normalize(token || "");
   if (!normalized) return [];
-  const variants = new Set<string>([normalized, ...(searchIrregularTokenVariants[normalized] || [])]);
+  const variants = new Set<string>([normalized, ...irregularVariantsForToken(normalized)]);
   if (normalized.endsWith("ies") && normalized.length > 4) variants.add(`${normalized.slice(0, -3)}y`);
   if (/[^aeiou]y$/.test(normalized) && normalized.length > 3) variants.add(`${normalized.slice(0, -1)}ies`);
   if (normalized.endsWith("es") && normalized.length > 4) variants.add(normalized.slice(0, -2));

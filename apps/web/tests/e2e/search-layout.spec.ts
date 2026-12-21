@@ -68,7 +68,7 @@ test('filters sit beside the results, and a short preview expands in place', asy
   const first = cards.first();
   await expect(first.getByRole('heading', { level: 3 })).toHaveText(/^Rent Board case /);
   await expect(page.getByText(/best score/i)).toHaveCount(0);
-  await expect(cards.locator('.search-result-card__match')).toHaveText(['100% match', '90% match', '80% match']);
+  await expect(cards.locator('.search-result-card__match')).toHaveText(['Top match', '90% relative match', '80% relative match']);
   const [cardBox, matchBox, toggleBox] = await Promise.all([first.boundingBox(), first.locator('.search-result-card__match').boundingBox(),
     first.getByRole('button', { name: 'Show full preview', exact: true }).boundingBox()]);
   expect(cardBox!.x + cardBox!.width - (matchBox!.x + matchBox!.width)).toBeLessThan(24);

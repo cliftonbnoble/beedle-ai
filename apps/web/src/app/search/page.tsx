@@ -29,10 +29,10 @@ const SEARCH_INDEX_CODE_OPTIONS = dedupeIndexCodeOptions(canonicalIndexCodeOptio
 const ALL_SEARCH_INDEX_CODES = SEARCH_INDEX_CODE_OPTIONS.map((option) => option.code);
 
 const SEARCH_STARTER_QUERIES = [
-  "mold in window",
+  "mold in the kitchen windows",
   "rent reduction habitability",
   "owner move-in eviction",
-  "breach of quiet enjoyment"
+  '"kitchen window" mold'
 ] as const;
 
 // The result list shows a short preview of each decision; "full" restores the long legal preview for every row.
@@ -41,6 +41,11 @@ const PREVIEW_MODE_STORAGE_KEY = "beedle.search.previews";
 const SEARCH_FORM_ID = "decision-search-form";
 const NEW_TAB_HINT_ID = "search-new-tab-hint";
 const HIGHLIGHT_MARK_STYLE = { background: "rgba(240, 206, 86, 0.46)", padding: "0.04rem 0.16rem", borderRadius: "0.25rem" } as const;
+
+function firstMatchExcerpt(text: string, query: string) {
+  const displayedPreview = locateFirstHighlight(text, query);
+  return buildPreviewExcerpt(displayedPreview.text, displayedPreview.firstMatch);
+}
 
 function formatDecisionDate(value?: string | null) {
   if (!value) return null;
@@ -244,15 +249,19 @@ const SearchResultRow = memo(function SearchResultRow({
     .filter(({ row }) => !editorialPreview.includedKeys.has(candidateKey(row)))
     .map(({ row }) => row)
     .slice(0, 2);
+  const queryMatch = group.top.queryMatch;
   const sectionLabel = passageSectionLabel([
+    queryMatch && group.top.matchedPassage?.sectionLabel,
     group.top.primaryAuthorityPassage?.sectionLabel,
     group.top.matchedPassage?.sectionLabel,
     group.top.sectionLabel,
     group.top.chunkType
   ]);
-  // The short preview is a window of the full one that always holds the first highlighted match.
-  const displayedPreview = locateFirstHighlight(editorialPreview.previewText, response.query);
-  const excerpt = buildPreviewExcerpt(displayedPreview.text, displayedPreview.firstMatch);
+  // A first highlight can precede the best cluster by several paragraphs.
+  const short = queryMatch && group.top.matchedPassage?.snippet;
+  const excerpt = short
+    ? { text: short, shortened: repairDisplayText(short, response.query) !== editorialPreview.previewText }
+    : firstMatchExcerpt(editorialPreview.previewText, response.query);
   const canExpand = excerpt.shortened || remainingAuthorityRows.length > 0;
   const showFull = expanded || !canExpand;
   const titleId = `result-title-${group.documentId}`;
@@ -293,7 +302,9 @@ const SearchResultRow = memo(function SearchResultRow({
           </p>
         </div>
         <a
-          href={decisionHref}
+          href={queryMatch && group.top.paragraphAnchor
+            ? decisionHref + "#" + encodeURIComponent(group.top.paragraphAnchor)
+            : decisionHref}
           target="_blank"
           rel="noopener noreferrer"
           className="button-secondary search-open-decision-btn"
@@ -309,6 +320,11 @@ const SearchResultRow = memo(function SearchResultRow({
             ? renderHighlightedSearchText(editorialPreview.previewText, response.query, { markStyle: HIGHLIGHT_MARK_STYLE })
             : renderHighlightedSearchText(excerpt.text, response.query, { markStyle: HIGHLIGHT_MARK_STYLE })}
         </p>
+        {queryMatch && queryMatch.missing.length > 0 && (
+          <p className="search-result-card__missing">
+            Missing from this passage · {queryMatch.missing.join(", ")}
+          </p>
+        )}
         {showFull && remainingAuthorityRows.length > 0 ? (
           <section className="search-additional-box" aria-label="Additional conclusions of law">
             <p className="search-additional-box__eyebrow">Additional conclusions of law</p>
@@ -353,7 +369,7 @@ const SearchResultRow = memo(function SearchResultRow({
           {privateWorkspace && <button type="button" aria-pressed={selected} aria-describedby={titleId}
             className="research-select" onClick={()=>onSelect(group.documentId)}>
             {selected?"Selected for Assistant":"Select for Assistant"}</button>}
-          {match !== null && privateWorkspace ? (
+          {match !== null && (privateWorkspace || queryMatch) ? (
             <span className="search-result-card__match" title="Compared with the highest score in these results. This does not measure accuracy.">
               {match===100 && group.top.score===bestScore ? "Top match" : match+"% relative match"}
             </span>
@@ -886,7 +902,9 @@ function SearchPageInner() {
           </div>
         ) : null}
 
-        <p className="search-workbench__hint">Wrap phrases in quotes for exact matching</p>
+        <p className="search-workbench__hint">
+          Try <strong>mold in the kitchen windows</strong>. Use quotes to keep words together, as in <strong>“kitchen window” mold</strong>.
+        </p>
       </form>
 
       <p className="sr-only" role="status">
@@ -1306,7 +1324,7 @@ function SearchPageInner() {
                   <strong>No results found.</strong>
                   {privateWorkspace && canResetFilters && <button className="button-secondary" type="button" onClick={()=>{resetFilters();setFiltersOpen(true);}}>Clear filters and edit search</button>}
                   <p>
-                    Try a more specific legal term or phrase. Very broad words like <code>the</code> are filtered now instead of returning noisy junk.
+                    Try fewer words, remove the quotes, or clear a filter. Include a detail such as <strong>kitchen window</strong>.
                   </p>
                 </section>
               ) : null}

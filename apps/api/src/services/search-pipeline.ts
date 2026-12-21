@@ -1,27 +1,39 @@
 // Budgeted retrieval orchestration; delegates policy, I/O, ranking and presentation to typed boundaries.
+import { sentencePreview } from "./search-snippets";
+import type { SentencePlan } from "./search-sentence";
 import { searchSessionPolicy } from "./search-sessions";
 import { indexedLexicalSearch } from "./search-indexed-lexical";
 import { searchPublicationSql, trustLabelSql } from "./publication-policy";
 import { searchDebugResponseSchema, searchResponseSchema, type SearchRequest } from "@beedle/shared";
 import type { Env } from "../lib/types";
+import { SearchIndexUnavailableError } from "../lib/http";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
-import { fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
+import { prepareSentencePlan, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
 import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
-import { ftsQuote, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
+import { ftsQuote, requiredQuotedQuery, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
 import { andOfGroupsFtsQuery, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBuyoutContext, hasBuyoutPressureContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasDivorceContext, hasHomeownersExemptionContext, hasMootContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPoopContext, hasRemoteWorkContext, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasUnlawfulDetainerContext } from "./search-query-classification";
 import { sanitizeDisplayJudgeName } from "./judges";
 import { effectiveSourceLink } from "./storage";
 
-
+export function emptySnapshot(env:Env,parsed:SearchRequest&{queryType?:SearchContext["queryType"]},kind:"search"|"debug") {
+  const base={query:parsed.query,corpusMode:parsed.corpusMode,offset:0,limit:parsed.limit,hasMore:false,tierCounts:{trusted:0,provisional:0},total:0,results:[]};
+  if(kind==='search')return searchResponseSchema.parse(base);
+  const requestedQueryType=parsed.queryType||'keyword';
+  const queryType = requestedQueryType === "keyword" && requiredQuotedQuery(parsed.query)?.whole ? "exact_phrase" : requestedQueryType;
+  return searchDebugResponseSchema.parse({...base,queryType,filters:parsed.filters,
+    debugProfile:{endpoint:'admin_retrieval_debug',requestedQueryType,productionSearchQueryType:'keyword',matchesProductionSearchPath:requestedQueryType==='keyword'},
+    runtimeDiagnostics:{workBudget:env.SEARCH_WORK_BUDGET?.snapshot()||{},aiAvailable:Boolean(env.AI&&env.VECTOR_INDEX),vectorQueryAttempted:false,vectorMatchCount:0,vectorNamespace:env.VECTOR_NAMESPACE,stageTimingsMs:{}}
+  });
+}
 
 export async function runSearchInternal(
   env: Env,
   parsed: SearchRequest,
   queryType: SearchContext["queryType"],
   includeDiagnostics: boolean,
-  internalOptions?: { spellCorrected?: boolean }
+  internalOptions?: { spellCorrected?: boolean; sentence?: SentencePlan; assistantTopic?: boolean }
 ) {
   env.SEARCH_WORK_BUDGET?.consume("pipelinePasses");
   const searchFtsAvailable=Boolean(env.SEARCH_CAPABILITIES?.fts);
@@ -39,20 +51,26 @@ export async function runSearchInternal(
   // word chain (stopwords preserved — the concept-group arm strips them, which breaks adjacency
   // against real decision text), spans AND-ed so multi-span queries mean same-passage co-occurrence.
   let literalQuotedSpans: string[] = [];
-  if (queryType === "keyword") {
+  const required = !internalOptions?.assistantTopic && (queryType === "keyword" || queryType === "exact_phrase")
+    ? requiredQuotedQuery(requestedQuery) : undefined;
+  if (required) {
+    parsed = { ...parsed, query: required.query };
+    literalQuotedSpans = required.spans;
+    if (required.whole) queryType = "exact_phrase";
+  } else if (queryType === "keyword") {
     const spans = wholeQueryQuotedSpans(parsed.query);
     if (spans.length >= 2) {
       parsed = { ...parsed, query: spans.join(" ") };
       queryType = "exact_phrase";
       literalQuotedSpans = spans;
-      logStage("quoted_spans_upgrade", { spans });
+      logStage("quoted_spans_upgrade", { count: spans.length });
     } else {
       const quotedPhrase = wholeQueryQuotedPhrase(parsed.query);
       if (quotedPhrase) {
         parsed = { ...parsed, query: quotedPhrase };
         queryType = "exact_phrase";
         literalQuotedSpans = [quotedPhrase];
-        logStage("quoted_phrase_upgrade", { phrase: quotedPhrase });
+        logStage("quoted_phrase_upgrade");
       }
     }
   }
@@ -78,6 +96,9 @@ export async function runSearchInternal(
   const retrievalQuery = expandQueryForRetrieval(effectiveQuery);
   const vectorQuery = chooseVectorQuery(effectiveQuery);
   const context: SearchContext = {
+    sentence: internalOptions?.sentence ?? (queryType === "keyword" && !internalOptions?.assistantTopic && env.CORPUS_LOCAL_PARTITION === undefined
+      ? await prepareSentencePlan(env, requestedQuery) : undefined),
+    requiredPhrases: required?.patterns,
     workBudget: env.SEARCH_WORK_BUDGET,
     query: effectiveQuery,
     retrievalQuery,
@@ -113,7 +134,7 @@ export async function runSearchInternal(
   const phraseFtsCandidateSearch =
     ((queryType === "keyword" || queryType === "exact_phrase") && queryDerived.phraseEvidenceQuery) ||
     literalQuotedSpans.length > 0;
-  const bypassScopedKeywordRecall = keywordFamilyRecallQuery && requestedJudges.length > 0;
+  const bypassScopedKeywordRecall = keywordFamilyRecallQuery && requestedJudges.length > 0 && !required;
   const exactIndexCodeCoverage = requestedCodes.length > 0 && !parsed.filters.indexCodeOperator
     ? await hasAnyExactIndexCodeCoverage(env, parsed.filters)
     : false;
@@ -279,11 +300,11 @@ export async function runSearchInternal(
   });
   const lexicalSearchStartedAt = Date.now();
   const skipLexicalForVectorFirstIssueSearch =
-    recallConfig.issueGuidedSearch &&
+    !required && recallConfig.issueGuidedSearch &&
     vectorFirstIssueSearch &&
     lexicalScopeDocumentIds.length === 0;
   const allowDocumentChunkLexicalSearch =
-    recallConfig.issueGuidedSearch || (queryType === "keyword" && lexicalScopeDocumentIds.length > 0);
+    !required && (recallConfig.issueGuidedSearch || (queryType === "keyword" && lexicalScopeDocumentIds.length > 0));
   // NS-08: a dotted section reference in the query ("37.9(a)(2)", "1942.4") becomes a mandatory FTS
   // phrase arm — its sub-tokens die in lexical tokenization, but the FTS index holds them as adjacent
   // tokens, so the quoted phrase matches the exact reference. Detection is pin-inert (no golden or
@@ -298,12 +319,11 @@ export async function runSearchInternal(
   // spelled out the exact words, so the FTS query is exactly those chains AND-ed — no OR-of-concepts
   // dilution, which would admit passages that never contain the quoted text. ftsQuote preserves raw
   // adjacency including stopwords (unicode61 indexes them), so "the evidence will be construed in
-  // the light most favorable" matches only that word chain. If nothing in the corpus matches, the
-  // relaxed tiers and indexed recall below still provide a graceful concept-level fallback.
+  // the light most favorable" matches only that word chain. Required quotes bypass relaxed recall.
   // Pinned to the chunk_text column: the FTS table also indexes section_label, and a cross-column
   // AND ("denied" in a section heading, "rats" in the text) would admit chunks that never show the
   // quoted words together in readable text (measured with "denied" "rats").
-  const literalQuotedFtsQuery = literalQuotedSpans
+  const literalQuotedFtsQuery = required?.fts ?? literalQuotedSpans
     .map((span) => {
       const quoted = ftsQuote(span);
       return quoted ? `chunk_text : ${quoted}` : "";
@@ -348,7 +368,19 @@ export async function runSearchInternal(
     // is verified directly rather than trusted from the FTS arm: ftsSearch supplements sparse
     // results with parity/futility fetches whose rows match an OR vocabulary, not the literal AND
     // (measured: a judge-filtered quoted chain returned the judge's other decisions too).
-    if (literalQuotedSpans.length > 0) {
+    if (required) {
+      // A miss on a mandatory span cannot enter the relaxed, spell correction
+      // or metadata paths, even on a shard where no literal passage was found.
+      env.SEARCH_WORK_BUDGET?.assertAvailable();
+      if (!searchFtsAvailable || lexicalRows === FTS_SEARCH_ERROR_RESULT) {
+        throw new SearchIndexUnavailableError("Quoted search is temporarily unavailable.");
+      }
+      lexicalRows = lexicalRows.filter(row => rowMatchesQueryGuard(row, effectiveQuery, context));
+      if (!lexicalRows.length) {
+        return emptySnapshot(env, { ...parsed, query: requestedQuery }, includeDiagnostics ? "debug" : "search");
+      }
+      for (const row of lexicalRows) literalSpanChunkTextByDocument.set(row.documentId, row.chunkText);
+    } else if (literalQuotedSpans.length > 0) {
       // Token-fold both sides the way unicode61 does (punctuation → token break), so a chunk
       // reading "construed, in the light" still counts as containing the quoted chain.
       const foldForLiteralMatch = (text: string) =>
@@ -474,7 +506,7 @@ export async function runSearchInternal(
   // literal FTS arm is the complete answer set for that. Vector neighbors are topical look-alikes
   // that do NOT contain the text (measured: "denied" "rats" admitted a rats-only decision with no
   // "denied" in any of its chunks), so the vector arm stays off whenever the literal arm found
-  // anything. If the literal arm found nothing, vector remains available as the graceful fallback.
+  // anything. A required-phrase miss has already returned an empty page above.
   const literalQuotedEvidence = literalSpanChunkTextByDocument.size > 0;
   const vectorRuntime = shouldSkipVectorSearch(effectiveQuery, parsed.filters, queryType) || phraseFtsHasEnoughEvidence || literalQuotedEvidence
     ? {
@@ -1406,7 +1438,7 @@ export async function runSearchInternal(
   if (literalSpanChunkTextByDocument.size > 0) {
     decisionScopeDocumentIds = decisionScopeDocumentIds.filter((documentId) => literalSpanChunkTextByDocument.has(documentId));
   }
-  const useMergedOnlyDecisionScope = recallConfig.issueGuidedSearch || queryType === "keyword";
+  const useMergedOnlyDecisionScope = Boolean(required) || recallConfig.issueGuidedSearch || queryType === "keyword";
   if (!useMergedOnlyDecisionScope && !bypassScopedKeywordRecall && recallConfig.fallbackDocumentLimit > 0 && literalSpanChunkTextByDocument.size === 0) {
     const fallbackFetchStartedAt = Date.now();
     const fallbackDocumentIds = await fetchScopedDocumentIds(env, where, params, recallConfig.fallbackDocumentLimit);
@@ -1722,31 +1754,36 @@ export async function runSearchInternal(
   const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics, documentScore }) => {
     const layers = decisionLayerMap.get(row.documentId);
     const primaryAuthorityPassage = layers?.primaryAuthorityPassage;
+    const preview = sentencePreview(context, row);
+    const matchedPassage = toSearchResultPassage({ row, diagnostics }, context);
+    if (preview) matchedPassage.snippet = preview.short;
+    const anchor = preview ? matchedPassage : primaryAuthorityPassage;
     return {
       documentId: row.documentId,
-      chunkId: primaryAuthorityPassage?.chunkId ?? row.chunkId,
+      chunkId: anchor?.chunkId ?? row.chunkId,
       title: row.title,
       citation: row.citation,
       authorName: sanitizeDisplayJudgeName(row.authorName) || inferredJudgeNamesByDocument.get(row.documentId) || null,
       decisionDate: row.decisionDate || null,
       fileType: row.fileType,
-      snippet: buildLayeredResultSnippet(
+      snippet: preview?.full ?? buildLayeredResultSnippet(
         context,
         primaryAuthorityPassage,
         layers?.supportingFactPassage,
         layers?.supportingFactDebug,
         literalSpanChunkTextByDocument.get(row.documentId) ?? row.chunkText
       ),
-      sectionLabel: primaryAuthorityPassage?.sectionLabel || row.sectionLabel,
+      sectionLabel: anchor?.sectionLabel || row.sectionLabel,
       sourceFileRef: row.sourceFileRef,
       sourceLink: effectiveSourceLink(env, row.documentId, row.sourceLink),
-      citationAnchor: primaryAuthorityPassage?.citationAnchor || row.citationAnchor,
-      sectionHeading: primaryAuthorityPassage?.sectionHeading || row.sectionLabel,
-      paragraphAnchor: primaryAuthorityPassage?.paragraphAnchor || row.paragraphAnchor,
+      citationAnchor: anchor?.citationAnchor || row.citationAnchor,
+      sectionHeading: anchor?.sectionHeading || row.sectionLabel,
+      paragraphAnchor: anchor?.paragraphAnchor || row.paragraphAnchor,
       corpusTier: eligible.get(row.documentId)?.trusted === 1 ? "trusted" : "provisional",
-      chunkType: primaryAuthorityPassage?.chunkType || normalizeChunkTypeLabel(row.sectionLabel),
+      chunkType: anchor?.chunkType || normalizeChunkTypeLabel(row.sectionLabel),
       retrievalReason: diagnostics.why.slice(0, 4),
-      matchedPassage: toSearchResultPassage({ row, diagnostics }, context),
+      matchedPassage,
+      ...(preview ? { queryMatch: preview.match } : {}),
       ...layers,
       score: documentScore ?? diagnostics.rerankScore,
       lexicalScore: diagnostics.lexicalScore,
@@ -1762,14 +1799,14 @@ export async function runSearchInternal(
     seenPresentationKeys.add(row.documentId);
     return true;
   }).slice(0,searchSessionPolicy.maxResults);
-  if (allResultRows.length === 0 && !internalOptions?.spellCorrected) {
+  if (allResultRows.length === 0 && !required && !internalOptions?.spellCorrected) {
     // NS-01: zero results is the only condition under which the spell map applies — a valid query
     // (even one containing a mapped string as a real name) has results and never reaches this. The
     // corrected query re-runs the FULL pipeline so scoring, guards, and family expansion all see the
     // corrected terms; the spellCorrected flag makes the retry single-shot.
     const correctedQuery = spellCorrectQuery(parsed.query);
     if (correctedQuery !== parsed.query && env.SEARCH_WORK_BUDGET?.claimCorrection()) {
-      logStage("zero_hit_spell_correction", { correctedQuery });
+      logStage("zero_hit_spell_correction");
       return runSearchInternal(env, { ...parsed, query: correctedQuery }, requestedQueryType, includeDiagnostics, {
         spellCorrected: true
       });

@@ -2,7 +2,7 @@ import {memoryD1} from './d1-memory.mjs';
 import {loadTs} from './load-ts.mjs';
 const {corpusPartitionBinding,corpusPartitionIndex}=loadTs('src/services/corpus-partitions.ts');
 const {buildDocumentTextArtifactStatements}=loadTs('src/services/ingest.ts');
-export async function createPartitionFixture({reviewed=false,firstDate}={}){
+export async function createPartitionFixture({reviewed=false,firstDate,passageFor}={}){
   const stores=Array.from({length:32},()=>memoryD1());const ids=Array(32).fill(null);
   for(let n=0;ids.some(id=>!id);n++){
     const id=reviewed?'doc_00000000-0000-4000-8000-'+n.toString(16).padStart(12,'0'):'synthetic-partition-'+n;
@@ -14,7 +14,7 @@ export async function createPartitionFixture({reviewed=false,firstDate}={}){
       ingestion_state,ingestion_completed_at,expected_chunk_count,document_revision,published_revision,searchable_at)
       VALUES(?,'decision_docx','Test',?,?,?,'source','https://example.invalid','now','now','preparing','now',1,1,1,'now')`).run(id,'Synthetic possession '+index,'Test-'+index,index===0&&firstDate?firstDate:null);
     const artifacts=buildDocumentTextArtifactStatements({DB},{documentId:id,citation:'Test-'+index,sections:[{canonicalKey:'conclusions_of_law',heading:'Conclusions of Law',order:0,
-      paragraphs:[{anchor:'p1',order:0,text:'The tenant retained possession of the dwelling after a disputed notice. The possession claim was considered.'}]}]});
+      paragraphs:[{anchor:'p1',order:0,text:passageFor?.(index) ?? 'The tenant retained possession of the dwelling after a disputed notice. The possession claim was considered.'}]}]});
     await DB.batch(artifacts.statements);sqlite.prepare("UPDATE documents SET ingestion_state='ready' WHERE id=?").run(id);
   }
   const manifest={version:1,partitionCount:32,readOnly:true,restoreOwnerId:'11111111-1111-4111-8111-111111111111',restorePlanSha256:'c'.repeat(64),sourceManifestSha256:'a'.repeat(64),catalogVersion:'legacy',catalogSha256:'b'.repeat(64),documents:32,publishedDocuments:32,

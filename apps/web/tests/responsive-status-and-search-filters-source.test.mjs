@@ -84,8 +84,10 @@ test("search results are compact rows whose short preview expands in place", asy
   assert.match(src, /<h3 id=\{titleId\} className="search-result-card__title">/);
   assert.match(src, /\{showFull && canExpand \? <p className="search-document-id">Document ID \{group\.documentId\}<\/p> : null\}/);
   // The short preview is cut from the text the offsets were measured in.
-  assert.match(src, /const displayedPreview = locateFirstHighlight\(editorialPreview\.previewText, response\.query\);/);
-  assert.match(src, /const excerpt = buildPreviewExcerpt\(displayedPreview\.text, displayedPreview\.firstMatch\);/);
+  assert.match(src, /const short = queryMatch && group\.top\.matchedPassage\?\.snippet;/);
+  assert.match(src, /firstMatchExcerpt\(editorialPreview\.previewText, response\.query\)/);
+  assert.match(src, /const displayedPreview = locateFirstHighlight\(text, query\);/);
+  assert.match(src, /return buildPreviewExcerpt\(displayedPreview\.text, displayedPreview\.firstMatch\);/);
   assert.match(src, /aria-expanded=\{expanded\}\s+aria-controls=\{previewId\}/);
   assert.match(src, /const PREVIEW_MODE_STORAGE_KEY = "beedle\.search\.previews";/);
   assert.match(src, /role="group" aria-label="Preview length"/);
