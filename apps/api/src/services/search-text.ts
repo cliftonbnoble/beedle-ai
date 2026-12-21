@@ -84,6 +84,7 @@ export function wholeQueryQuotedSpans(input: string): string[] {
 
 // Ranked search and Browse share one literal grammar. Preserve stopwords,
 // normalize punctuation like the word index and require all spans in one body.
+// A single quoted identifier can also equal the complete displayed citation.
 // Assistant discovery retains its separate whole-query helpers above.
 export function requiredQuotedQuery(input: string) {
   const text = input.replace(/[“”„‟]/g, '"');
@@ -101,8 +102,12 @@ export function requiredQuotedQuery(input: string) {
   const patterns = words.map(group => new RegExp(
     "(?<![\\p{L}\\p{N}])" + group.join("[^\\p{L}\\p{N}]+") + "(?![\\p{L}\\p{N}])", "u"
   ));
+  const identifier = spans[0] ?? "";
+  const citation = spans.length === 1 && !remainder.trim() && identifier.length >= 3
+    && /[0-9]/.test(identifier) && /[a-z]/i.test(identifier) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(identifier)
+    ? identifier.toLowerCase() : undefined;
   return {
-    whole, spans, unquoted, patterns,
+    whole, spans, unquoted, patterns, citation,
     query: [unquoted, ...spans].filter(Boolean).join(" "),
     fts: words.map(group => 'chunk_text : "' + group.join(" ") + '"').join(" AND ")
   };

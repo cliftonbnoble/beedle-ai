@@ -117,9 +117,10 @@ export async function browseSearch(original: Env, body: unknown): Promise<Browse
          WHERE ${bodyIndex} MATCH ?
          AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
            OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1))))
-         ${required ? '' : `OR d.id IN (SELECT m.document_id FROM search_metadata_substrings
+         ${required?.citation ? 'OR d.citation = ? COLLATE NOCASE' : required ? '' : `OR d.id IN (SELECT m.document_id FROM search_metadata_substrings
            JOIN search_document_identity m ON m.row_id=search_metadata_substrings.rowid WHERE search_metadata_substrings MATCH ?)`})`)
-        .bind(...scope.params, ...(required ? [required.fts] : [match, match])).all<BrowseCandidate>();
+        .bind(...scope.params, ...(required ? [required.fts] : [match, match]),
+          ...(required?.citation ? [required.citation] : [])).all<BrowseCandidate>();
       if (results.length > part.publishedDocuments) throw new SearchIndexUnavailableError("Browse corpus totals disagree.");
       for (const row of results) {
         if (await corpusPartitionIndex(row.documentId) !== part.index) {

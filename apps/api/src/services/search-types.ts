@@ -61,6 +61,7 @@ export interface SearchContext {
   // displayed snippet actually shows the literal text the user quoted.
   literalSpans?: string[];
   requiredPhrases?: RegExp[];
+  quotedCitation?: string;
   derived?: QueryDerivedContext;
   rowSearchableTextCache?: Map<string, string>;
   normalizedRowSearchableTextCache?: Map<string, string>;

@@ -219,7 +219,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Materializing the bounded FTS lane keeps the auxiliary rank inside its
   // MATCH cursor. The OR lane still admits metadata and looser body matches.
   const plainSentence = Boolean(strict && !required);
-  const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date FROM documents d ${scope.where}),
+  const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date${required?.citation?',d.citation':''} FROM documents d ${scope.where}),
     ${strict ? `strict_hits AS MATERIALIZED (${passageHits('search_chunks_fts', plainSentence)}),` : ''}
     topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence)}),
     preferred_ids AS MATERIALIZED (
@@ -234,7 +234,8 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
         WHEN (SELECT count(*) FROM preferred_ids) < ${perShardLimit} THEN (${matchingDocuments}) ELSE 0 END`
     : `${preferred?'p.documentId IS NOT NULL OR ':''}${matchingDocuments}`;
   const requirePreferred = 'AND p.documentId IS NOT NULL';
-  const text=required ? requirePreferred : match ? `AND (${matches})` : '';
+  const text=required?.citation ? 'AND (p.documentId IS NOT NULL OR d.citation = ? COLLATE NOCASE)'
+    : required ? requirePreferred : match ? `AND (${matches})` : '';
   const dateOrder=preferOlder
     ? "CASE WHEN d.decision_date IS NULL OR d.decision_date='' THEN 1 ELSE 0 END,d.decision_date"
     : "COALESCE(d.decision_date,'') DESC";
@@ -253,7 +254,8 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const rows=(await child.DB.prepare(`${preferredSelection} SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
       ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''} FROM ${discoverySource} ${preferredJoin}
       ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
-      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(preferred?[preferred,topicalLimit]:[]),...(match && !skipFallback?[match,match]:[]),perShardLimit)
+      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(preferred?[preferred,topicalLimit]:[]),
+        ...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),perShardLimit)
       .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null}>()).results;
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');

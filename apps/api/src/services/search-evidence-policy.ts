@@ -201,6 +201,7 @@ function rowHasLiteralKeywordMatch(
 
 export function rowMatchesQueryGuard(row: ChunkRow, query: string, context: SearchContext): boolean {
   if (context.requiredPhrases) {
+    if (context.quotedCitation && row.citation.toLowerCase() === context.quotedCitation) return true;
     const body = cachedNormalizedChunkText(row, context);
     return context.requiredPhrases.every(pattern => pattern.test(body));
   }
