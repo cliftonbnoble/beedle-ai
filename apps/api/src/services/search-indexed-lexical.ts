@@ -11,7 +11,12 @@ export async function indexedLexicalSearch(env:Env,where:string,params:Array<str
   const supported=[...new Set(terms.filter(term=>Array.from(term).length>=3))];
   if(!supported.length)throw new RequestValidationError('Text search requires at least three characters; use structured filters for shorter identifiers');
   await requireSubstringIndex(env);
-  const match=supported.map(quote).join(' OR ');
+  // This trigram OR only gathers row IDs in rowid order. A row containing
+  // a full sentence already matches its shorter terms. Keep all terms for
+  // scoring below. Removing any from a BM25 expression would change rank.
+  const candidates = env.CORPUS_LOCAL_PARTITION === undefined ? supported
+    : supported.filter(term => !supported.some(other => other.length < term.length && term.includes(other)));
+  const match=candidates.map(quote).join(' OR ');
   const scope=where+(scopedDocumentIds.length?' AND '+searchDocumentIdSetSql:'');
   // Both index maps join on d.id = m.document_id. Check the bounded set on
   // the posting first so off-list hits need no document lookup. Publication,
