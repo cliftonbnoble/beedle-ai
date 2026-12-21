@@ -262,7 +262,8 @@ export function andOfGroupsFtsQuery(groups: string[][]): string {
 export function relaxedPhraseFtsQuery(
   query: string,
   precomputed: { normalizedGroups?: string[][]; phraseTokens?: string[] } | undefined,
-  keepGroups: number
+  keepGroups: number,
+  localCounts?: ReadonlyMap<string, number>
 ): string {
   const groups = precomputed?.normalizedGroups ?? phraseConceptGroups(query, { phraseTokens: precomputed?.phraseTokens });
   if (groups.length <= keepGroups) return "";
@@ -272,7 +273,17 @@ export function relaxedPhraseFtsQuery(
     .slice(0, keepGroups)
     .sort((a, b) => a.position - b.position)
     .map(({ group }) => group);
-  return andOfGroupsFtsQuery(selected);
+  return missingRequiredWord(selected, localCounts) ? "" : andOfGroupsFtsQuery(selected);
+}
+
+// A single plain unicode61 token with no posting cannot satisfy this AND.
+// A missing head says nothing about the other variants of an OR group.
+export function missingRequiredWord(groups: string[][], counts?: ReadonlyMap<string, number>, phrase?: string[]) {
+  return Boolean(counts && groups.some(group => {
+    const word = group[0];
+    return group.length === 1 && word && /^[a-z0-9]+$/.test(word) && counts.get(word) === 0
+      && (!phrase || phrase.includes(word));
+  }));
 }
 
 export function phraseConceptCoverage(

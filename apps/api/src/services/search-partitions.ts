@@ -5,7 +5,7 @@ import { SearchIndexUnavailableError } from '../lib/http';
 import { assertPartitionRevision, corpusPartitions, corpusPartitionIndex, mapPartitions } from './corpus-partitions';
 import { readSearchReadiness, searchReadyEnvironment } from './search-readiness';
 import { buildSentencePlan, sentenceSeeds, type SentencePlan } from './search-sentence';
-import { combineVocabulary, vocabularyForms } from './search-vocabulary';
+import { combineVocabulary, localWordCounts, vocabularyForms } from './search-vocabulary';
 import { runSearchInternal } from './search-pipeline';
 import { prepareSentencePlan } from './search-fts';
 import { searchCorpusRevision, searchSessionPolicy } from './search-sessions';
@@ -144,6 +144,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const preferOlder=assistantTopic && assistantPreferOlder && !selected;
   const parts=layout.partitions.filter(part=>!selected||selected.has(part.index));
   const ready = new Map<number, Env>();
+  const countsByPartition = new Map<number, Map<string, number>>();
   const local = (part: typeof parts[number]) => ({...env,DB:part.database,CORPUS_PARTITIONS_JSON:undefined,
       CORPUS_COORDINATOR_DB:undefined,CORPUS_LOCAL_PARTITION:part.index});
   const checkReady = async (part: typeof parts[number]) => {
@@ -164,11 +165,20 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     // readiness state and optional vocabulary in one trip before discovery.
     // A document filter must still check revisions outside the requested set.
     const forms = env.SEARCH_CAPABILITIES?.vocabulary === false ? undefined : vocabularyForms(seeds);
+    // The relaxed phrase ladder uses at most six group heads. For longer
+    // sentences the sample must select the groups first, so keep lazy reads.
+    const words = forms && seeds.length >= 3 && seeds.length <= 6 ? seeds.map(seed => seed.word) : [];
+    const localTerms = words.length ? JSON.stringify(words) : undefined;
     const samples = await mapPartitions(parts, async part => {
       const sampled = sample.includes(part);
-      const state = await readSearchReadiness(local(part),sampled ? forms : undefined);
+      const terms = sampled ? forms : localTerms;
+      const state = await readSearchReadiness(local(part),terms ? {sample:sampled,terms} : undefined);
       assertPartitionRevision(state.revision,part.revision);
       ready.set(part.index,state.child);
+      if (words.length) {
+        const counts = localWordCounts(words, state.localCounts);
+        if (counts) countsByPartition.set(part.index, counts);
+      }
       return sampled ? [state.vocabulary] : [];
     });
     revision = layout.partitions[0]!.revision;
@@ -315,7 +325,8 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const child={...ready.get(part.index)!,DB:database,CORPUS_EXACT_INDEX_COVERAGE:exactCoverage,SEARCH_WORK_BUDGET:budget};
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,filters:{...input.filters,documentIds},cursor:undefined,offset:0,
-      limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',{sentence, assistantTopic});
+      limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
+      {sentence, assistantTopic, localCounts:countsByPartition.get(part.index)});
   });
   const preference=new Map<string,number>();
   for(const row of candidates) {

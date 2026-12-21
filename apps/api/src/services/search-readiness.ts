@@ -1,6 +1,6 @@
 import type { Env, DatabaseEnv } from '../lib/types';
 import { SearchIndexUnavailableError } from '../lib/http';
-import { sentenceVocabularySql, type VocabularyRow } from './search-vocabulary';
+import { sentenceVocabularySql, tokenFrequenciesSql, type VocabularyRow } from './search-vocabulary';
 export const searchSchemaVersion=28;
 export const requiredSearchObjects=[
  'documents','document_sections','section_paragraphs','document_chunks','retrieval_search_chunks','document_reference_links','legal_catalog_state','vector_lifecycle_epoch','vector_lifecycle_dirty',
@@ -50,24 +50,26 @@ export async function inspectSearchReadiness(env:DatabaseEnv){
 
  return {ready,reason:ready?null:'maintenance_required',schemaVersion:state?.schemaVersion||0,missing,...state};
 }
-type ReadyRow = SearchState & {schemaObjects:string; revision:number|null} & Partial<VocabularyRow>;
-function readReadyRow(env:Env,forms?:string) {
+type ReadyRow = SearchState & {schemaObjects:string; revision:number|null; localCounts?:string} & Partial<VocabularyRow>;
+type VocabularyRead = {sample: boolean; terms: string};
+function readReadyRow(env:Env,lookup?:VocabularyRead) {
   return env.DB.prepare(`SELECT state.*,
     ${env.CORPUS_LOCAL_PARTITION === undefined ? 'NULL' : '(SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)'} AS revision,
     (SELECT json_group_array(json_object('name',name,'type',type)) FROM (${searchObjectsSql})) AS schemaObjects
-    ${forms ? ', sample.passages, sample.frequencies' : ''}
+    ${lookup?.sample ? ', sample.passages, sample.frequencies' : ''}
+    ${lookup && !lookup.sample ? `, (${tokenFrequenciesSql}) AS localCounts` : ''}
     FROM (SELECT 1) LEFT JOIN (${searchStateSql}) state ON 1=1
-    ${forms ? `CROSS JOIN (${sentenceVocabularySql}) sample` : ''}`)
-   .bind(searchObjectNames,...(forms ? [forms] : [])).first<ReadyRow>();
+    ${lookup?.sample ? `CROSS JOIN (${sentenceVocabularySql}) sample` : ''}`)
+   .bind(searchObjectNames,...(lookup ? [lookup.terms] : [])).first<ReadyRow>();
 }
 
-export async function readSearchReadiness(env:Env,forms?:string){
+export async function readSearchReadiness(env:Env,lookup?:VocabularyRead){
  try{
   // A vocabulary failure may drop term weighting, never a mandatory check.
   let row:ReadyRow|null;
-  try { row=await readReadyRow(env,forms); }
+  try { row=await readReadyRow(env,lookup); }
   catch(error) {
-    if(!forms)throw error;
+    if(!lookup)throw error;
     env.SEARCH_WORK_BUDGET?.assertAvailable();
     row=await readReadyRow(env);
   }
@@ -76,7 +78,7 @@ export async function readSearchReadiness(env:Env,forms?:string){
   const vocabulary = row.passages !== undefined && row.frequencies !== undefined
     ? {passages:row.passages,frequencies:row.frequencies} : null;
   const child:Env={...env,SEARCH_CAPABILITIES:{schemaVersion:row.schemaVersion,fts:true,vocabulary:true}};
-  return {child,revision:row.revision,vocabulary};
+  return {child,revision:row.revision,vocabulary,localCounts:row.localCounts ?? row.frequencies};
  }catch(error){
   if(error instanceof SearchIndexUnavailableError)throw error;
   env.SEARCH_WORK_BUDGET?.assertAvailable();
