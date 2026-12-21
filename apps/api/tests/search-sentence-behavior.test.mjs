@@ -201,6 +201,66 @@ test("a long full match survives a shard crowded with short partial matches", as
   assert.ok(ranked.total > 1 && ranked.total <= 40);
 });
 
+test("a full candidate pool skips only weaker matches and still checks the last partition", async t => {
+  const f = await createPartitionFixture({
+    passageFor: i => i === 31 ? "Mold kitchen window." : "Unrelated petition."
+  });
+  t.after(() => f.close());
+  // Even with five of the six workers still busy on early shards, at least
+  // 11 × 20 hits have finished before the last partition can start.
+  const batches = Array.from({ length: 16 }, () => ({}));
+  for (let n = 0, remaining = batches.length * 20; remaining; n++) {
+    const id = "early-hit-" + n;
+    const batch = batches[await corpusPartitionIndex(id)];
+    if (batch && Object.keys(batch).length < 20) {
+      batch[id] = "Mold on a kitchen window.";
+      remaining--;
+    }
+  }
+  const manifest = JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+  for (const [i, texts] of batches.entries()) {
+    const store = f.stores[i];
+    await corpus(t, texts, store);
+    const part = manifest.partitions[i];
+    const count = Object.keys(texts).length;
+    part.documents += count;
+    part.publishedDocuments += count;
+    manifest.documents += count;
+    manifest.publishedDocuments += count;
+    part.revision = store.sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
+  }
+  f.env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
+  const calls = [];
+  for (const [index, { DB }] of f.stores.entries()) {
+    const prepare = DB.prepare;
+    DB.prepare = sql => {
+      const stmt = prepare(sql);
+      if (!sql.includes("strict_hits")) return stmt;
+      const all = stmt.all;
+      stmt.all = function () {
+        calls.push({ index, broad: sql.includes("search_metadata_substrings"), topical: this.args.at(-2) !== 0 });
+        return all.call(this);
+      };
+      return stmt;
+    };
+  }
+  for (const [query, broad, topical] of [
+    ["mold kitchen window", false, false],
+    ["mold kitchen missingterm", false, true],
+    ["mold missingterm otherabsent", true, true]
+  ]) {
+    calls.length = 0;
+    await search(f.env, request(query));
+    assert.equal(calls.length, 32);
+    assert.deepEqual(calls.find(call => call.index === 31), { index: 31, broad, topical });
+  }
+  const ranked = await search(f.env, request("mold kitchen window"));
+  assert.equal(ranked.total, 200);
+  assert.ok(ranked.results.some(row => row.documentId === f.ids[31]));
+  f.stores[31].sqlite.exec("UPDATE search_phrase_build SET phase='retrieval'");
+  await assert.rejects(search(f.env, request("mold kitchen window")), /maintenance is incomplete/);
+});
+
 test("distant hits remain visible in a short passage preview", async t => {
   const { env } = await corpus(t, { a: "Mold here. " + "Unrelated testimony. ".repeat(35) + "A kitchen window." });
   const [top] = (await search(env, { ...request("mold kitchen windows"), snippetMaxLength: 1200 })).results;

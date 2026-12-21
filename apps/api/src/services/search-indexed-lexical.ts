@@ -3,6 +3,7 @@ import type { ChunkRow } from './search-types';
 import { RequestValidationError } from '../lib/http';
 import { trustLabelSql } from './publication-policy';
 import { requireSubstringIndex } from './search-index-build';
+import { searchDocumentIdSetSql } from './search-filter-policy';
 
 export const substringRecallLimits={body:1600,metadataDocuments:200,metadataChunksPerDocument:2} as const;
 const quote=(value:string)=>'"'+value.replace(/"/g,'""')+'"';
@@ -10,11 +11,21 @@ export async function indexedLexicalSearch(env:Env,where:string,params:Array<str
   const supported=[...new Set(terms.filter(term=>Array.from(term).length>=3))];
   if(!supported.length)throw new RequestValidationError('Text search requires at least three characters; use structured filters for shorter identifiers');
   await requireSubstringIndex(env);
-  const match=supported.map(quote).join(' OR ');
-  const scope=where+(scopedDocumentIds.length?' AND d.id IN (SELECT value FROM json_each(?))':'');
+  // This trigram OR only gathers row IDs in rowid order. A row containing
+  // a full sentence already matches its shorter terms. Keep all terms for
+  // scoring below. Removing any from a BM25 expression would change rank.
+  const candidates = env.CORPUS_LOCAL_PARTITION === undefined ? supported
+    : supported.filter(term => !supported.some(other => other.length < term.length && term.includes(other)));
+  const match=candidates.map(quote).join(' OR ');
+  const scope=where+(scopedDocumentIds.length?' AND '+searchDocumentIdSetSql:'');
+  // Both index maps join on d.id = m.document_id. Check the bounded set on
+  // the posting first so off-list hits need no document lookup. Publication,
+  // generation and user filters still run against their original tables.
+  const postingScope = env.CORPUS_LOCAL_PARTITION === undefined ? scope
+    : scope.replaceAll(searchDocumentIdSetSql, 'm.document_id IN (SELECT value FROM json_each(?))');
   const scopedParams=[...params,...(scopedDocumentIds.length?[JSON.stringify(scopedDocumentIds)]:[])];
   // Numbered bindings reuse the scope in both independent indexed channels.
-  let position=0;const numberedScope=scope.replace(/\?/g,()=>`?${++position}`);
+  let position=0;const numberedScope=postingScope.replace(/\?/g,()=>`?${++position}`);
   const matchPosition=++position;const primary=options.allowActiveDocumentChunkSearch?'1=1':`NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=d.id AND a.active=1)`;
   const rows=await env.DB.prepare(`WITH
     body AS MATERIALIZED (SELECT m.row_id FROM search_body_substrings JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid JOIN documents d ON d.id=m.document_id ${numberedScope} AND search_body_substrings MATCH ?${matchPosition} AND ${options.metadataOnly?'0':'1'} AND ((m.source_kind='document' AND ${primary}) OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1))) ORDER BY search_body_substrings.rowid LIMIT ${substringRecallLimits.body}),

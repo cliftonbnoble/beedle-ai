@@ -31,6 +31,49 @@ test('indexed body substrings, independent metadata and scoped recall preserve u
     sqlite.prepare("UPDATE documents SET author_name='Different' WHERE id='author'").run();assert.equal((await indexedLexicalSearch(env,scope,[],['quill'],100)).length,0);
   }finally{sqlite.close();}
 });
+test('partitioned trigram lookup can omit a redundant phrase while still scoring it in full',async t=>{
+  const {DB,sqlite}=memoryD1();
+  t.after(()=>sqlite.close());
+  await doc({DB},'phrase','Other','Water damage.');
+  await doc({DB},'separate','Other','Damage due to water.');
+  await doc({DB},'title','Water damage','Unrelated.');
+  await doc({DB},'distinct','Other','Leaking roof.');
+  const terms=['water damage','water','damage','leaking roof'];
+  const expected=await indexedLexicalSearch({DB},scope,[],terms,100);
+  assert.deepEqual(expected.map(row=>row.documentId).sort(),['distinct','phrase','separate','title']);
+  assert.ok(expected.find(r=>r.documentId==='phrase').lexicalRank > expected.find(r=>r.documentId==='separate').lexicalRank);
+  let expression;
+  const observed={...DB,prepare(sql){
+    const statement=DB.prepare(sql);
+    if(!sql.includes('body AS MATERIALIZED'))return statement;
+    const bind=statement.bind;
+    statement.bind=function(...args){
+      expression=args.at(-1);
+      return bind.apply(this,args);
+    };
+    return statement;
+  }};
+  const actual=await indexedLexicalSearch({DB:observed,CORPUS_LOCAL_PARTITION:0},scope,[],terms,100);
+  assert.equal(expression,'"water" OR "damage" OR "leaking roof"');
+  assert.deepEqual(actual,expected);
+});
+test('partition substring filters keep body, metadata and publication scopes aligned',async t=>{
+  const {DB,sqlite}=memoryD1();
+  t.after(()=>sqlite.close());
+  const env={DB};
+  await doc(env,'inside','Other','Water damage.');
+  await doc(env,'metadata','Water dispute','Lease terms.');
+  await doc(env,'outside','Water dispute','Water damage.');
+  await doc(env,'unpublished','Water dispute','Water damage.');
+  sqlite.prepare("UPDATE documents SET searchable_at=NULL WHERE id='unpublished'").run();
+  const filtered=scope+' AND d.id IN (SELECT value FROM json_each(?)) AND d.author_name=?';
+  const ids=['inside','metadata','unpublished'];
+  const args=[filtered,[JSON.stringify(ids),'Other judge'],['water'],100,[...ids,'outside']];
+  const expected=await indexedLexicalSearch(env,...args);
+  assert.deepEqual(expected.map(row=>row.documentId).sort(),['inside','metadata']);
+  assert.deepEqual(await indexedLexicalSearch({...env,CORPUS_LOCAL_PARTITION:0},...args),expected);
+  assert.deepEqual(await indexedLexicalSearch({...env,CORPUS_LOCAL_PARTITION:7},...args.slice(0,4),['outside']),[]);
+});
 test('populated upgrade backfill is bounded, replayable and keeps live source edits',async()=>{
   const {DB,sqlite}=memoryD1({migrationThrough:24});try{
     // Current publication scopes require M22 lineage; keep the M06 builder fixture.
