@@ -799,7 +799,7 @@ export async function fetchChunksByIds(
       c.paragraph_anchor as paragraphAnchor${includeParagraphEnd ? ", c.paragraph_anchor_end as paragraphAnchorEnd" : ""},
       c.citation_anchor as citationAnchor,
       c.chunk_text as chunkText,
-      c.created_at as createdAt,
+      c.created_at as createdAt, c.chunk_order as orderRank,
       ${trustLabelSql()} as isTrustedTier
      FROM json_each(?) AS ids
      CROSS JOIN document_chunks c
@@ -823,7 +823,7 @@ export async function fetchChunksByIds(
       rs.paragraph_anchor as paragraphAnchor${includeParagraphEnd ? ", NULL as paragraphAnchorEnd" : ""},
       rs.citation_anchor as citationAnchor,
       rs.chunk_text as chunkText,
-      rs.created_at as createdAt,
+      rs.created_at as createdAt, 999999 as orderRank,
       ${trustLabelSql()} as isTrustedTier
      FROM json_each(?) AS ids
      CROSS JOIN retrieval_search_chunks rs
@@ -907,7 +907,7 @@ export async function fetchChunksByDocumentIds(
         c.paragraph_anchor as paragraphAnchor,
         c.citation_anchor as citationAnchor,
         c.chunk_text as chunkText,
-        c.created_at as createdAt,
+        c.created_at as createdAt, c.chunk_order as orderRank,
         ${trustLabelSql()} as isTrustedTier
        FROM json_each(?) AS ids
        CROSS JOIN documents d
@@ -935,7 +935,7 @@ export async function fetchChunksByDocumentIds(
         rs.paragraph_anchor as paragraphAnchor,
         rs.citation_anchor as citationAnchor,
         rs.chunk_text as chunkText,
-        rs.created_at as createdAt,
+        rs.created_at as createdAt, 999999 as orderRank,
         ${trustLabelSql()} as isTrustedTier
        FROM json_each(?) AS ids
        CROSS JOIN documents d
@@ -968,7 +968,7 @@ export async function fetchChunksByDocumentIds(
           c.paragraph_anchor as paragraphAnchor,
           c.citation_anchor as citationAnchor,
           c.chunk_text as chunkText,
-          c.created_at as createdAt,
+          c.created_at as createdAt, c.chunk_order as orderRank,
           ${trustLabelSql()} as isTrustedTier
          FROM json_each(?) AS ids
          CROSS JOIN documents d
@@ -989,7 +989,7 @@ export async function fetchChunksByDocumentIds(
 
 type PassageFields = Pick<ChunkRow,
   "documentId" | "documentRevision" | "retrievalRevision" | "isTrustedTier" | "chunkId" |
-  "sectionLabel" | "paragraphAnchor" | "citationAnchor" | "chunkText" | "createdAt">;
+  "sectionLabel" | "paragraphAnchor" | "citationAnchor" | "chunkText" | "createdAt" | "orderRank">;
 
 // On sealed partitions every admitted decision already has a full matched row.
 // Read the needed sections together, with the original publication/filter scope.
@@ -1015,12 +1015,12 @@ export async function prefetchDecisionLayerChunks(
     )
     SELECT d.documentId, d.documentRevision, d.retrievalRevision, d.isTrustedTier,
       c.id AS chunkId, c.section_label AS sectionLabel, c.paragraph_anchor AS paragraphAnchor,
-      c.citation_anchor AS citationAnchor, c.chunk_text AS chunkText, c.created_at AS createdAt
+      c.citation_anchor AS citationAnchor, c.chunk_text AS chunkText, c.created_at AS createdAt, c.chunk_order AS orderRank
     FROM selected d CROSS JOIN document_chunks c
     WHERE c.document_id = d.documentId AND ${sections("c.section_label")}
     UNION ALL
     SELECT d.documentId, d.documentRevision, d.retrievalRevision, d.isTrustedTier,
-      rs.chunk_id, rs.section_label, rs.paragraph_anchor, rs.citation_anchor, rs.chunk_text, rs.created_at
+      rs.chunk_id, rs.section_label, rs.paragraph_anchor, rs.citation_anchor, rs.chunk_text, rs.created_at, 999999 AS orderRank
     FROM selected d CROSS JOIN retrieval_search_chunks rs
     WHERE rs.document_id = d.documentId AND rs.active = 1 AND ${sections("rs.section_label")}`;
   for (let index = 0; index < requests.length; index += maxSqliteIdBatchSize) {

@@ -1,4 +1,5 @@
 // Budgeted retrieval orchestration; delegates policy, I/O, ranking and presentation to typed boundaries.
+import { compareRankedPassages } from "./search-passage-order";
 import { sentencePreview } from "./search-snippets";
 import type { SentencePlan } from "./search-sentence";
 import { searchSessionPolicy } from "./search-sessions";
@@ -819,20 +820,7 @@ export async function runSearchInternal(
       })()
     : docAwareScored;
 
-  const reranked = rerankedBase
-    .sort((a, b) => {
-      const diff = b.diagnostics.rerankScore - a.diagnostics.rerankScore;
-      if (diff !== 0) return diff;
-      // Equal scores prefer the more recent DECISION first (PROD-SEARCH-01: broad single-topic
-      // queries produce large score-tied cohorts, and surfacing recent decisions from a tie is
-      // what a user wants), then NS-20's content-stable chain: ingestion timestamp, then chunkId
-      // so equal-score ordering stays deterministic forever.
-      const decisionDateDiff = String(b.row.decisionDate || "").localeCompare(String(a.row.decisionDate || ""));
-      if (decisionDateDiff !== 0) return decisionDateDiff;
-      const createdDiff = b.row.createdAt.localeCompare(a.row.createdAt);
-      if (createdDiff !== 0) return createdDiff;
-      return a.row.chunkId.localeCompare(b.row.chunkId);
-    });
+  const reranked = rerankedBase.sort(compareRankedPassages);
   rerankedCount = reranked.length;
 
   // NS-36 instrumentation: this span (issue-family synthetic seed fetches, up to a dozen serial
@@ -1620,19 +1608,7 @@ export async function runSearchInternal(
 
   const finalizeResultsStartedAt = Date.now();
   const decisionFirst = orderDecisionFirst(
-    decisionScopedDocAware.sort((a, b) => {
-      const diff = b.diagnostics.rerankScore - a.diagnostics.rerankScore;
-      if (diff !== 0) return diff;
-      // Equal scores prefer the more recent DECISION first (PROD-SEARCH-01: broad single-topic
-      // queries produce large score-tied cohorts, and surfacing recent decisions from a tie is
-      // what a user wants), then NS-20's content-stable chain: ingestion timestamp, then chunkId
-      // so equal-score ordering stays deterministic forever.
-      const decisionDateDiff = String(b.row.decisionDate || "").localeCompare(String(a.row.decisionDate || ""));
-      if (decisionDateDiff !== 0) return decisionDateDiff;
-      const createdDiff = b.row.createdAt.localeCompare(a.row.createdAt);
-      if (createdDiff !== 0) return createdDiff;
-      return a.row.chunkId.localeCompare(b.row.chunkId);
-    }),
+    decisionScopedDocAware.sort(compareRankedPassages),
     context
   );
   const decisionLayerMap = new Map<

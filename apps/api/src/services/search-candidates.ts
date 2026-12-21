@@ -1,3 +1,4 @@
+import { comparePassageOrder, compareRankedPassages } from "./search-passage-order";
 import { ALL_TERMS_BOOST, SENTENCE_FIT_BOOST, sentenceFit } from "./search-sentence";
 // Candidate assembly, ordering and decision presentation; no persistence.
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
@@ -514,7 +515,7 @@ export function pickPrimaryAuthorityCandidate(
       if (hasConclusionsLike && !conclusionsLike) score -= 0.04;
       return { candidate, score };
     })
-    .sort((a, b) => b.score - a.score)[0]?.candidate;
+    .sort((a, b) => b.score - a.score || comparePassageOrder(a.candidate.row, b.candidate.row))[0]?.candidate;
 }
 
 
@@ -532,7 +533,7 @@ export function pickSupportingFactCandidate(
   const minimumAnchorScore = sentenceStyle ? 0.14 : 0.08;
   const scored = candidates
     .map((candidate) => ({ candidate, diagnostics: supportingFactAnchorDiagnostics(candidate, context) }))
-    .sort((a, b) => b.diagnostics.score - a.diagnostics.score)
+    .sort((a, b) => b.diagnostics.score - a.diagnostics.score || comparePassageOrder(a.candidate.row, b.candidate.row))
     .filter((item) => item.candidate.row.chunkId !== authorityChunkId);
 
   const acceptable = scored.find((item) => {
@@ -675,16 +676,7 @@ export function orderDecisionFirst(
         };
       });
 
-      const sorted = adjustedCandidates.slice().sort((a, b) => {
-        const diff = b.diagnostics.rerankScore - a.diagnostics.rerankScore;
-        if (diff !== 0) return diff;
-        // NS-20: equal scores tie-broke on ingestion timestamp alone — identical within a batch, so
-      // the residual order was map-insertion order and re-ingesting a document reshuffled results.
-      // chunkId is content-stable and makes equal-score ordering deterministic forever.
-      const createdDiff = b.row.createdAt.localeCompare(a.row.createdAt);
-      if (createdDiff !== 0) return createdDiff;
-      return a.row.chunkId.localeCompare(b.row.chunkId);
-      });
+      const sorted = adjustedCandidates.slice().sort(compareRankedPassages);
       const top = sorted[0];
       const supportScore = sorted.slice(1, 3).reduce((sum, item, index) => {
         const weight = index === 0 ? 0.18 : 0.08;
