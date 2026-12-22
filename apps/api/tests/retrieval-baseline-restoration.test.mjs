@@ -1,4 +1,5 @@
 import { readServiceBoundary } from './helpers/service-boundary-source.mjs';
+import { loadTs } from "./helpers/load-ts.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -30,9 +31,21 @@ test("trusted-id loader prefers rollback state over stale batch-activation trust
   }
 });
 
-test("citation lookup diversification cap remains strict", async () => {
-  const src = await readServiceBoundary(path.resolve(process.cwd(), "src/services/search.ts"));
-  assert.match(src, /queryType === "rules_ordinance" \|\| queryType === "index_code" \? 1/);
-  assert.match(src, /queryType === "citation_lookup" \? 2/);
+test("case-level searches keep only the highest ranked passage per document", () => {
+  const { diversify } = loadTs("src/services/search-candidates.ts");
+  const candidate = (documentId, chunkId) => ({
+    row: { documentId, chunkId, citation: "same", chunkText: "same passage" },
+    diagnostics: { why: [] }
+  });
+  for (const queryType of ["rules_ordinance", "index_code", "citation_lookup", "keyword", "exact_phrase"]) {
+    // Equal citations or excerpts are not a reason to hide a different decision.
+    const rows = [candidate("a", "first"), candidate("a", "later"), candidate("b", "other")];
+    const kept = diversify(rows, { queryType, filters: {} }, 10);
+    assert.deepEqual(kept.map(item => item.row.chunkId), ["first", "other"], queryType);
+  }
+});
+
+test("ranking still compresses scores monotonically before the decision layer", async () => {
+  const src = await readServiceBoundary(path.resolve(process.cwd(), "src/services/search-ranking.ts"));
   assert.match(src, /rerank = Math\.pow\(Math\.max\(0, rerank\), 0\.6\);/);
 });

@@ -542,7 +542,15 @@ function windowAroundHits(text: string, hits: PassageFit["hits"], limit: number)
 export function sentencePreview(context: SearchContext, row: ChunkRow) {
   const fit = sentenceFit(context, row);
   if (!fit && !context.requiredPhrases) return;
+  const local = fit?.evidence?.hits;
+  const equivalent = fit?.evidence?.equivalent ?? 0;
   const hits = [...(fit?.hits ?? [])];
+  // Keep distant terms visible, but center repeated words on the occurrence
+  // that earned the score.
+  if (local) {
+    for (const [i, hit] of hits.entries()) hits[i] = local.find(h => h.term === hit.term) ?? hit;
+    hits.sort((a, b) => a.start - b.start);
+  }
   if (context.requiredPhrases) {
     const body = cachedNormalizedChunkText(row, context);
     for (const pattern of context.requiredPhrases) {
@@ -555,7 +563,7 @@ export function sentencePreview(context: SearchContext, row: ChunkRow) {
   const match = { matched: [] as string[], viaSynonym: [] as string[], missing: [] as string[] };
   if (fit && context.sentence) {
     for (const [i, term] of context.sentence.terms.entries()) {
-      const group = fit.exact & (1 << i) ? match.matched : fit.related & (1 << i) ? match.viaSynonym : match.missing;
+      const group = (fit.exact | equivalent) & (1 << i) ? match.matched : fit.related & (1 << i) ? match.viaSynonym : match.missing;
       group.push(term.word);
     }
   }

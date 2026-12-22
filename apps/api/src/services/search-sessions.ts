@@ -9,7 +9,7 @@ export const searchRankingVersion='search-ranking-m08-v1';
 // Keep the recovery-pinned corpus policy as the base. Invalidate old application
 // snapshots on an ordering change without modifying the sealed release contract.
 export const rankingVersionFor = (env: Env) =>
-  (env.CORPUS_PARTITIONS_JSON ? corpusPartitionPolicy.rankingVersion : searchRankingVersion) + '-sentence-v2';
+  (env.CORPUS_PARTITIONS_JSON ? corpusPartitionPolicy.rankingVersion : searchRankingVersion) + '-sentence-v3';
 export const searchSessionPolicy={scope:'public-published-corpus-v1',ttlMs:600_000,maxBytes:524_288,maxExpandedBytes:8*1024*1024,totalBytes:16*1024*1024,totalSessions:256,maxResults:200,cleanupBatch:32,candidatePageSize:20} as const;
 // Older Workers reject this scope as expired if the deployment is rolled back.
 const compressedScope = 'public-published-corpus-gzip-v1';
