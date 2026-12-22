@@ -255,18 +255,12 @@ test("an uneven sentence search fills a partial partition with scoped fallback h
   await assert.rejects(search(f.env, input, { session: false }), /deferred lookup failed/);
 });
 
-test("a full candidate pool skips only weaker matches and still checks the last partition", async t => {
-  const f = await createPartitionFixture({
-    passageFor: i => i === 31 ? "Mold kitchen window." : i === 0 ? "Only mold." : "Unrelated petition."
-  });
-  t.after(() => f.close());
-  // Even with five of the six workers still busy on early shards, at least
-  // 11 × 20 hits have finished before the last partition can start.
-  const batches = Array.from({ length: 16 }, () => ({}));
-  for (let n = 0, remaining = batches.length * 20; remaining; n++) {
+async function addEarlyMatches(t, f, partitions, perPartition) {
+  const batches = Array.from({ length: partitions }, () => ({}));
+  for (let n = 0, remaining = batches.length * perPartition; remaining; n++) {
     const id = "early-hit-" + n;
     const batch = batches[await corpusPartitionIndex(id)];
-    if (batch && Object.keys(batch).length < 20) {
+    if (batch && Object.keys(batch).length < perPartition) {
       batch[id] = "Mold on a kitchen window.";
       remaining--;
     }
@@ -284,6 +278,57 @@ test("a full candidate pool skips only weaker matches and still checks the last 
     part.revision = store.sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
   }
   f.env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
+}
+
+test("an early lead cannot suppress a later related or broad hit when the global pool falls short", async t => {
+  const f = await createPartitionFixture({
+    passageFor: i => i === 11 ? "Mold in the kitchen." : "Unrelated testimony."
+  });
+  t.after(() => f.close());
+  // The twelfth partition starts after six have finished. All six have
+  // 14 matches, but even all eleven populated shards supply only 154.
+  await addEarlyMatches(t, f, 11, 14);
+  const db = f.stores[11].DB;
+  const prepare = db.prepare;
+  const reads = [];
+  let fail = false;
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    const broad = sql.includes("d.id NOT IN (SELECT value FROM json_each(?))");
+    if (!sql.includes("strict_hits") && !broad) return statement;
+    const all = statement.all;
+    statement.all = async function () {
+      if (fail && reads.length) throw Error("delayed partition unavailable");
+      const result = await all.call(this);
+      const mode = broad ? "broad" : this.args[3] === 0 ? "strict" :
+        sql.includes("search_metadata_substrings") ? "all" : "preferred";
+      reads.push([mode, result.results.map(row => row.documentId)]);
+      return result;
+    };
+    return statement;
+  };
+  for (const [query, initial, refill] of [
+    ["mold kitchen window", "strict", "all"],
+    ["mold window missingterm", "preferred", "broad"]
+  ]) {
+    reads.length = 0;
+    fail = false;
+    await search(f.env, request(query), {session:false});
+    assert.deepEqual(reads, [[initial, []], [refill, [f.ids[11]]]]);
+    reads.length = 0;
+    fail = true;
+    await assert.rejects(search(f.env, request(query), {session:false}), /delayed partition unavailable/);
+  }
+});
+
+test("a full candidate pool skips only weaker matches and still checks the last partition", async t => {
+  const f = await createPartitionFixture({
+    passageFor: i => i === 31 ? "Mold kitchen window." : i === 0 ? "Only mold." : "Unrelated petition."
+  });
+  t.after(() => f.close());
+  // Even with five of the six workers still busy on early shards, at least
+  // 11 × 20 hits have finished before the last partition can start.
+  await addEarlyMatches(t, f, 16, 20);
   const calls = [];
   const broadReads = [];
   for (const [index, { DB }] of f.stores.entries()) {
@@ -312,6 +357,9 @@ test("a full candidate pool skips only weaker matches and still checks the last 
     await search(f.env, request(query));
     assert.equal(calls.length, 32);
     assert.equal(broadReads.includes(0), broad);
+    // Only 120 strong hits are known here, so skipping either lower
+    // priority lookup requires the new scheduling decision.
+    assert.deepEqual(calls.find(call => call.index === 11), { index: 11, broad, topical });
     assert.deepEqual(calls.find(call => call.index === 31), { index: 31, broad, topical });
   }
   const ranked = await search(f.env, request("mold kitchen window"));

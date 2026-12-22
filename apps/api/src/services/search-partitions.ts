@@ -285,12 +285,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Always check every partition for ties and better hits in the winning lane.
   let strictCount = 0;
   let preferredCount = 0;
-  // Combine readiness and discovery on the same shard when there is no global
-  // index-code decision to make. Each completed shard frees a slot immediately.
-  const groups = await mapPartitions(parts, async part => {
+  const discover = async (part: typeof parts[number], mode: 'strict' | 'preferred' | 'all') => {
     const child = ready.get(part.index) ?? await checkReady(part);
-    const skipFallback = plainSentence && preferredCount >= candidateLimit;
-    const topicalLimit = plainSentence && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
+    const skipFallback = mode !== 'all';
+    const topicalLimit = mode === 'strict' ? 0 : discoveryLimit * 2;
     const rows=(await child.DB.prepare(`${preferredSelection} SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
       ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''} FROM ${discoverySource} ${preferredJoin}
       ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
@@ -299,19 +297,44 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
       .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null}>()).results;
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
+    return rows.map(row=>({...row,partition:part.index}));
+  };
+  // A strong start can make the much wider substring lookup unnecessary.
+  // Wait for a full wave and require a wave's worth of headroom in the
+  // projection. This predicts when to defer work, never which hits to keep.
+  const wave = corpusPartitionPolicy.fanout;
+  let completed = 0;
+  const ahead = (count: number) =>
+    completed >= wave && count * parts.length >= (completed + wave) * candidateLimit;
+  const groups = await mapPartitions(parts, async part => {
+    const strictOnly = plainSentence && (strictCount >= candidateLimit || ahead(strictCount));
+    const preferredOnly = plainSentence && (preferredCount >= candidateLimit
+      || (deferAt < perShardLimit && ahead(preferredCount)));
+    const rows = await discover(part, strictOnly ? 'strict' : preferredOnly ? 'preferred' : 'all');
     if (plainSentence) for (const row of rows) {
       if (row.lane === 0) strictCount++;
       if (row.lane != null) preferredCount++;
     }
-    return rows.map(row=>({...row,partition:part.index}));
+    completed++;
+    return {part, rows, strictOnly, deferredFallback: preferredOnly && !strictOnly};
   });
+  if (plainSentence && strictCount < candidateLimit) {
+    // On an uneven corpus replay the original scoped lookup, including
+    // partitions with zero strict hits. A full strict shard needs no refill.
+    const pending = groups.filter(group => group.strictOnly && group.rows.length < perShardLimit);
+    await mapPartitions(pending, async group => {
+      const previous = group.rows.length;
+      group.rows = await discover(group.part, preferredCount >= candidateLimit ? 'preferred' : 'all');
+      preferredCount += group.rows.filter(row => row.lane != null).length - previous;
+    });
+  }
   if (deferAt < perShardLimit && preferredCount < candidateLimit) {
     // All preferred rows precede all broad hits. Fill only the free slots
     // on deferred shards, keeping the original scope, date and ID ordering.
-    const pending = groups.filter(rows => rows.length >= deferAt && rows.length < perShardLimit
-      && rows.every(row => row.lane != null));
-    await mapPartitions(pending, async rows => {
-      const partition = rows[0]!.partition;
+    const pending = groups.filter(({rows,deferredFallback}) => rows.length < perShardLimit
+      && (deferredFallback || (rows.length >= deferAt && rows.every(row => row.lane != null))));
+    await mapPartitions(pending, async ({rows,part}) => {
+      const partition = part.index;
       const child = ready.get(partition)!;
       const fallback = await child.DB.prepare(`SELECT d.id AS documentId, COALESCE(d.decision_date,'') AS decisionDate
         FROM documents d ${scope.where}
@@ -326,7 +349,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
       }
     });
   }
-  const rows = groups.flat();
+  const rows = groups.flatMap(group => group.rows);
   const compareDates = (a:typeof rows[number],b:typeof rows[number]) => b.decisionDate.localeCompare(a.decisionDate);
   const compareTopical = (a:typeof rows[number],b:typeof rows[number]) =>
     (a.lane ?? 2) - (b.lane ?? 2) || (a.topicalRank ?? Number.MAX_VALUE) - (b.topicalRank ?? Number.MAX_VALUE);
