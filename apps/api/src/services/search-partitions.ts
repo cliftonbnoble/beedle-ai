@@ -113,7 +113,7 @@ function cooccurringTerms(groups: string[][]) {
 
 // Both lanes use the same corpus filters and active generation predicate. A
 // literal word hit outranks a looser trigram hit regardless of their BM25 scales.
-function passageHits(index: 'search_chunks_fts' | 'search_body_substrings', sentence: boolean) {
+function passageHits(index: 'search_chunks_fts' | 'search_body_substrings', sentence: boolean, limit = '?') {
   // These FTS5 tables use default BM25 weights. Naming the function lets
   // SQLite apply the bounded sort after the joins instead of requesting an
   // ordered stream of every hit from the virtual table.
@@ -125,7 +125,7 @@ function passageHits(index: 'search_chunks_fts' | 'search_body_substrings', sent
     WHERE ${index} MATCH ?
     AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
       OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1)))
-    ORDER BY ${rank} LIMIT ?`;
+    ORDER BY ${rank} LIMIT ${limit}`;
 }
 
 const matchingDocuments = `d.id IN (SELECT m.document_id FROM search_body_substrings
@@ -253,9 +253,14 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Materializing the bounded FTS lane keeps the auxiliary rank inside its
   // MATCH cursor. The OR lane still admits metadata and looser body matches.
   const plainSentence = Boolean(strict && !required);
+  // Count distinct decisions in the bounded all-word hits before running
+  // either substring lookup. LIMIT 0 skips the related-term BM25 sort.
+  const deferWeaker = '(SELECT enough FROM strict_coverage)';
+  const relatedLimit = plainSentence ? `CASE WHEN ${deferWeaker} THEN 0 ELSE ? END` : '?';
   const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date${required?.citation?',d.citation':''} FROM documents d ${scope.where}),
     ${strict ? `strict_hits AS MATERIALIZED (${passageHits('search_chunks_fts', plainSentence)}),` : ''}
-    topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence)}),
+    ${plainSentence ? 'strict_coverage AS MATERIALIZED (SELECT COUNT(DISTINCT documentId) >= ? AS enough FROM strict_hits),' : ''}
+    topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence, relatedLimit)}),
     preferred_ids AS MATERIALIZED (
       SELECT documentId, COALESCE(MIN(CASE WHEN lane=0 THEN hitRank END),MIN(hitRank)) AS topicalRank, MIN(lane) AS lane
       FROM (${strict ? 'SELECT *,0 AS lane FROM strict_hits UNION ALL ' : ''}
@@ -265,6 +270,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const discoveryScope=preferred ? 'WHERE 1' : scope.where;
   const matches = preferred && !quoted
     ? `CASE WHEN p.documentId IS NOT NULL THEN 1
+        ${plainSentence ? `WHEN ${deferWeaker} THEN 0` : ''}
         WHEN (SELECT count(*) FROM preferred_ids) < ${perShardLimit} THEN (${matchingDocuments}) ELSE 0 END`
     : `${preferred?'p.documentId IS NOT NULL OR ':''}${matchingDocuments}`;
   const requirePreferred = 'AND p.documentId IS NOT NULL';
@@ -279,27 +285,45 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // Always check every partition for ties and better hits in the winning lane.
   let strictCount = 0;
   let preferredCount = 0;
-  // Combine readiness and discovery on the same shard when there is no global
-  // index-code decision to make. Each completed shard frees a slot immediately.
-  const groups = await mapPartitions(parts, async part => {
+  const discover = async (part: typeof parts[number], deferAt: number) => {
     const child = ready.get(part.index) ?? await checkReady(part);
     const skipFallback = plainSentence && preferredCount >= candidateLimit;
     const topicalLimit = plainSentence && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
     const rows=(await child.DB.prepare(`${preferredSelection} SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
       ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''} FROM ${discoverySource} ${preferredJoin}
       ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
-      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(preferred?[preferred,topicalLimit]:[]),
+      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(plainSentence?[deferAt]:[]),...(preferred?[preferred,topicalLimit]:[]),
         ...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),perShardLimit)
       .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null}>()).results;
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
+    return rows.map(row=>({...row,partition:part.index}));
+  };
+  // Start at twice the average share. Lower that threshold only when the
+  // projection has 50% headroom, to avoid extra round trips near the cutoff.
+  // The projection only schedules work. The actual count controls the merge.
+  const share = candidateLimit / parts.length;
+  let completed = 0;
+  const groups = await mapPartitions(parts, async part => {
+    const comfortablyAhead = completed > 0 && strictCount >= 1.5 * completed * share;
+    const deferAt = Math.ceil(comfortablyAhead ? share : 2 * share);
+    const rows = await discover(part, deferAt);
     if (plainSentence) for (const row of rows) {
       if (row.lane === 0) strictCount++;
       if (row.lane != null) preferredCount++;
     }
-    return rows.map(row=>({...row,partition:part.index}));
+    completed++;
+    const deferred = plainSentence && rows.length >= deferAt && rows.length < perShardLimit && rows.every(row => row.lane === 0);
+    return {part, rows, deferred};
   });
-  const rows = groups.flat();
+  if (plainSentence && strictCount < candidateLimit) {
+    // A full shard has no room for weaker matches. Re-run only the deferred
+    // partial shards with the threshold disabled, keeping the same local cut.
+    await mapPartitions(groups.filter(group => group.deferred), async group => {
+      group.rows = await discover(group.part, perShardLimit);
+    });
+  }
+  const rows = groups.flatMap(group => group.rows);
   const compareDates = (a:typeof rows[number],b:typeof rows[number]) => b.decisionDate.localeCompare(a.decisionDate);
   const compareTopical = (a:typeof rows[number],b:typeof rows[number]) =>
     (a.lane ?? 2) - (b.lane ?? 2) || (a.topicalRank ?? Number.MAX_VALUE) - (b.topicalRank ?? Number.MAX_VALUE);

@@ -297,19 +297,16 @@ test("a long full match survives a shard crowded with short partial matches", as
   assert.ok(ranked.total > 1 && ranked.total <= 40);
 });
 
-test("a full candidate pool skips only weaker matches and still checks the last partition", async t => {
-  const f = await createPartitionFixture({
-    passageFor: i => i === 31 ? "Mold kitchen window." : "Unrelated petition."
-  });
-  t.after(() => f.close());
-  // Even with five of the six workers still busy on early shards, at least
-  // 11 × 20 hits have finished before the last partition can start.
-  const batches = Array.from({ length: 16 }, () => ({}));
-  for (let n = 0, remaining = batches.length * 20; remaining; n++) {
+async function addPartitionPassages(t, f, passages) {
+  const batches = passages.map(() => ({}));
+  for (let n = 0, remaining = passages.reduce((sum, rows) => sum + rows.length, 0); remaining; n++) {
     const id = "early-hit-" + n;
-    const batch = batches[await corpusPartitionIndex(id)];
-    if (batch && Object.keys(batch).length < 20) {
-      batch[id] = "Mold on a kitchen window.";
+    const index = await corpusPartitionIndex(id);
+    const batch = batches[index];
+    if (!batch) continue;
+    const position = Object.keys(batch).length;
+    if (position < passages[index].length) {
+      batch[id] = passages[index][position];
       remaining--;
     }
   }
@@ -326,20 +323,84 @@ test("a full candidate pool skips only weaker matches and still checks the last 
     part.revision = store.sqlite.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
   }
   f.env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
-  const calls = [];
+  return batches.map(Object.keys);
+}
+
+function observeDiscovery(f, observe) {
   for (const [index, { DB }] of f.stores.entries()) {
     const prepare = DB.prepare;
     DB.prepare = sql => {
       const stmt = prepare(sql);
       if (!sql.includes("strict_hits")) return stmt;
       const all = stmt.all;
-      stmt.all = function () {
-        calls.push({ index, broad: sql.includes("search_metadata_substrings"), topical: this.args.at(-2) !== 0 });
-        return all.call(this);
+      stmt.all = async function () {
+        const response = await all.call(this);
+        observe(index, response.results, sql, this.args);
+        return response;
       };
       return stmt;
     };
   }
+}
+
+test("one short of the global cutoff, recover related and broad matches from a deferred partition", async t => {
+  const f = await createPartitionFixture({ passageFor: i => i < 2 ? "Mold." : "Unrelated petition." });
+  t.after(() => f.close());
+  const full = "Mold on a kitchen window.";
+  const [first] = await addPartitionPassages(t, f, [
+    [...Array(13).fill(full), "Mold on the kitchen wall."],
+    // Fourteen matching passages, but only seven decisions. Fetch weaker
+    // hits immediately instead of scheduling a second pass here.
+    Array.from({ length: 7 }, () => [full, "The kitchen window showed mold."]),
+    // 13 + 7 + 49 + 90 + 40 = 199 distinct all-word decisions.
+    ...Array.from({ length: 7 }, () => Array(7).fill(full)),
+    ...Array.from({ length: 15 }, () => Array(6).fill(full)),
+    ...Array.from({ length: 8 }, () => Array(5).fill(full))
+  ]);
+  const calls = f.stores.map(() => []);
+  let failRefill = false;
+  observeDiscovery(f, (index, rows) => {
+    calls[index].push(rows);
+    if (failRefill && index === 0 && calls[0].length === 2) throw new Error("refill failed");
+  });
+  const input = { ...request("mold kitchen window"), limit: 100, filters: { approvedOnly: false, jurisdiction: "Test" } };
+  const ranked = await search(f.env, input);
+  assert.deepEqual(calls[0].map(rows => rows.length), [13, 15]);
+  const [initial, refilled] = calls[0];
+  assert.ok(initial.every(row => row.lane === 0));
+  assert.deepEqual(refilled.slice(0, 13), initial);
+  assert.equal(refilled[13].documentId, first.at(-1));
+  assert.equal(refilled[13].lane, 1);
+  assert.equal(refilled[14].documentId, f.ids[0]);
+  assert.equal(refilled[14].lane, null);
+  assert.equal(calls[1].length, 1);
+  assert.equal(calls[1][0].length, 8);
+  // Seven matches per partition are too close to the cutoff to defer.
+  assert.equal(calls[8].length, 1);
+  assert.equal(ranked.total, 200);
+  const second = await search(f.env, { ...input, cursor: ranked.nextCursor });
+  const ids = [...ranked.results, ...second.results].map(row => row.documentId);
+  assert.equal(new Set(ids).size, 200);
+  assert.ok(ids.includes(first.at(-1)));
+  assert.ok(!ids.includes(f.ids[0]));
+  calls[0].length = 0;
+  failRefill = true;
+  await assert.rejects(search(f.env, input), /refill failed/);
+});
+
+test("a full candidate pool skips only weaker matches and still checks the last partition", async t => {
+  const f = await createPartitionFixture({
+    passageFor: i => i === 31 ? "Mold kitchen window." : "Mold in the kitchen."
+  });
+  t.after(() => f.close());
+  // Even with five workers still busy, at least ten 20-hit partitions
+  // have finished before the last one starts.
+  await addPartitionPassages(t, f, Array.from({ length: 16 }, (_, i) =>
+    Array(i === 6 ? 7 : 20).fill("Mold on a kitchen window.")));
+  const calls = [];
+  observeDiscovery(f, (index, rows, sql, args) => {
+    calls.push({ index, rows, broad: sql.includes("search_metadata_substrings"), topical: args.at(-2) !== 0 });
+  });
   for (const [query, broad, topical] of [
     ["mold kitchen window", false, false],
     ["mold kitchen missingterm", false, true],
@@ -348,7 +409,17 @@ test("a full candidate pool skips only weaker matches and still checks the last 
     calls.length = 0;
     await search(f.env, request(query));
     assert.equal(calls.length, 32);
-    assert.deepEqual(calls.find(call => call.index === 31), { index: 31, broad, topical });
+    const last = calls.find(call => call.index === 31);
+    assert.deepEqual([last.broad, last.topical], [broad, topical]);
+    if (!topical) {
+      // After a strong start, seven decisions suffice to defer the
+      // substring lookups even though the global pool is still open.
+      for (const [index, expected] of [[0, 20], [6, 7]]) {
+        const { rows } = calls.find(call => call.index === index);
+        assert.equal(rows.length, expected);
+        assert.ok(rows.every(row => row.lane === 0));
+      }
+    }
   }
   const ranked = await search(f.env, request("mold kitchen window"));
   assert.equal(ranked.total, 200);
