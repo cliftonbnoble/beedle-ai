@@ -71,7 +71,20 @@ test('partition substring filters keep body, metadata and publication scopes ali
   const args=[filtered,[JSON.stringify(ids),'Other judge'],['water'],100,[...ids,'outside']];
   const expected=await indexedLexicalSearch(env,...args);
   assert.deepEqual(expected.map(row=>row.documentId).sort(),['inside','metadata']);
-  assert.deepEqual(await indexedLexicalSearch({...env,CORPUS_LOCAL_PARTITION:0},...args),expected);
+  let plan;
+  const observed = { ...DB, prepare(sql) {
+    const statement = DB.prepare(sql);
+    const bind = statement.bind;
+    statement.bind = function (...values) {
+      const bindings = Object.fromEntries(values.map((v, i) => ['?' + (i+1), v]));
+      plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + sql).all(bindings).map(row => row.detail);
+      return bind.apply(this, values);
+    };
+    return statement;
+  }};
+  assert.deepEqual(await indexedLexicalSearch({DB:observed,CORPUS_LOCAL_PARTITION:0},...args),expected);
+  assert.ok(plan.some(step => step.includes('COVERING INDEX search_body_identity_document')), JSON.stringify(plan));
+  assert.equal(plan.filter(step => /SCAN search_body_substrings VIRTUAL TABLE INDEX/.test(step)).length, 1);
   assert.deepEqual(await indexedLexicalSearch({...env,CORPUS_LOCAL_PARTITION:7},...args.slice(0,4),['outside']),[]);
 });
 test('populated upgrade backfill is bounded, replayable and keeps live source edits',async()=>{

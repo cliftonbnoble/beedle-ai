@@ -49,6 +49,9 @@ test("a first page shares the opening read across checks, then rechecks all part
     const partition = calls.filter(x => x.index === i);
     assert.match(partition[0].sql, / AS schemaObjects/);
     assert.match(partition[0].sql, /FROM vector_lifecycle_epoch/);
+    // Only the three vocabulary samples must be fetched before the query
+    // is known. All remaining first reads include candidate discovery.
+    assert.equal(partition[0].sql.includes("strict_hits"), i >= 3);
     assert.match(partition.at(-1).sql, /SELECT revision FROM vector_lifecycle_epoch/);
     assert.equal(partition.filter(x => x.sql.includes("FROM vector_lifecycle_epoch")).length, 2);
     assert.equal(partition.filter(x => x.sql.includes("SELECT * FROM search_index_build")).length, 0);
@@ -65,6 +68,52 @@ test("a first page shares the opening read across checks, then rechecks all part
   const wire = value => JSON.parse(JSON.stringify(value));
   assert.deepEqual(wire([...result.results, ...next.results]), wire(complete.results.slice(0, 14)));
   assert.equal(batches.length, 1);
+
+  calls.length = 0;
+  const short = await search(fixture.env, { ...input, query: "retained possession" }, { session: false });
+  assert.equal(short.total, 32);
+  const openings = calls.filter(x => x.sql.includes(" AS schemaObjects"));
+  assert.equal(openings.length, 32);
+  assert.ok(openings.every(x => !x.sql.includes("strict_hits") && !x.sql.includes("AS localCounts")));
+  assert.equal(calls.filter(x => x.sql.includes("strict_hits")).length, 32);
+});
+
+test("opening checks remain mandatory on an unsampled partition even without a candidate", async t => {
+  // The fixture titles all contain “possession”, so use body-only terms.
+  const query = "broken kitchen stove";
+  const f = await createPartitionFixture({ passageFor: i => i === 17
+    ? "An unrelated dispute." : query });
+  t.after(() => f.close());
+  const { DB, sqlite } = f.stores[17];
+  const { prepare } = DB;
+  const run = () => search(f.env, { ...input, query }, { session: false });
+  let unavailable = false;
+  let reads = 0;
+  DB.prepare = sql => {
+    const stmt = prepare(sql);
+    if (!sql.includes("strict_hits")) return stmt;
+    assert.ok(sql.includes(" AS schemaObjects"));
+    const all = stmt.all;
+    stmt.all = function () {
+      reads++;
+      if (unavailable || sql.includes("AS localCounts")) throw Error("injected read failure");
+      return all.call(this);
+    };
+    return stmt;
+  };
+  assert.equal((await run()).total, 31);
+  assert.equal(reads, 2, "only the optional word counts may be omitted on retry");
+  unavailable = true;
+  await assert.rejects(run(), /readiness is temporarily unavailable/);
+  unavailable = false;
+  sqlite.exec("UPDATE search_index_build SET phase='documents'");
+  await assert.rejects(run(), /maintenance is incomplete/);
+  sqlite.exec("UPDATE search_index_build SET phase='ready'");
+  sqlite.exec("UPDATE vector_lifecycle_epoch SET revision=revision+1");
+  await assert.rejects(run(), /corpus changed/);
+  sqlite.exec("UPDATE vector_lifecycle_epoch SET revision=revision-1");
+  sqlite.exec("DROP INDEX idx_document_chunks_doc");
+  await assert.rejects(run(), /schema is incomplete/);
 });
 
 test("optional word counts can fail without bypassing schema, maintenance, revision or budget checks", async t => {
