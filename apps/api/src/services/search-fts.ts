@@ -411,7 +411,7 @@ export async function ftsSearch(
   query: string,
   limit: number,
   scopedDocumentIds: string[] = [],
-  options?: { allowActiveDocumentChunkSearch?: boolean; ftsQuery?: string; scanParityRankTerms?: string[] }
+  options?: { allowActiveDocumentChunkSearch?: boolean; ftsQuery?: string; scanParityRankTerms?: string[]; includeParagraphEnd?: boolean }
 ): Promise<ChunkRow[]> {
   if (!env.SEARCH_CAPABILITIES?.fts) return [];
   const ftsQuery = options?.ftsQuery ?? phraseSearchFtsQuery(query);
@@ -495,7 +495,9 @@ export async function ftsSearch(
          d.rules_sections_json as rulesSectionsJson,
          d.ordinance_sections_json as ordinanceSectionsJson,
          search_chunks_fts.section_label as sectionLabel,
-         search_chunks_fts.paragraph_anchor as paragraphAnchor,
+         search_chunks_fts.paragraph_anchor as paragraphAnchor,${options?.includeParagraphEnd ? `
+         (SELECT c.paragraph_anchor_end FROM document_chunks c WHERE c.id=${identity}.chunk_id
+          AND c.document_id=d.id AND ${identity}.source_kind='document') AS paragraphAnchorEnd,` : ''}
          search_chunks_fts.citation_anchor as citationAnchor,
          search_chunks_fts.chunk_text as chunkText,
          search_chunks_fts.created_at as createdAt,

@@ -1,3 +1,4 @@
+import { heatingParagraph, winterHeatingPassage } from './search-winter-heating';
 // Budgeted retrieval orchestration; delegates policy, I/O, ranking and presentation to typed boundaries.
 import { compareRankedPassages } from "./search-passage-order";
 import { sentencePreview } from "./search-snippets";
@@ -34,7 +35,13 @@ export async function runSearchInternal(
   parsed: SearchRequest,
   queryType: SearchContext["queryType"],
   includeDiagnostics: boolean,
-  internalOptions?: { spellCorrected?: boolean; sentence?: SentencePlan; assistantTopic?: boolean; localCounts?: ReadonlyMap<string, number> }
+  internalOptions?: {
+    spellCorrected?: boolean;
+    sentence?: SentencePlan;
+    assistantTopic?: boolean;
+    seasonalEvidence?: ReadonlyMap<string, ReadonlySet<string>>;
+    localCounts?: ReadonlyMap<string, number>;
+  }
 ) {
   env.SEARCH_WORK_BUDGET?.consume("pipelinePasses");
   const searchFtsAvailable=Boolean(env.SEARCH_CAPABILITIES?.fts);
@@ -356,8 +363,12 @@ export async function runSearchInternal(
   const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
   const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
   const supplement = !skipLexicalForVectorFirstIssueSearch && !required && literalQuotedSpans.length === 0 && hasIndexedTrigramTerm;
+  const includeParagraphEnd = parsed.filters.documentIds?.some(id => internalOptions?.seasonalEvidence?.has(id));
   const readSubstrings = () => indexedLexicalSearch(env, where, params, indexedLexicalTerms,
-    recallConfig.lexicalSearchLimit, lexicalScopeDocumentIds, { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch });
+    recallConfig.lexicalSearchLimit, lexicalScopeDocumentIds, {
+      allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch,
+      includeParagraphEnd
+    });
   let substringRows: ChunkRow[] | undefined;
   const localCounts = context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && !required && !literalQuotedSpans.length && !sectionReferenceQuery
     ? internalOptions?.localCounts : undefined;
@@ -365,7 +376,7 @@ export async function runSearchInternal(
   // tier still depends on the previous result, and phrase hits merge first.
   const readPhrase = async (ftsQuery: string, limit: number) => {
     const phraseRead = ftsSearch(env, where, params, effectiveQuery, limit, lexicalScopeDocumentIds,
-      { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery });
+      { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery, includeParagraphEnd });
     if (supplement && context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && !substringRows) {
       const [phrases, substrings] = await Promise.all([phraseRead, readSubstrings()]);
       substringRows = substrings;
@@ -1758,8 +1769,15 @@ export async function runSearchInternal(
   const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics, documentScore }) => {
     const layers = decisionLayerMap.get(row.documentId);
     const primaryAuthorityPassage = layers?.primaryAuthorityPassage;
-    const preview = sentencePreview(context, row);
-    const matchedPassage = toSearchResultPassage({ row, diagnostics }, context);
+    // Keep document scores and authority layers independent of the excerpt.
+    const matched = internalOptions?.seasonalEvidence?.get(row.documentId);
+    const evidence = matched && winterHeatingPassage(row, matched, decisionScopeMerged);
+    const display = evidence?.row ?? row;
+    const preview = sentencePreview(context, display, evidence?.span);
+    const evidenceParagraph = evidence && heatingParagraph(display, evidence.span);
+    const displayScore = display === row ? diagnostics :
+      preScoredByChunkId.get(display.chunkId) ?? scoreRow(display, vectorScores.get(display.chunkId) ?? 0, context);
+    const matchedPassage = toSearchResultPassage({ row: display, diagnostics: displayScore }, context);
     if (preview) matchedPassage.snippet = preview.short;
     const anchor = preview ? matchedPassage : primaryAuthorityPassage;
     return {
@@ -1787,6 +1805,7 @@ export async function runSearchInternal(
       chunkType: anchor?.chunkType || normalizeChunkTypeLabel(row.sectionLabel),
       retrievalReason: diagnostics.why.slice(0, 4),
       matchedPassage,
+      ...(evidenceParagraph ? { evidenceParagraph } : {}),
       ...(preview ? { queryMatch: preview.match } : {}),
       ...layers,
       score: documentScore ?? diagnostics.rerankScore,

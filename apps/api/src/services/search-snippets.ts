@@ -539,7 +539,7 @@ function windowAroundHits(text: string, hits: PassageFit["hits"], limit: number)
   return ranges.map(range => snapSnippetWindow(text, range.start, range.end)).join(" ").replace(/…\s+…/g, " … ").slice(0, limit);
 }
 
-export function sentencePreview(context: SearchContext, row: ChunkRow) {
+export function sentencePreview(context: SearchContext, row: ChunkRow, evidence?: { start: number; end: number }) {
   const fit = sentenceFit(context, row);
   if (!fit && !context.requiredPhrases) return;
   const local = fit?.evidence?.hits;
@@ -571,7 +571,9 @@ export function sentencePreview(context: SearchContext, row: ChunkRow) {
     match.matched = uniq([...match.matched, ...(context.literalSpans ?? []).flatMap(tokenize)]).slice(0, 8);
   }
   const text = row.chunkText.replace(/\s+/g, " ").trim().normalize("NFC");
-  const full = windowAroundHits(text, hits, context.snippetMaxLength);
-  const short = full.length <= 270 ? full : windowAroundHits(text, hits, 270);
+  // Window both lengths around the complete reason for this seasonal hit.
+  const displayHits = evidence ? [{ ...evidence, term: -1 }] : hits;
+  const full = windowAroundHits(text, displayHits, context.snippetMaxLength);
+  const short = full.length <= 270 ? full : windowAroundHits(text, displayHits, 270);
   return { full, short, match };
 }

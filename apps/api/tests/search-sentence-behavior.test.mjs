@@ -496,3 +496,96 @@ test("fully quoted queries never relax to words in other passages, metadata or a
     assert.equal((await search(env, request(absent))).total, 0);
   }
 });
+
+test("winter heating discovery keeps literal hits and limits expansion to nearby seasonal failures", async t => {
+  const texts = [
+    "The heater was not working in December.",
+    "The water heater was not working in January.",
+    "The heater stopped working in February.",
+    "The heater did not work in January.",
+    "The heater was not working in August.",
+    "In December the inspector visited. " + "Later ".repeat(24) + "the heater was not working.",
+    "The heater was not working all winter.",
+    "The heater was working in February.",
+  ];
+  const f = await createPartitionFixture({passageFor: i => texts[i] ?? "Unrelated petition."});
+  t.after(() => f.close());
+  const runs = [];
+  observeDiscovery(f, (index, rows, _sql, args) => runs.push({
+    index, rows, changed: args.some(s => typeof s === 'string' && s.includes('NEAR("heater"'))
+  }));
+  for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
+    runs.length=0;
+    const r=await search(f.env,{...request(q),limit:12});
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v4");
+    assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
+    assert.deepEqual([...new Set(runs.filter(row=>row.rows.some(r=>r.lane===0)).map(row=>row.index))].sort(),[0,2,3,6]);
+  }
+  for (const q of [
+    "water heater not working in winter", "heater was not working in summer", "heater worked in winter",
+    "loss of parking space in the garage", "no heat in January", '"heater not working in winter"',
+    "heater was not working in the winter months", "heater not working in winter with no hot water"
+  ]) {
+    runs.length=0;
+    await search(f.env,{...request(q),limit:12});
+    assert.equal(runs.some(row=>row.changed),false,q);
+  }
+});
+
+const { selectWinterCandidates, winterHeatingPassage, winterHeatingSpan, heatingParagraph } =
+  loadTs("src/services/search-winter-heating.ts");
+
+test("winter discovery protects strict hits, deduplicates across lanes and keeps both limits", () => {
+  const hit = (documentId, partition, lane, extras) => ({
+    documentId, partition, lane, decisionDate: "", topicalRank: 1, ...extras
+  });
+  const ordinary = [hit("literal", 0, 0), hit("kept", 1, 1), hit("weak", 2, 1)];
+  const seasonal = [
+    hit("kept", 1, 0, { winterChunk: "ordinary-match" }),
+    hit("new", 2, 0, { winterChunk: "other" }),
+    hit("new", 2, 0, { winterChunk: "correct" }),
+    hit("duplicate-shard", 0, 0, { winterChunk: "outside" })
+  ];
+  const { candidates, seasonalEvidence } = selectWinterCandidates(ordinary, seasonal, 3, 1);
+  assert.deepEqual(candidates.map(r => r.documentId), ["literal", "kept", "new"]);
+  assert.equal(seasonalEvidence.has("kept"), false);
+  assert.deepEqual([...seasonalEvidence.get("new")], ["other", "correct"]);
+});
+
+test("a multi-paragraph seasonal match keeps both snippet sizes and the jump on the evidence", () => {
+  const { sentencePreview } = loadTs("src/services/search-snippets.ts");
+  const sentence = buildSentencePlan(sentenceSeeds("heater not working in winter"));
+  const winner = {
+    documentId: "example", documentRevision: 3, retrievalRevision: 8, paragraphAnchor: "facts-p1",
+    chunkId: "old", citationAnchor: "example#facts-p1", chunkText: "The heater never worked."
+  };
+  const detail = {
+    ...winner, chunkId: "support", paragraphAnchor: "facts-p3", paragraphAnchorEnd: "facts-p5",
+    citationAnchor: "example#facts-p3",
+    chunkText: "A different heater stopped working in July. " + "Another sentence. ".repeat(62) +
+      "\n\nThe tenant wrote about the repairs.\n\nIn January the heater stopped working. " + "Later. ".repeat(100)
+  };
+  const choices = new Map([[winner.chunkId, winner], [detail.chunkId, detail]]);
+  const match = winterHeatingPassage(winner, new Set([detail.chunkId]), choices);
+  assert.equal(match.row, detail);
+  assert.equal(heatingParagraph(detail, match.span), "facts-p5");
+  assert.equal(heatingParagraph({ ...detail, paragraphAnchorEnd: "facts-p4" }, match.span), undefined);
+  assert.equal(heatingParagraph({ ...detail, paragraphAnchorEnd: "law-p5" }, match.span), undefined);
+  const { full, short } = sentencePreview({ sentence, snippetMaxLength: 1200 }, match.row, match.span);
+  for (const excerpt of [full, short]) assert.match(excerpt, /In January the heater stopped working/);
+  assert.ok(short.length <= 270 && full.length <= 1200);
+});
+
+test("never borrow a heating passage from another document, an old revision or a missing chunk", () => {
+  const winner = { documentId: "one", documentRevision: 2, retrievalRevision: 1, chunkId: "original" };
+  const option = { ...winner, chunkId: "support", paragraphAnchor: "facts-p2", citationAnchor: "cite#facts-p2",
+    chunkText: "In January the heater stopped working." };
+  for (const change of [{ documentId: "two" }, { documentRevision: 1 }, { retrievalRevision: 0 },
+    { paragraphAnchor: "" }, { citationAnchor: "" }, { chunkText: "In January the heater worked." }]) {
+    const rows = new Map([["support", { ...option, ...change }]]);
+    assert.equal(winterHeatingPassage(winner, new Set(["support"]), rows), undefined);
+  }
+  assert.equal(winterHeatingPassage(winner, new Set(["support"]), new Map()), undefined);
+  assert.ok(winterHeatingSpan("December: heater not working."));
+  assert.equal(winterHeatingSpan("December " + "later ".repeat(12) + "heater not working"), undefined);
+});

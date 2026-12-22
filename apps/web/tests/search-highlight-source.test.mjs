@@ -94,7 +94,8 @@ test("ranked cards expose the matching excerpt, missing words and ordinary and m
   assert.match(src, /queryMatch && group\.top\.matchedPassage\?\.snippet/);
   assert.match(src, /queryMatch\.missing\.length > 0/);
   assert.match(src, /Missing from this passage/);
-  assert.match(src, /encodeURIComponent\(group\.top\.paragraphAnchor\)/);
+  assert.match(src, /const readerAnchor = group\.top\.evidenceParagraph \?\? group\.top\.paragraphAnchor/);
+  assert.match(src, /encodeURIComponent\(readerAnchor\)/);
   assert.match(src, /mold in the kitchen windows/);
   assert.match(src, /“kitchen window” mold/);
   assert.match(src, /remove the quotes/);
