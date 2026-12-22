@@ -11,7 +11,7 @@ import type { Env } from "../lib/types";
 import { SearchIndexUnavailableError } from "../lib/http";
 import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
-import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
+import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, readFtsTiers, type PhraseTier, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
 import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
 import { ftsQuote, requiredQuotedQuery, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
 import { andOfGroupsFtsQuery, missingRequiredWord, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
@@ -41,6 +41,7 @@ export async function runSearchInternal(
     assistantTopic?: boolean;
     seasonalEvidence?: ReadonlyMap<string, ReadonlySet<string>>;
     localCounts?: ReadonlyMap<string, number>;
+    combinePhraseTiers?: boolean;
   }
 ) {
   env.SEARCH_WORK_BUDGET?.consume("pipelinePasses");
@@ -372,11 +373,48 @@ export async function runSearchInternal(
   let substringRows: ChunkRow[] | undefined;
   const localCounts = context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && !required && !literalQuotedSpans.length && !sectionReferenceQuery
     ? internalOptions?.localCounts : undefined;
-  // Overlap substring recall with the first viable phrase tier. Each later
-  // tier still depends on the previous result, and phrase hits merge first.
-  const readPhrase = async (ftsQuery: string, limit: number) => {
-    const phraseRead = ftsSearch(env, where, params, effectiveQuery, limit, lexicalScopeDocumentIds,
-      { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery, includeParagraphEnd });
+  const ladderGroups = queryDerived.normalizedPhraseConceptGroups;
+  const relaxedTiers = (docFrequencies: ReadonlyMap<string, number>) => {
+    const rarityRankedGroups =
+      docFrequencies.size > 0
+        ? ladderGroups
+            .map((group, position) => ({ group, position, df: docFrequencies.get(group[0] ?? "") ?? 0 }))
+            .filter((entry) => entry.df > 0)
+            .sort((a, b) => a.df - b.df || a.position - b.position)
+        : null;
+    return [4, 3, 2].map(keepGroups => {
+      // DF ranking applies ONLY to the k=2 tier: at k=2 the length proxy fails catastrophically
+      // (it can pick two corpus-ubiquitous tokens), while at k=4/3 the length ordering is what the
+      // NL benchmark was tuned and eval-verified against — DF-reordering those tiers measurably
+      // starved it of a judged doc.
+      const ftsQuery =
+        keepGroups === 2 && rarityRankedGroups && rarityRankedGroups.length >= keepGroups && ladderGroups.length > keepGroups
+          ? andOfGroupsFtsQuery(
+              rarityRankedGroups
+                .slice(0, keepGroups)
+                .sort((a, b) => a.position - b.position)
+                .map(({ group }) => group)
+            )
+          : relaxedPhraseFtsQuery(
+              effectiveQuery,
+              {
+                normalizedGroups: ladderGroups,
+                phraseTokens: queryDerived.phraseTokens
+              },
+              keepGroups,
+              localCounts
+            );
+      return { ftsQuery, keepGroups, limit: recallConfig.lexicalSearchLimit };
+    }).filter(tier => tier.ftsQuery);
+  };
+  const localTiers = internalOptions?.combinePhraseTiers && localCounts && phraseFtsEligible && queryType === "keyword" && searchFtsAvailable
+    ? relaxedTiers(localCounts) : undefined;
+  // The database may skip empty tiers, but a nonempty relaxed tier must
+  // pass the row guard below before any remaining reads can be omitted.
+  let prefetched: ChunkRow[][] = [];
+  const readPhrase = async (tiers: PhraseTier[]) => {
+    const phraseRead = readFtsTiers(env, where, params, tiers, lexicalScopeDocumentIds,
+      { allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, includeParagraphEnd });
     if (supplement && context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && !substringRows) {
       const [phrases, substrings] = await Promise.all([phraseRead, readSubstrings()]);
       substringRows = substrings;
@@ -388,7 +426,12 @@ export async function runSearchInternal(
     // Both the exact phrase and the AND of variant groups must be impossible.
     // The independent substring channel can still find metadata or partial words.
     const skipPhrase = missingRequiredWord(queryDerived.normalizedPhraseConceptGroups, localCounts, queryDerived.phraseTokens);
-    if (!skipPhrase) lexicalRows = await readPhrase(phraseFtsQuery, phraseFtsSearchLimit(recallConfig, pageWindow));
+    if (!skipPhrase) {
+      const first = { ftsQuery: phraseFtsQuery, limit: phraseFtsSearchLimit(recallConfig, pageWindow) };
+      [lexicalRows, ...prefetched] = await readPhrase([first, ...(localTiers ?? [])]);
+    } else if (localTiers?.length) {
+      prefetched = await readPhrase(localTiers);
+    }
     logStage("phrase_fts_search", { enabled: searchFtsAvailable, rowCount: lexicalRows.length });
     // Remember the best all-spans-containing chunk per document NOW — later stages can promote a
     // different chunk of the same document (vector neighbor, decision-layer authority passage) as
@@ -452,41 +495,12 @@ export async function runSearchInternal(
     // 870), which built guard-hostile tiers and pushed those queries onto the ~500k-row parity
     // fetch (measured 10-12s). Rarest-first ordering makes the k=2 tier the constraint core.
     if (queryType === "keyword" && phraseFtsEligible && searchFtsAvailable) {
-      const ladderGroups = queryDerived.normalizedPhraseConceptGroups;
-      const docFrequencies = localCounts ?? (ladderGroups.length >= 3
+      const tiers = localTiers ?? relaxedTiers(localCounts ?? (ladderGroups.length >= 3
         ? await fetchFtsTokenDocFrequencies(env, ladderGroups.map((group) => group[0] ?? ""))
-        : new Map<string, number>());
-      const rarityRankedGroups =
-        docFrequencies.size > 0
-          ? ladderGroups
-              .map((group, position) => ({ group, position, df: docFrequencies.get(group[0] ?? "") ?? 0 }))
-              .filter((entry) => entry.df > 0)
-              .sort((a, b) => a.df - b.df || a.position - b.position)
-          : null;
-      for (const keepGroups of [4, 3, 2]) {
-        // DF ranking applies ONLY to the k=2 tier: at k=2 the length proxy fails catastrophically
-        // (it can pick two corpus-ubiquitous tokens), while at k=4/3 the length ordering is what the
-        // NL benchmark was tuned and eval-verified against — DF-reordering those tiers measurably
-        // starved it of a judged doc.
-        const relaxedFtsQuery =
-          keepGroups === 2 && rarityRankedGroups && rarityRankedGroups.length >= keepGroups && ladderGroups.length > keepGroups
-            ? andOfGroupsFtsQuery(
-                rarityRankedGroups
-                  .slice(0, keepGroups)
-                  .sort((a, b) => a.position - b.position)
-                  .map(({ group }) => group)
-              )
-            : relaxedPhraseFtsQuery(
-                effectiveQuery,
-                {
-                  normalizedGroups: ladderGroups,
-                  phraseTokens: queryDerived.phraseTokens
-                },
-                keepGroups,
-                localCounts
-              );
-        if (!relaxedFtsQuery) continue;
-        const tierRows = await readPhrase(relaxedFtsQuery, recallConfig.lexicalSearchLimit);
+        : new Map<string, number>()));
+      for (const tier of tiers) {
+        const { keepGroups } = tier;
+        const tierRows = prefetched.shift() ?? (await readPhrase([tier]))[0];
         // A tier only wins if its rows can survive the row guard — a relaxed AND that dropped the
         // guard-required group (the length proxy can prefer a corpus-ubiquitous token like
         // "decision" over the topical one) delivers rows the guard eliminates wholesale, which then

@@ -350,7 +350,9 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     : { candidates: [...historical,...byRelevance.filter(row=>!prioritized.has(row.documentId))].slice(0,candidateLimit),
         seasonalEvidence: undefined };
   const byPartition=new Map<number,string[]>();
-  for (const {documentId,partition} of candidates) {
+  const strictPartitions = new Set<number>();
+  for (const {documentId,partition,lane} of candidates) {
+    if (lane === 0) strictPartitions.add(partition);
     const list=byPartition.get(partition)??[];
     list.push(documentId);
     byPartition.set(partition,list);
@@ -363,7 +365,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,filters:{...input.filters,documentIds},cursor:undefined,offset:0,
       limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
-      {sentence, assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index)});
+      {sentence, assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
+        // A strict discovery hit makes an empty first read unlikely. This
+        // only chooses a SQL plan. The phrase query still runs in full.
+        combinePhraseTiers: plainSentence && !strictPartitions.has(part.index)});
   });
   const preference=new Map<string,number>();
   for(const row of candidates) {
