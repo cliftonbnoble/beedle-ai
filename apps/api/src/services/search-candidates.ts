@@ -1,5 +1,5 @@
 import { comparePassageOrder, compareRankedPassages } from "./search-passage-order";
-import { ALL_TERMS_BOOST, SENTENCE_FIT_BOOST, sentenceFit } from "./search-sentence";
+import { passageBoost, sentenceFit } from "./search-sentence";
 // Candidate assembly, ordering and decision presentation; no persistence.
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
 import { getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, isSupportingFactSectionLabel, normalizeChunkTypeLabel, textContainsIssueSignal } from "./search-query-analysis";
@@ -916,7 +916,9 @@ export function orderDecisionFirst(
         let matched = displayRows[0]!;
         for (const candidate of displayRows) {
           const fit = sentenceFit(context, candidate.row)!;
-          const boost = SENTENCE_FIT_BOOST * fit.score + (fit.complete ? ALL_TERMS_BOOST : 0);
+          // Refine the final order and excerpt without changing which decisions
+          // get admitted for evidence gathering, or the quoted search path.
+          const boost = (decisionLayerMap && fit.evidence?.boost) ?? passageBoost(fit);
           if (boost > sentenceBoost) {
             sentenceBoost = boost;
             bestFit = fit.score;

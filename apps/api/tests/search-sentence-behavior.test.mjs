@@ -73,6 +73,102 @@ test("typed words outrank related words, short gaps beat distant matches, and mo
   assert.ok(!regularSearchForms("fix").includes("fixs"));
 });
 
+function preferEvidence(query, stronger, ...weaker) {
+  const plan = buildSentencePlan(sentenceSeeds(query));
+  const score = text => passageFit(plan, text).evidence.boost;
+  for (const alternative of weaker) {
+    assert.ok(score(stronger) > score(alternative), JSON.stringify({ query, stronger, alternative }));
+  }
+}
+
+test("local evidence separates locations, list items and the object of a removal", () => {
+  preferEvidence("cracks in the bedroom ceiling", "cracks appeared in the bedroom ceiling.",
+    "cracks in the hall; bedroom ceiling stains.",
+    "(1) cracks in the hall (2) bedroom ceiling stains.",
+    "cracks in the hall. bedroom ceiling stains.");
+  preferEvidence("storage locker was removed", "the owner removed the storage locker.",
+    "she asked what would happen if the storage locker was removed.",
+    "the tenant removed boxes from the storage locker.",
+    "a lock on the storage locker was removed.");
+  preferEvidence("roommate moved out", "the roommate moved out.", "the roommate moved into the house.");
+  preferEvidence("water coming into the garage", "water coming into the garage.",
+    "water coming from the garage.");
+  preferEvidence("manager refused to replace the carpet", "the manager repeatedly refused to replace the carpet.",
+    "the manager asked but the resident refused to replace the carpet.",
+    "the resident refused the offer from the manager to replace the carpet.");
+});
+
+test("negation qualifies the nearby action, even when the adjudicator rejects the allegation", () => {
+  preferEvidence("owner did not refund the fee", "the claim that the owner did not refund the fee was denied.",
+    "there was no dispute that the owner refunded the fee.",
+    "the owner refunded the fee but did not replace the door.");
+  preferEvidence("owner entered without notice", "it was not proven that the owner entered without prior notice.",
+    "the owner entered after giving notice.");
+  preferEvidence("owner entered without notice", "the owner entered without giving the occupant notice.",
+    "the owner entered with notice.");
+  preferEvidence("window doesn't close", "the window didn't close.",
+    "the door did not close, the window was drafty.",
+    "the window would close.");
+  preferEvidence("tenant complained about smoke", "the tenant complained about smoke.",
+    "the tenant never complained about smoke.");
+});
+
+test("durations require a nearby subject and the correct number immediately before the unit", () => {
+  for (const count of ["two","2"]) {
+    const query = "dryer not working for " + count + " months";
+    for (const value of ["two","2"]) {
+      preferEvidence(query, "the dryer was not working for " + value + " months.",
+        "two dryers were not working. the amount per month was disputed.",
+        "the dryer was not working for 12 months.",
+        "the dryer was not working for 1.2 months.",
+        "the dryer was not working. the lift was not working for two months.");
+    }
+  }
+  preferEvidence("no heat for three days", "there was no heat for 3 days.", "there was no heat for 13 days.");
+  const plan = buildSentencePlan(sentenceSeeds("heat for two weeks and water for three days"));
+  assert.equal(plan.duration, undefined);
+});
+
+test("a change of state belongs to the named subject, including alternate wording and rejected claims", () => {
+  for (const evidence of [
+    "the bedroom radiator stopped working in december.",
+    "the claim that the bedroom radiator did not work was dismissed."
+  ]) {
+    preferEvidence("bedroom radiator stopped working", evidence,
+      "the bedroom radiator was fine. the hall radiator stopped working.",
+      "they agreed to stop using the bedroom radiator while work continued.");
+  }
+  preferEvidence("manager replaced the mailbox without giving the resident a key",
+    "the manager replaced the mailbox and did not give the resident a key.",
+    "the resident replaced the mailbox without giving the manager a key.",
+    "the manager replaced the mailbox and gave the resident a key.");
+});
+
+test("opposite directions of a repeated verb both matter, and so does who moved", () => {
+  preferEvidence("owner moved in after resident moved out",
+    "the resident moved out in november and the owner moved in the following month.",
+    "the owner complained after the resident moved in.",
+    "the owner moved out and the resident moved in.");
+  preferEvidence("resident moved out before owner moved in",
+    "the resident moved out before the owner moved in.",
+    "the owner moved out before the resident moved in.");
+});
+
+test("the selected occurrence drives both excerpts and keeps numeric equivalents and source anchors together", async t => {
+  const { env } = await corpus(t, {
+    supported: "The dryer was working. " + "They filed a report. ".repeat(20) +
+      "The dryer was not working for 2 months. " + "An inspection followed. ".repeat(20),
+    unrelated: "Two dryers were working. The monthly payment was due each month."
+  });
+  const rows = (await search(env, { ...request("dryer not working for two months"), snippetMaxLength:1200 })).results;
+  assert.equal(rows[0].documentId, "supported");
+  assert.ok(rows.some(row => row.documentId === "unrelated"));
+  assert.deepEqual(rows[0].queryMatch, { matched:["dryer","working","two","months"], viaSynonym:[], missing:[] });
+  for (const text of [rows[0].snippet, rows[0].matchedPassage.snippet]) assert.match(text, /dryer was not working for 2 months/);
+  assert.ok(rows[0].matchedPassage.snippet.length <= 270);
+  assert.equal(rows[0].chunkId, rows[0].matchedPassage.chunkId);
+});
+
 test("rarity comes from indexed rows, with equal credit on missing or failed vocabulary reads", async t => {
   const { env } = await corpus(t, { a:"A cigarette was found.", b:"The unit was locked.", c:"This unit was empty.", d:"The unit was painted." });
   const query = "cigarette unit";

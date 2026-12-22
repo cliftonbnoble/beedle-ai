@@ -1,30 +1,61 @@
 import { conceptVariantsForToken, regularSearchForms, irregularVariantsForToken } from "@beedle/shared";
 import { cachedNormalizedChunkText } from "./search-query-analysis";
-import { escapeRegex, SHORT_FILLER_TOKENS, STOPWORD_TOKENS, tokenize, uniq } from "./search-text";
+import { escapeRegex, normalize, SHORT_FILLER_TOKENS, STOPWORD_TOKENS, tokenize, uniq } from "./search-text";
 import type { ChunkRow, SearchContext } from "./search-types";
+import { evidenceWindow, type EvidenceHints, type Hit, type EvidenceWindow } from "./search-sentence-evidence";
 
 export const SENTENCE_FIT_BOOST = 2;
 // A directly supported passage wins a close race against a partial topic match.
 export const ALL_TERMS_BOOST = 0.25;
 export type Vocabulary = { passages: number; counts: Map<string, number> };
-type Seed = { word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
+type Seed = EvidenceHints & { word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
+const amounts = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 
 export function sentenceSeeds(query: string, mixed = false): Seed[] {
   if (/["“”„‟]|\b[TL][\s-]?\d{4,}\b|\b\d{1,4}\.\d+/i.test(query)) return [];
   const tokens = tokenize(query);
+  const normalized = normalize(query);
+  const negated = new Set(Array.from(normalized.matchAll(/n['’]t ([a-z]+)/g), match => match[1]));
   // Keep time and quantity words in a sentence, but never promote generic
   // short tokens like "you", "get" and "any" to scarce content terms.
   const words = uniq(tokens).filter(word => word.length >= 3 && !STOPWORD_TOKENS.has(word)
     && (!SHORT_FILLER_TOKENS.has(word) || /^(?:day|one|two)$/.test(word)));
   if (words.length < (mixed ? 1 : 2)) return [];
+  // Tokenization drops isolated digits. Keep a quantity with its unit for
+  // scoring only, without adding numbers to the discovery query or session.
+  const durations = [];
+  for (const match of normalized.matchAll(/(?<![\w.])([a-z]+|\d{1,4}) (hours?|days?|weeks?|months?|years?)\b/g)) {
+    const amount = match[1]!;
+    const value = /^\d+$/.test(amount) ? Number(amount) : amounts.indexOf(amount);
+    if (value < 0) continue;
+    const forms = [String(value), amounts[value]].filter(Boolean);
+    durations.push({ unit: match[2], word: amount, prefix: new RegExp("(?<![\\w.])(?:" + forms.join("|") + ")[ -]$") });
+  }
+  // Keep broad matches when several different durations are requested.
+  const duration = durations.length === 1 ? durations[0] : undefined;
   return words.slice(0, 32).map(word => {
     // “Moved out” and “moved in” describe opposite events. A particle
     // can qualify a verb without becoming an independent search term.
     const at = tokens.indexOf(word);
     const next = tokens[at + 1];
     const seed: Seed = { word, forms: regularSearchForms(word) };
+    const previous = tokens[at - 1] ?? "";
+    if (/^(?:no|not|never|without)$/.test(previous) || negated.has(word)) seed.negative = true;
+    if (previous === "stopped" && word.endsWith("ing")) seed.negative = "stopped";
+    if (/^(?:was|were|been|is|are)$/.test(previous) && word.endsWith("ed")) seed.passive = true;
+    if (word.endsWith("ed") && words.includes(previous) && /^(?:to|the|an?)$/.test(next ?? "")) seed.subject = previous;
+    if (next === "into" && word.endsWith("ing")) seed.into = true;
+    if (/^(?:in|on|around|at)$/.test(previous === "the" ? tokens[at - 2] ?? "" : previous)) seed.location = true;
+    if (duration?.unit === word) seed.amount = duration;
     if (/^(?:mov(?:e[sd]?|ing)|lock(?:ed|s|ing)?)$/.test(word) && next && ["in", "into", "out"].includes(next)) {
       seed.qualifier = next === "out" ? "out" : "in";
+      // Discovery uses a unique set of words. A repeated verb with opposite
+      // directions still describes two different events in the question.
+      const reverse = seed.qualifier === "out" ? ["in", "into"] : ["out"];
+      if (tokens.some((token, i) => token === word && reverse.includes(tokens[i + 1] ?? ""))) {
+        seed.counterpart = pattern(seed.forms.flatMap(form => reverse.map(part => form + " " + part)), "");
+        if (words.includes(previous)) seed.subject = previous;
+      }
     } else if (tokens[at - 1] === "during" || (tokens[at - 1] === "the" && tokens[at - 2] === "during")) {
       // “During the day” expresses timing, whereas “three days” gives a duration.
       seed.qualifier = "during";
@@ -33,14 +64,14 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
   });
 }
 
-function pattern(forms: string[]) {
-  return new RegExp("(?<![a-z0-9])(?:" + forms.map(escapeRegex).join("|") + ")(?![a-z0-9])", "g");
+function pattern(forms: string[], flags = "g") {
+  return new RegExp("(?<![a-z0-9])(?:" + forms.map(escapeRegex).join("|") + ")(?![a-z0-9])", flags);
 }
 
 // Use the same term weights in every partition. Summed row counts approximate the
 // union of a word's forms (a passage can contain both singular and plural).
 export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
-  const terms = seeds.map(({ word, forms, qualifier }, index) => {
+  const terms = seeds.map(({ word, forms, qualifier, ...hints }, index) => {
     const exact = forms.filter(form => form === word || !vocabulary || vocabulary.counts.has(form));
     // The irregular dictionary includes related concepts such as "mold" → "mildew".
     // Reserve full credit for surface forms, even when the dictionary mixes the two.
@@ -52,11 +83,24 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
       if (qualifier === "during") return ["during the " + form, "during " + form];
       return qualifier === "out" ? [form + " out"] : [form + " in", form + " into"];
     }));
-    return { word, index, weight, exact, loose, qualified, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
+    return { word, index, weight, exact, loose, qualified, ...hints, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
   }).sort((a, b) => b.weight - a.weight || a.index - b.index).slice(0, 8);
   const selected = (count: number) => terms.slice(0, count).sort((a, b) => a.index - b.index);
+  const ordered = selected(8);
+  const unit = ordered.findIndex(term => term.amount);
+  const amount = ordered[unit]?.amount;
+  const count = amount ? ordered.findIndex(term => term.word === amount.word) : -1;
+  const subjects = ordered.map((_, i) => i).filter(i => i !== unit && i !== count);
+  // "Not working" alone could refer to any service. Require another
+  // content word when available, but allow a lone subject like "no heat".
+  const timed = subjects.filter(i => !ordered[i]!.negative);
   return {
-    terms: selected(8),
+    terms: ordered,
+    location: ordered.some(term => term.location),
+    actions: ordered.flatMap((term, i) => term.subject || term.counterpart ? [i] : []),
+    negated: ordered.some(term => term.negative),
+    duration: amount && subjects.length
+      ? { unit, count, prefix: amount.prefix, subjects: timed.length ? timed : subjects } : undefined,
     discovery: selected(4),
     groups: selected(6).map(term => [...term.exact, ...term.loose]),
     weight: terms.reduce((sum, term) => sum + term.weight, 0)
@@ -64,8 +108,11 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
 }
 export type SentencePlan = ReturnType<typeof buildSentencePlan>;
 
-type Hit = { start: number; end: number; term: number };
-export type PassageFit = { score: number; hits: Hit[]; exact: number; related: number; complete: boolean };
+export type PassageFit = { score: number; hits: Hit[]; exact: number; related: number; complete: boolean; evidence?: EvidenceWindow };
+
+export function passageBoost(fit: PassageFit) {
+  return SENTENCE_FIT_BOOST * fit.score + (fit.complete ? ALL_TERMS_BOOST : 0);
+}
 
 // Shortest interval containing one occurrence of every present term. Prefer
 // direct evidence to a nearer synonym, and earlier text on a tie.
@@ -97,7 +144,7 @@ function tightestHits(events: Hit[], needed: number): Hit[] {
   });
 }
 
-export function passageFit(plan: SentencePlan, text: string): PassageFit {
+export function passageFit(plan: SentencePlan, text: string, useEvidence = true): PassageFit {
   const events: Hit[] = [];
   let weight = 0, present = 0, exact = 0, related = 0;
   let complete = true;
@@ -106,7 +153,7 @@ export function passageFit(plan: SentencePlan, text: string): PassageFit {
       regex.lastIndex = 0;
       const before = events.length;
       let match: RegExpExecArray | null;
-      while ((match = regex.exec(text))) events.push({ term, start: match.index, end: regex.lastIndex });
+      while ((match = regex.exec(text))) events.push({ term, start: match.index, end: regex.lastIndex, qualified: regex === entry.qualified });
       return events.length > before;
     };
     const qualified = entry.qualified && collect(entry.qualified);
@@ -123,7 +170,12 @@ export function passageFit(plan: SentencePlan, text: string): PassageFit {
   const hits = tightestHits(events, present);
   const width = present < 2 ? Infinity : hits.at(-1)!.start - hits[0]!.start;
   const closeness = width <= 160 ? 1 : width <= 400 ? 0.6 : width <= 900 ? 0.3 : 0;
-  return { score: weight / plan.weight * (0.75 + 0.25 * closeness), hits, exact, related, complete: complete && exact === (1 << plan.terms.length) - 1 };
+  const fit: PassageFit = { score: weight / plan.weight * (0.75 + 0.25 * closeness), hits, exact, related, complete: complete && exact === (1 << plan.terms.length) - 1 };
+  if (useEvidence && plan.terms.length >= 2) {
+    // tightestHits has already put the occurrences into reading order.
+    fit.evidence = evidenceWindow(plan, text, events, { exact, related, boost: passageBoost(fit) });
+  }
+  return fit;
 }
 
 export function sentenceFit(context: SearchContext, row: ChunkRow): PassageFit | undefined {
@@ -132,7 +184,7 @@ export function sentenceFit(context: SearchContext, row: ChunkRow): PassageFit |
   let fit = cache.get(row);
   if (!fit) {
     context.workBudget?.consume("scoringOperations");
-    fit = passageFit(context.sentence, cachedNormalizedChunkText(row, context));
+    fit = passageFit(context.sentence, cachedNormalizedChunkText(row, context), !context.requiredPhrases);
     cache.set(row, fit);
   }
   return fit;
