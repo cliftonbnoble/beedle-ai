@@ -52,33 +52,56 @@ export async function inspectSearchReadiness(env:DatabaseEnv){
 }
 type ReadyRow = SearchState & {schemaObjects:string; revision:number|null; localCounts?:string} & Partial<VocabularyRow>;
 type VocabularyRead = {sample: boolean; terms: string};
-function readReadyRow(env:Env,lookup?:VocabularyRead) {
-  return env.DB.prepare(`SELECT state.*,
+type Discovery = { sql: string; params: (string | number)[] };
+export type DiscoveryRow = { documentId: string; decisionDate: string; topicalRank?: number | null; lane?: number | null; winterChunk?: string | null };
+
+async function readReadyRow(env:Env,lookup?:VocabularyRead,discovery?: Discovery) {
+  const sql = `SELECT state.*,
     ${env.CORPUS_LOCAL_PARTITION === undefined ? 'NULL' : '(SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1)'} AS revision,
     (SELECT json_group_array(json_object('name',name,'type',type)) FROM (${searchObjectsSql})) AS schemaObjects
     ${lookup?.sample ? ', sample.passages, sample.frequencies' : ''}
     ${lookup && !lookup.sample ? `, (${tokenFrequenciesSql}) AS localCounts` : ''}
     FROM (SELECT 1) LEFT JOIN (${searchStateSql}) state ON 1=1
-    ${lookup?.sample ? `CROSS JOIN (${sentenceVocabularySql}) sample` : ''}`)
-   .bind(searchObjectNames,...(lookup ? [lookup.terms] : [])).first<ReadyRow>();
+    ${lookup?.sample ? `CROSS JOIN (${sentenceVocabularySql}) sample` : ''}`;
+  const params = [searchObjectNames, ...(lookup ? [lookup.terms] : [])];
+  if (!discovery) {
+    const row = await env.DB.prepare(sql).bind(...params).first<ReadyRow>();
+    return { row, candidates: undefined };
+  }
+  // Return the opening checks once, including when discovery finds nothing.
+  // Keep the bounded query intact and its numeric ranks in SQLite columns.
+  const result = await env.DB.prepare(`WITH opening AS MATERIALIZED (${sql}),
+      hits AS (SELECT ROW_NUMBER() OVER () AS ordinal, selected.* FROM (${discovery.sql}) selected)
+    SELECT hits.*, opening.* FROM (SELECT 1)
+    LEFT JOIN hits ON 1
+    LEFT JOIN opening ON hits.ordinal IS NULL OR hits.ordinal = 1
+    ORDER BY hits.ordinal`)
+    .bind(...params, ...discovery.params)
+    .all<ReadyRow & DiscoveryRow & { ordinal: number | null }>();
+  const row = result.results[0];
+  const candidates = row?.ordinal === null ? [] : result.results.map(
+    ({ documentId, decisionDate, topicalRank, lane, winterChunk }) =>
+      ({ documentId, decisionDate, topicalRank, lane, winterChunk }));
+  return { row, candidates };
 }
 
-export async function readSearchReadiness(env:Env,lookup?:VocabularyRead){
+export async function readSearchReadiness(env:Env,lookup?:VocabularyRead,discovery?: Discovery){
  try{
   // A vocabulary failure may drop term weighting, never a mandatory check.
-  let row:ReadyRow|null;
-  try { row=await readReadyRow(env,lookup); }
+  let result;
+  try { result=await readReadyRow(env,lookup,discovery); }
   catch(error) {
     if(!lookup)throw error;
     env.SEARCH_WORK_BUDGET?.assertAvailable();
-    row=await readReadyRow(env);
+    result=await readReadyRow(env,undefined,discovery);
   }
+  const { row, candidates } = result;
   if(!row||missingSearchObjects(JSON.parse(row.schemaObjects)).length)throw new SearchIndexUnavailableError('Search schema is incomplete. Complete migrations before serving search.');
   if(!searchStateIsReady(row))throw new SearchIndexUnavailableError('Search index maintenance is incomplete. Complete the bounded builders before serving search.');
   const vocabulary = row.passages !== undefined && row.frequencies !== undefined
     ? {passages:row.passages,frequencies:row.frequencies} : null;
   const child:Env={...env,SEARCH_CAPABILITIES:{schemaVersion:row.schemaVersion,fts:true,vocabulary:true}};
-  return {child,revision:row.revision,vocabulary,localCounts:row.localCounts ?? row.frequencies};
+  return {child,candidates,revision:row.revision,vocabulary,localCounts:row.localCounts ?? row.frequencies};
  }catch(error){
   if(error instanceof SearchIndexUnavailableError)throw error;
   env.SEARCH_WORK_BUDGET?.assertAvailable();

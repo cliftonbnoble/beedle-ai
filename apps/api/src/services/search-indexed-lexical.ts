@@ -20,23 +20,30 @@ export async function indexedLexicalSearch(env:Env,where:string,params:Array<str
     : supported.filter(term => !supported.some(other => other.length < term.length && term.includes(other)));
   const match=candidates.map(quote).join(' OR ');
   const scope=where+(scopedDocumentIds.length?' AND '+searchDocumentIdSetSql:'');
-  // Both index maps join on d.id = m.document_id. Check the bounded set on
-  // the posting first so off-list hits need no document lookup. Publication,
-  // generation and user filters still run against their original tables.
-  const postingScope = env.CORPUS_LOCAL_PARTITION === undefined ? scope
-    : scope.replaceAll(searchDocumentIdSetSql, 'm.document_id IN (SELECT value FROM json_each(?))');
+  // Keep the same parameter positions in both indexed channels.
   const scopedParams=[...params,...(scopedDocumentIds.length?[JSON.stringify(scopedDocumentIds)]:[])];
-  // Numbered bindings reuse the scope in both independent indexed channels.
-  let position=0;const numberedScope=postingScope.replace(/\?/g,()=>`?${++position}`);
-  const matchPosition=++position;const primary=options.allowActiveDocumentChunkSearch?'1=1':`NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=d.id AND a.active=1)`;
+  // For a common word, probing the identity table for every trigram hit
+  // can touch most of a partition. Build the allowed rowids once from the
+  // document index. Unary + keeps SQLite on one ordered MATCH scan rather
+  // than restarting MATCH for each allowed rowid. Both sides are integers.
+  const postingScope = (channel: "body" | "metadata") => {
+    const ids = 'SELECT value FROM json_each(?)';
+    const filter = channel === "body"
+      ? `+search_body_substrings.rowid IN (SELECT scoped.row_id FROM search_body_identity scoped WHERE scoped.document_id IN (${ids}))`
+      : `m.document_id IN (${ids})`;
+    let index = 0;
+    const sql = partitioned ? scope.replaceAll(searchDocumentIdSetSql, filter) : scope;
+    return sql.replace(/\?/g, () => `?${++index}`);
+  };
+  const matchPosition=scopedParams.length+1;const primary=options.allowActiveDocumentChunkSearch?'1=1':`NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=d.id AND a.active=1)`;
   // Metadata hits need two representative passages per decision. Seek the first
   // source positions via idx_chunks_doc_order. An active retrieval batch replaces
   // the document passages and uses anchors because it has no chunk_order.
   // Keep the bounded candidates on the outside of the final join. Scanning
   // the identity table here would visit every passage in the partition.
   const lookup=`WITH
-    body AS MATERIALIZED (SELECT m.row_id FROM search_body_substrings JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid JOIN documents d ON d.id=m.document_id ${numberedScope} AND search_body_substrings MATCH ?${matchPosition} AND ${options.metadataOnly?'0':'1'} AND ((m.source_kind='document' AND ${primary}) OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1))) ORDER BY search_body_substrings.rowid LIMIT ${substringRecallLimits.body}),
-    metadata AS MATERIALIZED (SELECT d.id FROM search_metadata_substrings JOIN search_document_identity m ON m.row_id=search_metadata_substrings.rowid JOIN documents d ON d.id=m.document_id ${numberedScope} AND search_metadata_substrings MATCH ?${matchPosition} ORDER BY search_metadata_substrings.rowid LIMIT ${substringRecallLimits.metadataDocuments}),
+    body AS MATERIALIZED (SELECT m.row_id FROM search_body_substrings JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid JOIN documents d ON d.id=m.document_id ${postingScope("body")} AND search_body_substrings MATCH ?${matchPosition} AND ${options.metadataOnly?'0':'1'} AND ((m.source_kind='document' AND ${primary}) OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1))) ORDER BY search_body_substrings.rowid LIMIT ${substringRecallLimits.body}),
+    metadata AS MATERIALIZED (SELECT d.id FROM search_metadata_substrings JOIN search_document_identity m ON m.row_id=search_metadata_substrings.rowid JOIN documents d ON d.id=m.document_id ${postingScope("metadata")} AND search_metadata_substrings MATCH ?${matchPosition} ORDER BY search_metadata_substrings.rowid LIMIT ${substringRecallLimits.metadataDocuments}),
     candidates AS (
       SELECT row_id FROM body
       UNION

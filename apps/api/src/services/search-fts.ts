@@ -404,6 +404,8 @@ export async function lexicalSearch(
   return indexedLexicalSearch(env,where,params,terms,limit,scopedDocumentIds,options);
 }
 
+export type PhraseTier = { ftsQuery: string; limit: number };
+
 export async function ftsSearch(
   env: Env,
   where: string,
@@ -415,7 +417,22 @@ export async function ftsSearch(
 ): Promise<ChunkRow[]> {
   if (!env.SEARCH_CAPABILITIES?.fts) return [];
   const ftsQuery = options?.ftsQuery ?? phraseSearchFtsQuery(query);
-  if (!ftsQuery) return [];
+  const [rows] = await readFtsTiers(env, where, params, [{ ftsQuery, limit }], scopedDocumentIds, options);
+  return rows;
+}
+
+// Return one array per attempted tier, stopping at the first nonempty result.
+// Only the caller can tell whether those rows survive the query guard.
+export async function readFtsTiers(
+  env: Env,
+  where: string,
+  params: Array<string | number>,
+  tiers: PhraseTier[],
+  scopedDocumentIds: string[],
+  options?: { allowActiveDocumentChunkSearch?: boolean; scanParityRankTerms?: string[]; includeParagraphEnd?: boolean }
+): Promise<[ChunkRow[], ...ChunkRow[][]]> {
+  if (!env.SEARCH_CAPABILITIES?.fts || !tiers[0]?.ftsQuery) return [[]];
+  const { ftsQuery, limit } = tiers[0];
 
   const useScopedDocumentIds = scopedDocumentIds.length > 0;
   const hasBoundedScope = useScopedDocumentIds || where.includes(searchDocumentIdSetSql);
@@ -479,9 +496,7 @@ export async function ftsSearch(
     ? `lexicalRank DESC, searchableAt DESC, ${parityOrderRankExpr} ASC, chunkId ASC`
     : "bm25(search_chunks_fts), searchableAt DESC, orderRank ASC, chunkId ASC";
 
-  try {
-    const rows = await env.DB.prepare(
-      `SELECT
+  const select = `SELECT
          ${identity}.chunk_id as chunkId,
          d.id as documentId, d.document_revision as documentRevision, d.retrieval_revision as retrievalRevision,
          d.title,
@@ -514,17 +529,45 @@ export async function ftsSearch(
          )
          ${parityMatch ? `AND ${parityMatch.clause}` : ""}
        ORDER BY ${orderByExpr}
-       LIMIT ?`
-    )
+       LIMIT`;
+  // Keep the original bounded MATCH, scope, rank and limit for each tier.
+  // LIMIT 0 prevents opening any weaker MATCH once a stronger one has rows.
+  // Single-scope plain sentences have at most four tiers (12 parameters).
+  if (stableIdentities && !parityRank && documentScopeParams.length === 1 && tiers.length > 1 && tiers.length <= 4) {
+    const names = tiers.map((_, i) => `phrase_${i}`);
+    const statements = names.map((name, i) => {
+      const prior = names.slice(0, i).map(prev => `EXISTS (SELECT 1 FROM ${prev})`).join(" OR ");
+      return `${name} AS MATERIALIZED (${select} ${prior ? `CASE WHEN ${prior} THEN 0 ELSE ? END` : "?"})`;
+    });
+    const union = names.map((name, i) => `SELECT *, ${i} AS phraseTier FROM ${name}`).join(" UNION ALL ");
+    try {
+      const { results } = await env.DB.prepare(`WITH ${statements.join(", ")} ${union}
+        ORDER BY lexicalRank DESC, searchableAt DESC, orderRank ASC, chunkId ASC`)
+        .bind(...tiers.flatMap(tier => [...documentScopeParams, tier.ftsQuery, tier.limit]))
+        .all<ChunkRow & { phraseTier?: number }>();
+      const tried = results[0]?.phraseTier ?? tiers.length - 1;
+      for (const row of results) delete row.phraseTier;
+      const hits: [ChunkRow[], ...ChunkRow[][]] = [results];
+      for (let i = 0; i < tried; i++) hits.unshift([]);
+      return hits;
+    } catch (error) {
+      env.SEARCH_WORK_BUDGET?.assertAvailable();
+      if (isSearchSchemaError(error)) throw new SearchIndexUnavailableError("Search schema is incomplete. Complete migrations and index maintenance.");
+      // A failed compound statement proves no tier empty. Retry individually.
+      env.TELEMETRY?.tag("pipeline", "query_failed");
+    }
+  }
+  try {
+    const rows = await env.DB.prepare(`${select} ?`)
       .bind(...(parityRank?.params ?? []), ...documentScopeParams, ftsQuery, ...(parityMatch?.params ?? []), limit)
       .all<ChunkRow>();
-    return rows.results ?? [];
+    return [rows.results ?? []];
   } catch (error) {
     env.TELEMETRY?.tag("pipeline","query_failed");
     // Structural loss after readiness must fail the current request. Other
     // query failures retain their distinct sentinel; no isolate state changes.
     if(isSearchSchemaError(error))throw new SearchIndexUnavailableError("Search schema is incomplete. Complete migrations and index maintenance.");
-    return FTS_SEARCH_ERROR_RESULT;
+    return [FTS_SEARCH_ERROR_RESULT];
   }
 }
 

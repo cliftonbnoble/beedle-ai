@@ -4,7 +4,7 @@ import type { Env } from '../lib/types';
 import type { SearchContext } from './search-types';
 import { SearchIndexUnavailableError } from '../lib/http';
 import { assertPartitionRevision, corpusPartitions, corpusPartitionIndex, mapPartitions } from './corpus-partitions';
-import { readSearchReadiness, searchReadyEnvironment } from './search-readiness';
+import { readSearchReadiness, searchReadyEnvironment, type DiscoveryRow } from './search-readiness';
 import { buildSentencePlan, sentenceSeeds, type SentencePlan } from './search-sentence';
 import { combineVocabulary, localWordCounts, vocabularyForms } from './search-vocabulary';
 import { runSearchInternal } from './search-pipeline';
@@ -161,25 +161,27 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const seeds = keyword && kind === 'search' && !selected && !codes.length ? sentenceSeeds(input.query) : [];
   let revision:number;
   let preparedSentence:SentencePlan|undefined;
+  // Combine discovery only for the 3–6 word ladder that needs local counts.
+  // With no local counts, separate readiness reads keep short searches cheap.
+  const words = env.SEARCH_CAPABILITIES?.vocabulary !== false && seeds.length >= 3 && seeds.length <= 6
+    ? seeds.map(seed => seed.word) : [];
+  const localTerms = words.length ? JSON.stringify(words) : undefined;
+  const acceptOpening = (part: typeof parts[number], state: Awaited<ReturnType<typeof readSearchReadiness>>) => {
+    assertPartitionRevision(state.revision,part.revision);
+    ready.set(part.index,state.child);
+    if (words.length) {
+      const counts = localWordCounts(words, state.localCounts);
+      if (counts) countsByPartition.set(part.index, counts);
+    }
+  };
   if (seeds.length) {
-    // This path always visits the whole layout. Read each sealed revision,
-    // readiness state and optional vocabulary in one trip before discovery.
-    // A document filter must still check revisions outside the requested set.
     const forms = env.SEARCH_CAPABILITIES?.vocabulary === false ? undefined : vocabularyForms(seeds);
-    // The relaxed phrase ladder uses at most six group heads. For longer
-    // sentences the sample must select the groups first, so keep lazy reads.
-    const words = forms && seeds.length >= 3 && seeds.length <= 6 ? seeds.map(seed => seed.word) : [];
-    const localTerms = words.length ? JSON.stringify(words) : undefined;
-    const samples = await mapPartitions(parts, async part => {
+    // Only the sample contributes to global weights. Read other local
+    // counts with the first candidate query once those weights are known.
+    const samples = await mapPartitions(localTerms ? sample : parts, async part => {
       const sampled = sample.includes(part);
-      const terms = sampled ? forms : localTerms;
-      const state = await readSearchReadiness(local(part),terms ? {sample:sampled,terms} : undefined);
-      assertPartitionRevision(state.revision,part.revision);
-      ready.set(part.index,state.child);
-      if (words.length) {
-        const counts = localWordCounts(words, state.localCounts);
-        if (counts) countsByPartition.set(part.index, counts);
-      }
+      const state = await readSearchReadiness(local(part),sampled && forms ? {sample:true,terms:forms} : undefined);
+      acceptOpening(part, state);
       return sampled ? [state.vocabulary] : [];
     });
     revision = layout.partitions[0]!.revision;
@@ -293,17 +295,25 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   let strictCount = 0;
   let preferredCount = 0;
   const discover = async (part: typeof parts[number], deferAt: number) => {
-    const child = ready.get(part.index) ?? await checkReady(part);
     const skipFallback = plainSentence && preferredCount >= candidateLimit;
     const topicalLimit = plainSentence && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
     const ordinary = `SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
       ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''}${winter ? ',NULL AS winterChunk' : ''} FROM ${discoverySource} ${preferredJoin}
       ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`;
     const select = winter ? `SELECT * FROM (${ordinary})${seasonalHits}` : ordinary;
-    const rows=(await child.DB.prepare(`${preferredSelection} ${select}`)
-      .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(plainSentence?[deferAt]:[]),...(preferred?[preferred,topicalLimit]:[]),
-        ...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),perShardLimit,...(winter?[winter,perShardLimit]:[]))
-      .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null;winterChunk?:string|null}>()).results;
+    const sql = `${preferredSelection} ${select}`;
+    const params = [...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(plainSentence?[deferAt]:[]),
+      ...(preferred?[preferred,topicalLimit]:[]),...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),
+      perShardLimit,...(winter?[winter,perShardLimit]:[])];
+    let rows: DiscoveryRow[];
+    if (localTerms && !ready.has(part.index)) {
+      const state = await readSearchReadiness(local(part),{sample:false,terms:localTerms},{sql,params});
+      acceptOpening(part, state);
+      rows = state.candidates!;
+    } else {
+      const child = ready.get(part.index) ?? await checkReady(part);
+      rows = (await child.DB.prepare(sql).bind(...params).all<DiscoveryRow>()).results;
+    }
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
     const hits = rows.map(row=>({...row,partition:part.index}));
@@ -350,7 +360,9 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     : { candidates: [...historical,...byRelevance.filter(row=>!prioritized.has(row.documentId))].slice(0,candidateLimit),
         seasonalEvidence: undefined };
   const byPartition=new Map<number,string[]>();
-  for (const {documentId,partition} of candidates) {
+  const strictPartitions = new Set<number>();
+  for (const {documentId,partition,lane} of candidates) {
+    if (lane === 0) strictPartitions.add(partition);
     const list=byPartition.get(partition)??[];
     list.push(documentId);
     byPartition.set(partition,list);
@@ -363,7 +375,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,filters:{...input.filters,documentIds},cursor:undefined,offset:0,
       limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
-      {sentence, assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index)});
+      {sentence, assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
+        // A strict discovery hit makes an empty first read unlikely. This
+        // only chooses a SQL plan. The phrase query still runs in full.
+        combinePhraseTiers: plainSentence && !strictPartitions.has(part.index)});
   });
   const preference=new Map<string,number>();
   for(const row of candidates) {
