@@ -44,6 +44,16 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
     if (previous === "stopped" && word.endsWith("ing")) seed.negative = "stopped";
     if (/^(?:was|were|been|is|are)$/.test(previous) && word.endsWith("ed")) seed.passive = true;
     if (word.endsWith("ed") && words.includes(previous) && /^(?:to|the|an?)$/.test(next ?? "")) seed.subject = previous;
+    // Only infer an object for a simple repair request ending in a noun.
+    // Leave compound requests and prepositional phrases on the broad path.
+    if (seed.subject && /^(?:refused|declined|failed)$/.test(word) && next === "to" && /^(?:fix|repair)$/.test(tokens[at + 2] ?? "")) {
+      const tail = tokens.slice(at + 3);
+      if (/^(?:the|an)$/.test(tail[0] ?? "")) tail.shift();
+      const target = tail.at(-1);
+      const simple = tail.length === 1 || (tail.length === 2 && /^(?:[a-z]+(?:ing|ed)|broken)$/.test(tail[0]!));
+      if (simple && target && words.includes(target)) seed.repairTarget = target;
+    }
+    if (seed.negative && next && /^(?:up|off|down|away|back)$/.test(next)) seed.particle = next;
     if (next === "into" && word.endsWith("ing")) seed.into = true;
     if (/^(?:in|on|around|at)$/.test(previous === "the" ? tokens[at - 2] ?? "" : previous)) seed.location = true;
     if (duration?.unit === word) seed.amount = duration;
@@ -83,10 +93,11 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
       if (qualifier === "during") return ["during the " + form, "during " + form];
       return qualifier === "out" ? [form + " out"] : [form + " in", form + " into"];
     }));
-    return { word, index, weight, exact, loose, qualified, ...hints, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
+    return { word, index, weight, exact, loose, qualified, qualifier, ...hints, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
   }).sort((a, b) => b.weight - a.weight || a.index - b.index).slice(0, 8);
   const selected = (count: number) => terms.slice(0, count).sort((a, b) => a.index - b.index);
   const ordered = selected(8);
+  const repairTarget = ordered.find(term => term.repairTarget)?.repairTarget;
   const unit = ordered.findIndex(term => term.amount);
   const amount = ordered[unit]?.amount;
   const count = amount ? ordered.findIndex(term => term.word === amount.word) : -1;
@@ -96,6 +107,9 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
   const timed = subjects.filter(i => !ordered[i]!.negative);
   return {
     terms: ordered,
+    repairObject: repairTarget ? ordered.findIndex(term => term.word === repairTarget) : -1,
+    passiveDirections: ordered.some(term => term.passive)
+      ? ordered.flatMap((term, i) => term.qualifier === "in" || term.qualifier === "out" ? [i] : []) : [],
     location: ordered.some(term => term.location),
     actions: ordered.flatMap((term, i) => term.subject || term.counterpart ? [i] : []),
     negated: ordered.some(term => term.negative),

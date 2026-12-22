@@ -5,6 +5,8 @@ export type EvidenceHints = {
   negative?: true | "stopped";
   passive?: boolean;
   subject?: string;
+  repairTarget?: string;
+  particle?: string;
   counterpart?: RegExp;
   into?: boolean;
   location?: boolean;
@@ -18,16 +20,59 @@ const windowLength = 220;
 const boundary = /[;!?]|[.](?=\s|$)|(?:^|\s)(?:\(\d+\)|\d+\)|\([a-z]\))|\b(?:but|however|whereas)\b/;
 const negative = /\b(?:not|never|no|without|failed to|failure to|stopped|unable to|[a-z]+n['’]t)(?: (?:yet|been|ever|any|a|the|longer|prior|proper|giving|him|her|written|able|to|fully|consistently|properly|always|working|consistent supply of)){0,4} $/;
 const withoutGiving = /\bwithout (?:giving|providing) (?:the |an? )?\w+ (?:prior |written )?$/;
+// A single negation can cover two verbs, as in "did not fit or close".
+// Do not carry it across a new subject, punctuation or a contrast.
+const sharedNegative = /^ (?:(?:do|does|did|will|would|can|could) )?(?:not|never|cannot|[a-z]+n['’]t) [a-z]+ (?:or|nor) $/;
 const hypothetical = /\b(?:if|would(?! not)|could(?! not)|might|shall|propos(?:e[ds]?|ing)|plans? to|threaten(?:ed|s)? to|either|or by|under (?:certain|some) circumstances)\b/;
+
+type PassageSupport = { directionMatched: boolean; repairObject?: Hit };
+
+// Limit weaker repair evidence to a named actor who did not act or
+// an object that remained unrepaired. "No reason not to fix" is neither.
+const activeFailure = /^ (?:(?:(?:did|does|do|will|would|could|had|has|have) not|[a-z]+n['’]t|never) (?:yet )?|failed to )$/;
+const passiveFailure = /^ (?:[a-z]+ ){0,2}(?:was|were|is|are|has|have|had) (?:not|never) (?:yet )?(?:been )?$/;
+
+function repairSupport(plan: SentencePlan, text: string, hits: Hit[], term: number, named?: Hit) {
+  if (!named) return 0;
+  const index = named.term;
+  const action = hits.find(h => h.term === term);
+  if (!action) {
+    // A documented failure to fix the named object is weaker evidence
+    // than an explicit refusal. A completed repair earns neither bonus.
+    const object = hits.find(h => h.term === index);
+    const repair = hits.find(h => /^(?:fix|repair)$/.test(plan.terms[h.term]!.word));
+    if (!object || !repair) return 0;
+    const gap = object.start < repair.start ? text.slice(object.end, repair.start) : text.slice(repair.end, object.start);
+    if (/[,;]|\b(?:and|or)\b/.test(gap)) return 0;
+    if (object.start < repair.start) return passiveFailure.test(gap) ? 0.45 : 0;
+    const actor = hits.find(h => plan.terms[h.term]!.word === plan.terms[term]!.subject && h.end < repair.start);
+    return actor && activeFailure.test(text.slice(actor.end, repair.start)) ? 0.45 : 0;
+  }
+  // "Fix the leak" and "make repairs" can refer back to an already
+  // named object. A different action on the object is partial evidence.
+  const mentioned = named.end <= action.start;
+  const after = text.slice(action.end, action.end + 55);
+  if (mentioned && /^ to (?:make (?:[a-z]+ )?repairs?(?! to\b)|(?:fix|repair) (?:it|them))\b/.test(after)) return 1.5;
+  for (const hit of hits) {
+    if (hit.start < action.end) continue;
+    const between = text.slice(action.end, hit.start);
+    if (hit.term === index && /^ to (?:[a-z]+ ){1,4}$/.test(between)) {
+      return /^ to (?:fix|repair) /.test(between) ? 1.5 : 1;
+    }
+    if (mentioned && hit.term === index - 1 && /ing$/.test(plan.terms[hit.term]!.word)
+      && /^ to (?:fix|repair) (?:the )?$/.test(between)) return 1.5;
+  }
+  return 0;
+}
 
 // A second party can be the one refusing an offer or changing a lock.
 // Test the subject before crediting other qualifiers on that action.
-function actionSupport(plan: SentencePlan, text: string, hits: Hit[], phrase: string) {
+function actionSupport(plan: SentencePlan, text: string, hits: Hit[], phrase: string, passage: PassageSupport) {
   let adjustment = 0;
   let actorMatched = true;
   for (const term of plan.actions) {
     const index = hits.findIndex(hit => hit.term === term);
-    const { subject, counterpart } = plan.terms[term]!;
+    const { subject, counterpart, repairTarget } = plan.terms[term]!;
     const action = hits[index];
     const prior = hits[index - 1];
     const sameActor = !subject || (action && prior && plan.terms[prior.term]!.word === subject
@@ -38,22 +83,24 @@ function actionSupport(plan: SentencePlan, text: string, hits: Hit[], phrase: st
       const nearby = text.slice(Math.max(0, action.start - windowLength), action.end + windowLength);
       if (!counterpart.test(nearby)) return;
       adjustment += 1.5;
-    } else if (action) {
+    } else if (action && !sameActor) {
+      adjustment -= 0.75;
+    } else if (!plan.negated || /\b(?:without|not|no|never|failed to)\b/.test(phrase)) {
       // Do not reward the actor alone when the question also specifies
       // what the actor failed to do.
-      if (!sameActor) adjustment -= 0.75;
-      else if (!plan.negated || /\b(?:without|not|no|never|failed to)\b/.test(phrase)) adjustment += 1;
+      if (repairTarget && plan.repairObject >= 0) adjustment += repairSupport(plan, text, hits, term, passage.repairObject);
+      else if (action) adjustment += 1;
     }
   }
   return { actorMatched, adjustment };
 }
 
 // Limit negation to the immediate action. A rejected claim is still relevant.
-function relationship(plan: SentencePlan, text: string, hits: Hit[], allPresent: boolean) {
+function relationship(plan: SentencePlan, text: string, hits: Hit[], passage: PassageSupport, allPresent: boolean) {
   const first = hits[0]!;
   const last = hits[hits.length - 1]!;
   const phrase = text.slice(first.start, last.end);
-  const support = actionSupport(plan, text, hits, phrase);
+  const support = actionSupport(plan, text, hits, phrase, passage);
   if (!support) return -1;
   const prefix = text.slice(Math.max(0, first.start - 55), first.start).split(boundary).pop()!;
   const suffix = text.slice(last.end, last.end + 45);
@@ -77,7 +124,14 @@ function relationship(plan: SentencePlan, text: string, hits: Hit[], allPresent:
       // A predicate in a previous list item may describe another object.
       const separated = hits.some(other => other.term < hit.term && other.start > hit.end &&
         text.slice(hit.end, other.start).includes(","));
-      const supported = support.actorMatched && !separated && (negative.test(before) || withoutGiving.test(before));
+      const prior = hits[index - 1];
+      const coordinated = prior && prior.term === hit.term - 1 && /\b[a-z]+ (?:and|or|nor) $/.test(before);
+      const shared = coordinated && sharedNegative.test(text.slice(prior.end, hit.start));
+      const supported = support.actorMatched && !separated && (negative.test(before) || withoutGiving.test(before) || shared);
+      // "Does not open the window, which opens and closes" negates a
+      // different action. Do not transfer that evidence to the pair.
+      if (!supported && coordinated && /\b(?:not|never|cannot|[a-z]+n['’]t)\b/.test(prefix + phrase)) adjustment -= 0.35;
+      if (supported && term.particle) adjustment += hasParticle(text, hit, term.particle) ? 0.35 : -0.35;
       // "The fan stopped working" also matches "the fan did not work".
       // Connect that change of state to the whole subject in this clause.
       if (term.negative === "stopped") {
@@ -94,7 +148,8 @@ function relationship(plan: SentencePlan, text: string, hits: Hit[], allPresent:
       const inward = /^ into\b/.test(text.slice(hit.end, hit.end + 8));
       adjustment += inward ? (/\bfrom\b/.test(phrase) ? 1.15 : 0.75) : -0.5;
     }
-    if (term.passive && !conditional) {
+    // A passive change cannot compensate for a missing or reversed move.
+    if (term.passive && !conditional && passage.directionMatched) {
       // "The service was removed" and "removed the service" both describe
       // the service itself. "Removed items from the service" does not.
       const next = hits[index + 1];
@@ -108,14 +163,29 @@ function relationship(plan: SentencePlan, text: string, hits: Hit[], allPresent:
   return Math.max(-1, Math.min(1.5, adjustment));
 }
 
+function hasParticle(text: string, hit: Hit, particle: string) {
+  return text.slice(hit.end, hit.end + 10).match(/^ ([a-z]+)\b/)?.[1] === particle;
+}
+
+// "Refuse removal" in a list of services uses the noun. Keep broad
+// discovery and give a real refusal in the same passage priority.
+function refuseAsNounOnly(plan: SentencePlan, text: string, events: Hit[], exact: number) {
+  return plan.actions.some(i => plan.terms[i]!.word === "refused" && (exact & (1 << i))
+    && events.every(h => h.term !== i || /^refuse (?:removal|collection|disposal)\b/.test(text.slice(h.start, h.end + 18))));
+}
+
 // Retain broad passage evidence as a fallback. Reward a compact explanation
 // within one sentence or list item. At most one occurrence of each of the
 // eight plan terms is active, even in a long, repetitive paragraph.
 export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], fit: { exact: number; related: number; boost: number }): EvidenceWindow {
   const active: Hit[] = [];
+  const directionMatched = plan.passiveDirections.every(i => events.some(h => h.term === i && h.qualified));
+  const repairObject = plan.repairObject >= 0 && (fit.exact & (1 << plan.repairObject))
+    ? events.find(h => h.term === plan.repairObject) : undefined;
+  const passage = { directionMatched, repairObject };
   // Keep the broad coverage score even across sentences. Only a local match
   // can earn the remaining proximity, relationship and duration bonuses.
-  const fallback = fit.boost * 0.6;
+  const fallback = Math.max(0, fit.boost * 0.6 - (refuseAsNounOnly(plan, text, events, fit.exact) ? 0.7 : 0));
   const allTerms = (1 << plan.terms.length) - 1;
   let best: EvidenceWindow = { boost: fallback };
   for (const hit of events) {
@@ -155,8 +225,30 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
     const proximity = Math.max(0, 1 - gap / (windowLength / 2));
     const allPresent = (fit.exact | fit.related | equivalent) === allTerms;
     const boost = fallback + coverage * (0.65 + proximity) + (fraction === 1 ? 0.45 : 0)
-      + duration + relationship(plan, text, active, allPresent);
+      + duration + relationship(plan, text, active, passage, allPresent);
     if (boost > best.boost) best = { boost, hits: active.slice(), equivalent };
+  }
+  // If the two events occupy adjacent sentences, the tightest set of
+  // lexical hits keeps them together. A later repetition may undo the change.
+  if (directionMatched && plan.passiveDirections.some(i => !best.hits?.some(h => h.term === i))) {
+    return { boost: best.boost, equivalent: best.equivalent };
+  }
+  // When repairs refer back to a named object, show that earlier mention
+  // instead of an unrelated repetition after the refusal.
+  if (repairObject && best.hits && !best.hits.some(h => h.term === repairObject.term)
+    && best.hits.some(h => plan.terms[h.term]!.repairTarget && h.start > repairObject.end)) {
+    best.hits.push(repairObject);
+    best.hits.sort((a, b) => a.start - b.start);
+  }
+  // A distant match can leave almost no padding around the winning verb.
+  // Keep its negation visible without mutating the lexical hits or their score.
+  if (best.hits && plan.negated) {
+    best.hits = best.hits.map(hit => {
+      const { particle } = plan.terms[hit.term]!;
+      if (!particle || !hasParticle(text, hit, particle)) return hit;
+      const prefix = negative.exec(text.slice(Math.max(0, hit.start - 60), hit.start));
+      return prefix ? { ...hit, start: hit.start - prefix[0].length, end: hit.end + 1 + particle.length } : hit;
+    });
   }
   return best;
 }

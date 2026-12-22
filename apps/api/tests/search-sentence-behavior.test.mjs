@@ -113,6 +113,105 @@ test("negation qualifies the nearby action, even when the adjudicator rejects th
     "the tenant never complained about smoke.");
 });
 
+test("a refusal to repair follows the named object, even when the actor and defect are the same", () => {
+  const tap = "the kitchen faucet leaked. the owner refused to fix the leak.";
+  const skylight = "the skylight leaked. the owner refused to make proper repairs.";
+  preferEvidence("owner refused to fix the leaking skylight", skylight, tap,
+    "the owner refused to show a report. the skylight leaked.",
+    "the skylight leaked. the owner refused to fix a cabinet.");
+  preferEvidence("owner refused to repair a leaking faucet", tap, skylight);
+  preferEvidence("owner refused to repair a leaking faucet",
+    "the leaking faucet has not been repaired.", "the leaking faucet has now been repaired.");
+  const plan = buildSentencePlan(sentenceSeeds("owner refused to repair a leaking faucet"));
+  const score = text => passageFit(plan, text).evidence.boost;
+  assert.ok(score("the owner did not repair the leaking faucet.") > score("the owner agreed to repair the leaking faucet."));
+  assert.equal(score("the tenant did not repair the leaking faucet."), score("the tenant did repair the leaking faucet."));
+  assert.equal(score("no reason not to repair the leaking faucet."), score("an agreement to repair the leaking faucet."));
+  for (const query of ["owner agreed to repair a leaking faucet", "owner refused to fix the roof and the faucet"]) {
+    assert.ok(sentenceSeeds(query).every(seed => !seed.repairTarget));
+  }
+});
+
+test("refuse collection does not count as evidence of a refusal", () => {
+  const plan = buildSentencePlan(sentenceSeeds("owner refused to allow access"));
+  const fit = text => passageFit(plan, text);
+  const noun = fit("refuse collection. the owner did allow access.");
+  const verb = fit("refuse the request. the owner did allow access.");
+  assert.equal(noun.exact, verb.exact);
+  assert.ok(noun.evidence.boost < verb.evidence.boost);
+  assert.equal(fit("refuse collection. the owner refused to allow access.").evidence.boost,
+    fit("trash collection. the owner refused to allow access.").evidence.boost);
+});
+
+test("a passive change only earns extra credit with the requested direction of movement", () => {
+  for (const [wanted, reverse] of [["in", "out"], ["out", "in"]]) {
+    const plan = buildSentencePlan(sentenceSeeds("occupant moved " + wanted + " and the fee was increased"));
+    const plain = buildSentencePlan(sentenceSeeds("occupant moved " + wanted + " and the fee increased"));
+    const score = text => passageFit(plan, text).evidence.boost;
+    const event = "the fee was increased when the occupant moved ";
+    assert.equal(score(event + reverse), passageFit(plain, event + reverse).evidence.boost);
+    assert.ok(score(event + wanted) > passageFit(plain, event + wanted).evidence.boost);
+    assert.ok(score(event + wanted) > score(event + reverse));
+    assert.equal(score(event + reverse), score(event + "away"));
+    assert.ok(score(event + wanted) > score("the fee was increased. the occupant moved " + wanted));
+  }
+});
+
+test("the short excerpt keeps a move and a change together, even if a later sentence reverses the change", async t => {
+  const { env } = await corpus(t, {
+    change: "A resident moved out in March. With a roommate missing, the manager increased the monthly rent. " +
+      "The parties exchanged letters. ".repeat(11) + "A replacement roommate arrived and the rent increase was rescinded."
+  });
+  const { results } = await search(env, { ...request("roommate moved out and rent was increased"), snippetMaxLength: 1200 });
+  assert.match(results[0].matchedPassage.snippet, /moved out.*increased the monthly rent/);
+  assert.match(results[0].snippet, /rent increase was rescinded/);
+});
+
+test("an implicit refusal keeps the earlier defect visible alongside the actor", async t => {
+  const { env } = await corpus(t, {
+    refusal: "The skylight leaked during the storm. " + "Several letters followed. ".repeat(12) +
+      "After checking the leaking area, the owner refused to make repairs. The skylight was replaced much later."
+  });
+  const { results } = await search(env, { ...request("owner refused to fix the leaking skylight"), snippetMaxLength: 1200 });
+  assert.match(results[0].matchedPassage.snippet, /skylight leaked.*owner refused to make repairs/);
+  assert.match(results[0].snippet, /replaced much later/);
+});
+
+test("only the same subject can share the negation across coordinated verbs", () => {
+  const query = "door does not close and lets in noise";
+  for (const negative of ["did not", "doesn't"]) {
+    preferEvidence(query, "the door " + negative + " fit or close and lets in noise.",
+      "the door can open or close and lets in noise.",
+      "she did not open the door which opens and closes and lets in noise.",
+      "the door did not fit but closes and lets in noise.",
+      "the door is fine. the window did not fit or close and lets in noise.");
+  }
+  const plan = buildSentencePlan(sentenceSeeds(query));
+  const score = text => passageFit(plan, text).evidence.boost;
+  assert.equal(score("the window did not fit or close and lets in noise."),
+    score("the window had a secure close and lets in noise."));
+});
+
+test("a negated phrasal verb stays together in the short excerpt when another match is distant", async t => {
+  const query = "bags not picked up in the courtyard";
+  preferEvidence(query, "the crew will not pick up the bags.", "the crew will not pick at the bags.");
+  const text = "Earlier events. ".repeat(10) + "The crew will not pick up the bags. " +
+    "word ".repeat(48) + "courtyard inspection. " + "Later events. ".repeat(12);
+  const { env } = await corpus(t, { incident: text, rule: "The courtyard must be free of bags." });
+  const response = await search(env, { ...request(query), snippetMaxLength: 1200 });
+  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v4");
+  const first = response.results[0];
+  assert.equal(first.documentId, "incident");
+  assert.ok(response.results.some(r => r.documentId === "rule"));
+  assert.ok(first.matchedPassage.snippet.length <= 270);
+  for (const excerpt of [first.snippet, first.matchedPassage.snippet]) {
+    assert.match(excerpt, /not pick up the bags/);
+    assert.match(excerpt, /courtyard/);
+  }
+  assert.equal(first.chunkId, first.matchedPassage.chunkId);
+  assert.ok(!first.queryMatch.matched.includes("up"));
+});
+
 test("durations require a nearby subject and the correct number immediately before the unit", () => {
   for (const count of ["two","2"]) {
     const query = "dryer not working for " + count + " months";
@@ -517,7 +616,7 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v4");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v5");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
     assert.deepEqual([...new Set(runs.filter(row=>row.rows.some(r=>r.lane===0)).map(row=>row.index))].sort(),[0,2,3,6]);
   }
