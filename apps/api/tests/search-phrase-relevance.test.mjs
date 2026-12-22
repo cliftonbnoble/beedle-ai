@@ -177,7 +177,7 @@ test("search scoring uses per-search derived query context in hot row scoring", 
   assert.doesNotMatch(src, /const vectorFirstIssueSearch = isVectorFirstIssueSearch\(retrievalQuery\)/);
   assert.match(src, /const skipLexicalForVectorFirstIssueSearch =[\s\S]*recallConfig\.issueGuidedSearch &&[\s\S]*vectorFirstIssueSearch &&[\s\S]*lexicalScopeDocumentIds\.length === 0/);
   assert.match(src, /indexedLexicalSearch\(env,where,params,lexicalTerms\(phraseQuery\),1600\)/);
-  assert.match(src, /options\?: \{ allowActiveDocumentChunkSearch\?: boolean; ftsQuery\?: string; scanParityRankTerms\?: string\[\] \}/);
+  assert.match(src, /options\?: \{ allowActiveDocumentChunkSearch\?: boolean; ftsQuery\?: string; scanParityRankTerms\?: string\[\]; includeParagraphEnd\?: boolean \}/);
   assert.match(src, /const ftsQuery = options\?\.ftsQuery \?\? phraseSearchFtsQuery\(query\)/);
   // NS-08: the concept phrase query is computed with the precomputed derived context, and a detected
   // section reference becomes a mandatory AND arm on top of it. Literal quoted spans take precedence

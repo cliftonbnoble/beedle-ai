@@ -180,6 +180,8 @@ export const searchSupportingFactDebugSchema = z.object({
 });
 
 export const searchResultSchema = z.object({
+  // Optional reader jump within a multi-paragraph passage. The stored citation stays canonical.
+  evidenceParagraph: z.string().regex(/^.+-p\d+$/).optional(),
   documentId: z.string(),
   chunkId: z.string(),
   title: z.string(),

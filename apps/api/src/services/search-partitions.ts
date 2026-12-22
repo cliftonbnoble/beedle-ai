@@ -1,3 +1,4 @@
+import { selectWinterCandidates, winterHeatingQuery } from './search-winter-heating';
 import type { SearchRequest } from '@beedle/shared';
 import type { Env } from '../lib/types';
 import type { SearchContext } from './search-types';
@@ -113,19 +114,19 @@ function cooccurringTerms(groups: string[][]) {
 
 // Both lanes use the same corpus filters and active generation predicate. A
 // literal word hit outranks a looser trigram hit regardless of their BM25 scales.
-function passageHits(index: 'search_chunks_fts' | 'search_body_substrings', sentence: boolean, limit = '?') {
+function passageHits(index: 'search_chunks_fts' | 'search_body_substrings', sentence: boolean, limit = '?', evidence = false) {
   // These FTS5 tables use default BM25 weights. Naming the function lets
   // SQLite apply the bounded sort after the joins instead of requesting an
   // ordered stream of every hit from the virtual table.
   const rank = sentence ? `bm25(${index})` : `${index}.rank`;
-  return `SELECT d.id AS documentId,${rank} AS hitRank
+  return `SELECT d.id AS documentId,${rank} AS hitRank${evidence ? ",m.chunk_id AS winterChunk,COALESCE(d.decision_date,'') AS decisionDate" : ""}
     FROM ${index}
     JOIN search_body_identity m ON m.row_id=${index}.rowid
     JOIN scoped_documents d ON d.id=m.document_id
     WHERE ${index} MATCH ?
     AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
       OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1)))
-    ORDER BY ${rank} LIMIT ${limit}`;
+    ORDER BY ${rank}${evidence ? ',d.id,m.chunk_id' : ''} LIMIT ${limit}`;
 }
 
 const matchingDocuments = `d.id IN (SELECT m.document_id FROM search_body_substrings
@@ -230,6 +231,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
       .filter(group => group.length).map(group => 'chunk_text : (' + group.join(' OR ') + ')').join(' AND ')
     : '';
   const strict = direct && required ? required.fts + ' AND ' + direct : direct;
+  const winter = kind === 'search' && direct && sentence && !required && !assistantTopic ? winterHeatingQuery(sentence) : undefined;
   const topicMatch = required ? required.fts : assistantTopic && !selected
     ? assistantTopicMatch(input.query,issueTerms.length ? issueTerms : topical)
     : sentence && !selected
@@ -279,6 +281,11 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const dateOrder=preferOlder
     ? "CASE WHEN d.decision_date IS NULL OR d.decision_date='' THEN 1 ELSE 0 END,d.decision_date"
     : "COALESCE(d.decision_date,'') DESC";
+  // Keep the exact passage IDs in a separate bounded arm of the same read.
+  // Its rows must not affect the strict-hit or fallback thresholds below.
+  const seasonalHits = winter ? ` UNION ALL SELECT documentId, decisionDate, hitRank, 0, winterChunk
+    FROM (${passageHits('search_chunks_fts', true, '?', true)})` : '';
+
   // For ordinary sentence searches the merge sorts by lane before any score
   // or date. Once enough higher-priority documents have passed the shard
   // limits, lower lanes on remaining shards cannot enter the candidate set.
@@ -289,15 +296,18 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const child = ready.get(part.index) ?? await checkReady(part);
     const skipFallback = plainSentence && preferredCount >= candidateLimit;
     const topicalLimit = plainSentence && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
-    const rows=(await child.DB.prepare(`${preferredSelection} SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
-      ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''} FROM ${discoverySource} ${preferredJoin}
-      ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`)
+    const ordinary = `SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
+      ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''}${winter ? ',NULL AS winterChunk' : ''} FROM ${discoverySource} ${preferredJoin}
+      ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`;
+    const select = winter ? `SELECT * FROM (${ordinary})${seasonalHits}` : ordinary;
+    const rows=(await child.DB.prepare(`${preferredSelection} ${select}`)
       .bind(...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(plainSentence?[deferAt]:[]),...(preferred?[preferred,topicalLimit]:[]),
-        ...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),perShardLimit)
-      .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null}>()).results;
+        ...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),perShardLimit,...(winter?[winter,perShardLimit]:[]))
+      .all<{documentId:string;decisionDate:string;topicalRank?:number|null;lane?:number|null;winterChunk?:string|null}>()).results;
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
-    return rows.map(row=>({...row,partition:part.index}));
+    const hits = rows.map(row=>({...row,partition:part.index}));
+    return {rows: winter ? hits.filter(r => !r.winterChunk) : hits, seasonal: winter ? hits.filter(r => r.winterChunk) : []};
   };
   // Start at twice the average share. Lower that threshold only when the
   // projection has 50% headroom, to avoid extra round trips near the cutoff.
@@ -307,20 +317,20 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   const groups = await mapPartitions(parts, async part => {
     const comfortablyAhead = completed > 0 && strictCount >= 1.5 * completed * share;
     const deferAt = Math.ceil(comfortablyAhead ? share : 2 * share);
-    const rows = await discover(part, deferAt);
+    const {rows, seasonal} = await discover(part, deferAt);
     if (plainSentence) for (const row of rows) {
       if (row.lane === 0) strictCount++;
       if (row.lane != null) preferredCount++;
     }
     completed++;
     const deferred = plainSentence && rows.length >= deferAt && rows.length < perShardLimit && rows.every(row => row.lane === 0);
-    return {part, rows, deferred};
+    return {part, rows, seasonal, deferred};
   });
   if (plainSentence && strictCount < candidateLimit) {
     // A full shard has no room for weaker matches. Re-run only the deferred
     // partial shards with the threshold disabled, keeping the same local cut.
     await mapPartitions(groups.filter(group => group.deferred), async group => {
-      group.rows = await discover(group.part, perShardLimit);
+      group.rows = (await discover(group.part, perShardLimit)).rows;
     });
   }
   const rows = groups.flatMap(group => group.rows);
@@ -335,7 +345,10 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
   // for them. The cutoff is relative to this question's actual matches.
   const historical=datedTopics.filter(row=>row.decisionDate!==newestTopic).slice(0,Math.floor(discoveryLimit/2));
   const prioritized=new Set(historical.map(row=>row.documentId));
-  const candidates=[...historical,...byRelevance.filter(row=>!prioritized.has(row.documentId))].slice(0,candidateLimit);
+  const { candidates, seasonalEvidence } = winter
+    ? selectWinterCandidates(byRelevance, groups.flatMap(group => group.seasonal), candidateLimit, perShardLimit)
+    : { candidates: [...historical,...byRelevance.filter(row=>!prioritized.has(row.documentId))].slice(0,candidateLimit),
+        seasonalEvidence: undefined };
   const byPartition=new Map<number,string[]>();
   for (const {documentId,partition} of candidates) {
     const list=byPartition.get(partition)??[];
@@ -350,7 +363,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,filters:{...input.filters,documentIds},cursor:undefined,offset:0,
       limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
-      {sentence, assistantTopic, localCounts:countsByPartition.get(part.index)});
+      {sentence, assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index)});
   });
   const preference=new Map<string,number>();
   for(const row of candidates) {

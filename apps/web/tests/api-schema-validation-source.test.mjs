@@ -76,3 +76,11 @@ test("API base uses the explicit deployment policy", async () => {
   assert.match(src, /NEXT_PUBLIC_APP_ENV/);
   assert.doesNotMatch(src, /NODE_ENV ===/);
 });
+
+test("a search passage can link to an exact paragraph inside a multi-paragraph chunk", () => {
+  const { searchResultSchema } = loadTs("../../packages/shared/src/index.ts");
+  const field = searchResultSchema.shape.evidenceParagraph;
+  assert.equal(field.parse(undefined), undefined);
+  assert.equal(field.parse("facts-p3"), "facts-p3");
+  assert.equal(field.safeParse("#unrelated").success, false);
+});

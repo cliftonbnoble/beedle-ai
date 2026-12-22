@@ -250,6 +250,7 @@ const SearchResultRow = memo(function SearchResultRow({
     .map(({ row }) => row)
     .slice(0, 2);
   const queryMatch = group.top.queryMatch;
+  const readerAnchor = group.top.evidenceParagraph ?? group.top.paragraphAnchor;
   const sectionLabel = passageSectionLabel([
     queryMatch && group.top.matchedPassage?.sectionLabel,
     group.top.primaryAuthorityPassage?.sectionLabel,
@@ -302,8 +303,8 @@ const SearchResultRow = memo(function SearchResultRow({
           </p>
         </div>
         <a
-          href={queryMatch && group.top.paragraphAnchor
-            ? decisionHref + "#" + encodeURIComponent(group.top.paragraphAnchor)
+          href={queryMatch && readerAnchor
+            ? decisionHref + "#" + encodeURIComponent(readerAnchor)
             : decisionHref}
           target="_blank"
           rel="noopener noreferrer"
