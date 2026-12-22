@@ -1213,8 +1213,20 @@ export function isMissingDocumentFacetTableError(error: unknown): boolean {
 }
 
 
+// These standard headings recur across passages and scoring rules. Keep only
+// the fixed vocabulary here, since other labels can contain document text.
+const standardHeadings = new Map([
+  ["FINDINGS OF FACT", "findings_of_fact"],
+  ["CONCLUSIONS OF LAW", "conclusions_of_law"],
+  ["ORDER", "order"],
+  ["INTRODUCTION", "introduction"],
+  ["DECISION", "decision"],
+  ["Body", "body"]
+]);
+
 export function normalizeChunkTypeLabel(value: string): string {
-  return String(value || "")
+  if (!value) return "";
+  return standardHeadings.get(value) ?? String(value)
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")

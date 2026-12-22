@@ -71,7 +71,7 @@ test("runtime ranking applies low-signal structural guards for non-structural in
   assert.match(src, /issue_section_boost/);
   assert.match(src, /issue_preferred_chunk_type_boost/);
   assert.match(src, /issue_disfavored_chunk_penalty/);
-  assert.match(src, /const topDecisionIds = uniq\(orderDecisionFirst\(reranked, context\)\.map\(\(candidate\) => candidate\.row\.documentId\)\)/);
+  assert.match(src, /const topDecisionIds = sentenceIds && sentenceIds\.length <= decisionScopeAdmissionLimit\s*\? sentenceIds\s*:\s*uniq\(orderDecisionFirst\(reranked, context\)\.map\(candidate => candidate\.row\.documentId\)\)\.slice\(0, decisionScopeAdmissionLimit\)/);
   assert.match(src, /const decisionFirst = orderDecisionFirst\(\s*decisionScopedDocAware\.sort/);
   assert.match(src, /async function fetchChunksByDocumentIds\(/);
   assert.match(src, /fetchChunksByDocumentIds\(env, decisionScopeDocumentIds, where, params\)/);

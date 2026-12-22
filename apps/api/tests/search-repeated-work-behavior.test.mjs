@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { loadTs } from "./helpers/load-ts.mjs";
 
-const { normalize, shareTextMemo, memoizedForText } = loadTs("src/services/search-text.ts");
+const { normalize, shareTextMemo, memoizedForText, possibleWordMatch, wholeWordRegex } = loadTs("src/services/search-text.ts");
 const { phraseConceptCoverage, phraseConceptVariantsForToken, normalizedPhraseConceptVariantsForToken } = loadTs("src/services/search-concepts.ts");
-const { buildQueryDerivedContext } = loadTs("src/services/search-query-analysis.ts");
+const { buildQueryDerivedContext, normalizeChunkTypeLabel } = loadTs("src/services/search-query-analysis.ts");
 const { exactMultiWordPhraseScore, inferDocumentJudgeNames, issueSignalHitCount, lexicalScore, rowMatchesQueryGuard, sentenceFactualTokenMetrics } =
   loadTs("src/services/search-evidence-policy.ts");
 const { canonicalizeJudgeName, extractCanonicalJudgeNamesFromText, normalizeJudgeLookupKey } = loadTs("src/services/judges.ts");
@@ -18,6 +18,32 @@ function sequence(seed) {
   let state = seed;
   return () => (state = (state * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
 }
+
+test("literal prechecks never skip a whole word, including mixed-case and non-ASCII input", () => {
+  const terms = ["k", "s", "mold", "molds", "bed bugs", "37.9(a)", "WINDOW", "Été", "σ", "x-y", "i", "ss"];
+  const words = [...terms, "K", "ſ", "ß", "İ", "Σ", "ς", "MOLD", "molding", "mold2", "été", "bed  bugs", "a"];
+  for (const word of words) {
+    for (const text of [word, "a" + word, "molding, " + word + "!", word + "9", normalize(word)]) {
+      const possible = possibleWordMatch(text);
+      for (const term of terms) {
+        if (wholeWordRegex(term).test(text)) assert.ok(possible(term), JSON.stringify({ text, term }));
+      }
+    }
+  }
+  assert.equal(possibleWordMatch("tenant reported mold")("water"), false);
+  assert.equal(phraseConceptCoverage("mold window", "molding window").matchedCount, 1);
+  assert.equal(exactMultiWordPhraseScore("mold window", "mold — window"), 0.68);
+  assert.equal(exactMultiWordPhraseScore("mold window", "mold windowpane"), 0);
+  assert.equal(lexicalScore("MOLD", "mold", {normalizedText:"MOLD"}), lexicalScore("mold", "mold"));
+});
+
+test("standard and free-form section labels preserve the same normalization", () => {
+  const labels = ["FINDINGS OF FACT", "CONCLUSIONS OF LAW", "ORDER", "INTRODUCTION", "DECISION", "Body",
+    "", "  FINDINGS OF FACT  ", "a/b.9", "___", "Été", "a".repeat(128), "constructor", "__proto__"];
+  for (const label of labels) {
+    assert.equal(normalizeChunkTypeLabel(label), label.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""));
+  }
+});
 
 test("normalize answers already-normal text in one scan and gives every other input the full normalization", () => {
   for (let code = 0; code < 0x10000; code += 1) {

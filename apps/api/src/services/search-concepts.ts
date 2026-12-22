@@ -14,6 +14,7 @@ import {
   memoizedForText,
   normalize,
   normalizeWhitespace,
+  possibleWordMatch,
   STOPWORD_TOKENS,
   tokenize,
   uniq,
@@ -318,13 +319,14 @@ function measurePhraseConceptCoverage(groups: string[][], normalizedQuery: strin
   // Joined normalized passages can introduce consecutive spaces. Collapse
   // those for the exact phrase check while retaining the proximity offsets.
   const exactPhrase = Boolean(normalizedQuery && containsWholeWord(normalizedText, normalizedQuery, {
-    normalizedText: normalizedText.replace(/ {2,}/g, " ")
+    normalizedText: normalizedText.includes("  ") ? normalizedText.replace(/ {2,}/g, " ") : normalizedText
   }));
+  const possible = possibleWordMatch(normalizedText);
   const matchedPositions = groups
     .map((group) => {
       let bestIndex = -1;
       for (const normalizedVariant of group) {
-        if (!normalizedVariant) continue;
+        if (!normalizedVariant || !possible(normalizedVariant)) continue;
         const index = wholePhraseIndexInNormalizedText(normalizedText, normalizedVariant);
         if (index >= 0 && (bestIndex < 0 || index < bestIndex)) bestIndex = index;
       }

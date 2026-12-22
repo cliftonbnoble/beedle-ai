@@ -4,7 +4,7 @@ import { normalizeFilterValue } from "./legal-references";
 import { meaningfulPhraseTokens, normalizedPhraseConceptVariantsForToken, phraseConceptCoverage, wholePhraseIndexInNormalizedText } from "./search-concepts";
 import { cachedNormalizedChunkText, buildAdaptiveRecallConfig, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel, requiredHabitabilityPrimarySignals, sentenceIssueAnchorTerms, sentenceSecondaryFactTokens, textContainsIssueSignal } from "./search-query-analysis";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBathroomLocationContext, hasBathroomWindowContext, hasBuyoutContext, hasBuyoutPressureContext, hasCameraPrivacyContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasCommonAreasContext, hasCoolingProxyDrift, hasDivorceContext, hasDogContext, hasGarageSpaceContext, hasHarassmentContext, hasHomeownersExemptionContext, hasIntercomContext, hasLeakWindowContext, hasMootContext, hasNuisanceContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasOwnerMoveInPhrase, hasPackageDeliverySecurityContext, hasPetPolicyDrift, hasPoopContext, hasRemoteWorkContext, hasRentReductionContext, hasRepairNoticeContext, hasSection827RentIncreaseDrift, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasStairsContext, hasUnlawfulDetainerContext, hasWrongfulEvictionContext, hasWrongfulEvictionLockoutContext, hasWrongfulEvictionPhrase, isAccommodationQuery, isAdjudicatedQuery, isBuyoutQuery, isCapitalImprovementBoilerplate, isCaregiverQuery, isCollegeQuery, isCoolingIssueQuery, isDivorceQuery, isDogQuery, isEvictionProtectionQuery, isLeakWindowQuery, isMootQuery, isNuisanceQuery, isPackageSecurityQuery, isPoopQuery, isRemoteWorkQuery, isRentReductionQuery, isSection8UnlawfulDetainerQuery, isSelfEmployedQuery, isShortAlphabeticQuery, isSocialMediaQuery } from "./search-query-classification";
-import { containsWholeWord, meaningfulLexicalTokens, memoizedForText, normalize, normalizeWhitespace, uniq, wholeWordCountRegex, wholeWordRegex } from "./search-text";
+import { containsWholeWord, meaningfulLexicalTokens, memoizedForText, normalize, normalizeWhitespace, possibleWordMatch, uniq, wholeWordCountRegex, wholeWordRegex } from "./search-text";
 import type { ChunkRow, QueryIntent, RankingDiagnostics, RowMetadata, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
 
 
@@ -81,9 +81,12 @@ export function exactMultiWordPhraseScore(
   const normalizedCoverageText = precomputed?.normalizedText ?? normalize(text);
   const normalizedPhrase = tokens.join(" ");
   const score = () => {
-    const normalizedText = normalizedCoverageText.replace(/[^a-z0-9]+/g, " ");
-    if (!normalizedText || !normalizedPhrase) return 0;
-    if (wholePhraseIndexInNormalizedText(normalizedText, normalizedPhrase) >= 0) return 0.68;
+    if (!normalizedCoverageText || !normalizedPhrase) return 0;
+    // Folding punctuation into spaces cannot introduce an absent alphanumeric token.
+    if (tokens.every(token => !/^[a-z0-9]+$/.test(token) || normalizedCoverageText.includes(token))) {
+      const normalizedText = normalizedCoverageText.replace(/[^a-z0-9]+/g, " ");
+      if (wholePhraseIndexInNormalizedText(normalizedText, normalizedPhrase) >= 0) return 0.68;
+    }
     const coverage = phraseConceptCoverage(query, text, {
       normalizedGroups: precomputed?.normalizedGroups,
       normalizedQuery: precomputed?.normalizedQuery,
@@ -755,11 +758,13 @@ export function lexicalScore(
   const lower = precomputed?.normalizedText ?? normalize(text);
   const normalizedQuery = precomputed?.normalizedQuery ?? normalizeWhitespace(normalize(query || ""));
   const exactPhraseHit = terms.length >= 2 && containsWholeWord(lower, normalizedQuery, { normalizedText: lower });
+  const possible = possibleWordMatch(lower);
   let hits = 0;
   let occurrences = 0;
   for (const term of terms) {
     let termOccurrences = 0;
     for (const normalizedVariant of normalizedPhraseConceptVariantsForToken(term)) {
+      if (!possible(normalizedVariant)) continue;
       termOccurrences += lower.match(wholeWordCountRegex(normalizedVariant))?.length ?? 0;
     }
     if (termOccurrences > 0) {
