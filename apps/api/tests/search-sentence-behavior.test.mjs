@@ -129,6 +129,31 @@ test("durations require a nearby subject and the correct number immediately befo
   assert.equal(plan.duration, undefined);
 });
 
+test("a change of state belongs to the named subject, including alternate wording and rejected claims", () => {
+  for (const evidence of [
+    "the bedroom radiator stopped working in december.",
+    "the claim that the bedroom radiator did not work was dismissed."
+  ]) {
+    preferEvidence("bedroom radiator stopped working", evidence,
+      "the bedroom radiator was fine. the hall radiator stopped working.",
+      "they agreed to stop using the bedroom radiator while work continued.");
+  }
+  preferEvidence("manager replaced the mailbox without giving the resident a key",
+    "the manager replaced the mailbox and did not give the resident a key.",
+    "the resident replaced the mailbox without giving the manager a key.",
+    "the manager replaced the mailbox and gave the resident a key.");
+});
+
+test("opposite directions of a repeated verb both matter, and so does who moved", () => {
+  preferEvidence("owner moved in after resident moved out",
+    "the resident moved out in november and the owner moved in the following month.",
+    "the owner complained after the resident moved in.",
+    "the owner moved out and the resident moved in.");
+  preferEvidence("resident moved out before owner moved in",
+    "the resident moved out before the owner moved in.",
+    "the owner moved out before the resident moved in.");
+});
+
 test("the selected occurrence drives both excerpts and keeps numeric equivalents and source anchors together", async t => {
   const { env } = await corpus(t, {
     supported: "The dryer was working. " + "They filed a report. ".repeat(20) +

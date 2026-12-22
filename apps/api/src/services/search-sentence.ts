@@ -41,13 +41,21 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
     const seed: Seed = { word, forms: regularSearchForms(word) };
     const previous = tokens[at - 1] ?? "";
     if (/^(?:no|not|never|without)$/.test(previous) || negated.has(word)) seed.negative = true;
+    if (previous === "stopped" && word.endsWith("ing")) seed.negative = "stopped";
     if (/^(?:was|were|been|is|are)$/.test(previous) && word.endsWith("ed")) seed.passive = true;
-    if (next === "to" && word.endsWith("ed") && words.includes(previous)) seed.subject = previous;
+    if (word.endsWith("ed") && words.includes(previous) && /^(?:to|the|an?)$/.test(next ?? "")) seed.subject = previous;
     if (next === "into" && word.endsWith("ing")) seed.into = true;
     if (/^(?:in|on|around|at)$/.test(previous === "the" ? tokens[at - 2] ?? "" : previous)) seed.location = true;
     if (duration?.unit === word) seed.amount = duration;
     if (/^(?:mov(?:e[sd]?|ing)|lock(?:ed|s|ing)?)$/.test(word) && next && ["in", "into", "out"].includes(next)) {
       seed.qualifier = next === "out" ? "out" : "in";
+      // Discovery uses a unique set of words. A repeated verb with opposite
+      // directions still describes two different events in the question.
+      const reverse = seed.qualifier === "out" ? ["in", "into"] : ["out"];
+      if (tokens.some((token, i) => token === word && reverse.includes(tokens[i + 1] ?? ""))) {
+        seed.counterpart = pattern(seed.forms.flatMap(form => reverse.map(part => form + " " + part)), "");
+        if (words.includes(previous)) seed.subject = previous;
+      }
     } else if (tokens[at - 1] === "during" || (tokens[at - 1] === "the" && tokens[at - 2] === "during")) {
       // “During the day” expresses timing, whereas “three days” gives a duration.
       seed.qualifier = "during";
@@ -56,8 +64,8 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
   });
 }
 
-function pattern(forms: string[]) {
-  return new RegExp("(?<![a-z0-9])(?:" + forms.map(escapeRegex).join("|") + ")(?![a-z0-9])", "g");
+function pattern(forms: string[], flags = "g") {
+  return new RegExp("(?<![a-z0-9])(?:" + forms.map(escapeRegex).join("|") + ")(?![a-z0-9])", flags);
 }
 
 // Use the same term weights in every partition. Summed row counts approximate the
@@ -89,6 +97,8 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
   return {
     terms: ordered,
     location: ordered.some(term => term.location),
+    actions: ordered.flatMap((term, i) => term.subject || term.counterpart ? [i] : []),
+    negated: ordered.some(term => term.negative),
     duration: amount && subjects.length
       ? { unit, count, prefix: amount.prefix, subjects: timed.length ? timed : subjects } : undefined,
     discovery: selected(4),

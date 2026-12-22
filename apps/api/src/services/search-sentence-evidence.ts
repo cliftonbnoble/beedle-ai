@@ -2,9 +2,10 @@ import type { SentencePlan } from "./search-sentence";
 
 export type Hit = { start: number; end: number; term: number; qualified?: boolean };
 export type EvidenceHints = {
-  negative?: boolean;
+  negative?: true | "stopped";
   passive?: boolean;
   subject?: string;
+  counterpart?: RegExp;
   into?: boolean;
   location?: boolean;
   amount?: { word: string; prefix: RegExp };
@@ -17,18 +18,47 @@ const windowLength = 220;
 const boundary = /[;!?]|[.](?=\s|$)|(?:^|\s)(?:\(\d+\)|\d+\)|\([a-z]\))|\b(?:but|however|whereas)\b/;
 const negative = /\b(?:not|never|no|without|failed to|failure to|stopped|unable to|[a-z]+n['’]t)(?: (?:yet|been|ever|any|a|the|longer|prior|proper|giving|him|her|written|able|to|fully|consistently|properly|always|working|consistent supply of)){0,4} $/;
 const withoutGiving = /\bwithout (?:giving|providing) (?:the |an? )?\w+ (?:prior |written )?$/;
-const hypothetical = /\b(?:if|would(?! not)|could(?! not)|might|shall|propos(?:e[ds]?|ing)|plans? to|either|or by)\b/;
+const hypothetical = /\b(?:if|would(?! not)|could(?! not)|might|shall|propos(?:e[ds]?|ing)|plans? to|threaten(?:ed|s)? to|either|or by|under (?:certain|some) circumstances)\b/;
 
-// Examine an occurrence in context. A rejected claim is still relevant.
-// Limit negation to the immediate action instead of testing the whole ruling.
+// A second party can be the one refusing an offer or changing a lock.
+// Test the subject before crediting other qualifiers on that action.
+function actionSupport(plan: SentencePlan, text: string, hits: Hit[], phrase: string) {
+  let adjustment = 0;
+  let actorMatched = true;
+  for (const term of plan.actions) {
+    const index = hits.findIndex(hit => hit.term === term);
+    const { subject, counterpart } = plan.terms[term]!;
+    const action = hits[index];
+    const prior = hits[index - 1];
+    const sameActor = !subject || (action && prior && plan.terms[prior.term]!.word === subject
+      && /^ (?:(?:has|had|have|[a-z]+ly) )*$/.test(text.slice(prior.end, action.start)));
+    if (!sameActor) actorMatched = false;
+    if (counterpart) {
+      if (!sameActor || !action?.qualified) return;
+      const nearby = text.slice(Math.max(0, action.start - windowLength), action.end + windowLength);
+      if (!counterpart.test(nearby)) return;
+      adjustment += 1.5;
+    } else if (action) {
+      // Do not reward the actor alone when the question also specifies
+      // what the actor failed to do.
+      if (!sameActor) adjustment -= 0.75;
+      else if (!plan.negated || /\b(?:without|not|no|never|failed to)\b/.test(phrase)) adjustment += 1;
+    }
+  }
+  return { actorMatched, adjustment };
+}
+
+// Limit negation to the immediate action. A rejected claim is still relevant.
 function relationship(plan: SentencePlan, text: string, hits: Hit[], allPresent: boolean) {
   const first = hits[0]!;
   const last = hits[hits.length - 1]!;
-  const prefix = text.slice(Math.max(0, first.start - 55), first.start).split(boundary).pop()!;
   const phrase = text.slice(first.start, last.end);
+  const support = actionSupport(plan, text, hits, phrase);
+  if (!support) return -1;
+  const prefix = text.slice(Math.max(0, first.start - 55), first.start).split(boundary).pop()!;
   const suffix = text.slice(last.end, last.end + 45);
   const conditional = hypothetical.test(prefix + phrase);
-  let adjustment = conditional ? -1 : 0;
+  let adjustment = support.adjustment - (conditional ? 1 : 0);
   // A bare section title following an unrelated paragraph is weak evidence.
   if (!prefix.trim() && !suffix.trim() && first.start > 0) adjustment -= 0.5;
   if (phrase.includes(",")) adjustment -= 0.25;
@@ -47,8 +77,15 @@ function relationship(plan: SentencePlan, text: string, hits: Hit[], allPresent:
       // A predicate in a previous list item may describe another object.
       const separated = hits.some(other => other.term < hit.term && other.start > hit.end &&
         text.slice(hit.end, other.start).includes(","));
-      const supported = !separated && (negative.test(before) || withoutGiving.test(before));
-      adjustment += supported ? (allPresent ? 1.25 : 0.75) : -0.55;
+      const supported = support.actorMatched && !separated && (negative.test(before) || withoutGiving.test(before));
+      // "The fan stopped working" also matches "the fan did not work".
+      // Connect that change of state to the whole subject in this clause.
+      if (term.negative === "stopped") {
+        const subject = plan.terms.slice(0, hit.term).every((t, i) => t.word === "stopped" || hits.some(h => h.term === i));
+        adjustment += supported && subject ? 1.25 : -0.55;
+      } else {
+        adjustment += supported ? (allPresent && !conditional ? 1.25 : 0.75) : -0.55;
+      }
     } else if (/(?:ed|ing)$/.test(term.word) && negative.test(before)) {
       adjustment -= 0.7;
     }
@@ -56,14 +93,6 @@ function relationship(plan: SentencePlan, text: string, hits: Hit[], allPresent:
     if (term.into) {
       const inward = /^ into\b/.test(text.slice(hit.end, hit.end + 8));
       adjustment += inward ? (/\bfrom\b/.test(phrase) ? 1.15 : 0.75) : -0.5;
-    }
-    if (term.subject) {
-      // A different actor may have refused an offer in the same sentence.
-      const prior = hits[index - 1];
-      const sameActor = prior && plan.terms[prior.term]!.word === term.subject
-        && /^ (?:(?:has|had|have|[a-z]+ly) )*$/.test(text.slice(prior.end, hit.start));
-      if (sameActor) adjustment += 0.5;
-      else if (hits.some(other => plan.terms[other.term]!.word === term.subject)) adjustment -= 0.75;
     }
     if (term.passive && !conditional) {
       // "The service was removed" and "removed the service" both describe
