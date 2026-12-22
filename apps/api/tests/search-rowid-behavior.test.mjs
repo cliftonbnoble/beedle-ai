@@ -43,6 +43,17 @@ test('empty install cutover is atomic/idempotent and rowid maintenance survives 
   const both=await phrase(restoredEnv,scanParity);
   assert.deepEqual(both,await phrase(legacyEnv,scanParity));
   assert.deepEqual(new Set(both.map(row=>row.chunkId)),new Set([id,id+'-renamed']));
+  // Only original document chunks have a stored paragraph range. Keep ordinary searches unchanged.
+  assert.ok(both.every(row => !Object.hasOwn(row, 'paragraphAnchorEnd')));
+  const withEnd = { ...scanParity, includeParagraphEnd: true };
+  const ranged = await phrase(restoredEnv, withEnd);
+  assert.deepEqual(ranged, await phrase(legacyEnv, withEnd));
+  assert.equal(ranged.find(row => row.chunkId === id + '-renamed').paragraphAnchorEnd, 'p1');
+  assert.equal(ranged.find(row => row.chunkId === id).paragraphAnchorEnd, null);
+  assert.deepEqual(
+    ranged.map(({ paragraphAnchorEnd, ...row }) => row),
+    both.map(row => ({ ...row }))
+  );
 
   sqlite.prepare('UPDATE retrieval_search_chunks SET active=0 WHERE chunk_id=?').run(id);assert.equal(sqlite.prepare("SELECT active FROM search_chunks_fts WHERE source_kind='retrieval' AND chunk_id=?").get(id).active,0);
   const inactive=await phrase(restoredEnv);
