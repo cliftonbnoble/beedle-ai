@@ -124,3 +124,35 @@ test("partition sentence ranking combines different missing sections without cha
   assert.equal(reads[0]["authority-hit"], "facts");
   assert.ok(["authority", "both"].includes(reads[0]["facts-hit"]));
 });
+
+test("a partition skips only the preliminary ordering when every decision fits", async t => {
+  const { runSearchInternal } = loadTs("src/services/search-pipeline.ts");
+  const { buildSentencePlan, sentenceSeeds } = loadTs("src/services/search-sentence.ts");
+  const { searchRequestSchema } = loadTs("../../packages/shared/src/index.ts");
+  const analysis = loadTs("src/services/search-query-analysis.ts");
+  const candidates = loadTs("src/services/search-candidates.ts");
+  const config = analysis.buildAdaptiveRecallConfig;
+  const order = t.mock.method(candidates, "orderDecisionFirst");
+  // Hold admission to three decisions so a fourth must compete for a place.
+  t.mock.method(analysis, "buildAdaptiveRecallConfig", (...args) => ({
+    ...config(...args), decisionScopeDocumentLimit: 1
+  }));
+  const ids = ["a", "b", "c", "d"];
+  const { env, sqlite } = await fixture(t, ids);
+  sqlite.exec("UPDATE retrieval_search_chunks SET active=0");
+  const run = async (count, partition) => {
+    order.mock.resetCalls();
+    const input = searchRequestSchema.parse({ query: "tenant retained possession", corpusMode: "trusted_plus_provisional",
+      filters: { approvedOnly: false, documentIds: ids.slice(0, count) } });
+    const sentence = buildSentencePlan(sentenceSeeds(input.query));
+    const { results } = await runSearchInternal({ ...env, CORPUS_LOCAL_PARTITION: partition,
+      VECTOR_NAMESPACE: "test", AI_EMBEDDING_MODEL: "test", SEARCH_CAPABILITIES: { fts: true, schemaVersion: 28 } },
+      input, "keyword", false, { sentence });
+    const calls = order.mock.calls;
+    assert.ok(calls.at(-1).arguments[2] instanceof Map);
+    assert.equal(calls.length, partition === 0 && count === 3 ? 2 : 3);
+    assert.equal(results.length, 3);
+    return results;
+  };
+  for (const count of [3, 4]) assert.deepEqual(await run(count, 0), await run(count, undefined));
+});
