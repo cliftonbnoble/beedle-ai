@@ -764,6 +764,58 @@ test("quoted identifiers also retain literal passage matches and never invent a 
   assert.deepEqual((await search(env, request('"A123456-order" "repairs"'))).results.map(row => row.documentId), ["b"]);
 });
 
+test("admin exact phrase requires the whole word chain in passage text without added quotes", async t => {
+  const { env } = await corpus(t, {
+    exact: ["Quiet enjoyment was discussed.", "The board found a breach of quiet enjoyment."],
+    inserted: "A breach of the tenant's quiet enjoyment.",
+    omitted: "Breach, quiet enjoyment and repairs.",
+    split: ["The landlord committed a breach.", "Quiet enjoyment was discussed."],
+    "T123-4": "An unrelated ruling."
+  });
+  const exact = query => searchDebug(env, { ...request(query), queryType: "exact_phrase" });
+  const query = "breach of quiet enjoyment";
+  const result = await exact(query);
+  assert.equal(result.query, query);
+  assert.equal(result.debugProfile.requestedQueryType, "exact_phrase");
+  assert.deepEqual(result.results.map(row => row.documentId), ["exact"]);
+  assert.match(result.results[0].snippet, /breach of quiet enjoyment/i);
+  assert.equal(result.results[0].chunkId, result.results[0].matchedPassage.chunkId);
+  assert.deepEqual(result.results, (await exact('“breach of quiet enjoyment”')).results);
+  for (const missing of ["findings of fact", "breach of peaceful quiet enjoyment", "quiet enjoyment of breach"]) {
+    assert.equal((await exact(missing)).total, 0, missing);
+  }
+  assert.deepEqual((await exact("T123-4")).results.map(row => row.documentId), ["T123-4"]);
+  assert.deepEqual((await exact('"breach" "quiet enjoyment"')).results.map(row => row.documentId).sort(),
+    ["exact", "inserted", "omitted"]);
+  const mixed = await exact('breach "quiet enjoyment"');
+  assert.ok(mixed.results.some(row => row.documentId === "inserted"));
+  assert.ok(!mixed.results.some(row => row.documentId === "T123-4"));
+  assert.ok((await search(env, request(query))).results.some(row => row.documentId === "inserted"));
+});
+
+test("admin exact phrase filters before the partition cutoff and preserves reader evidence across pages", async t => {
+  const query = "breach of quiet enjoyment";
+  const f = await createPartitionFixture({ passageFor: i => i === 31 ? "Breach of quiet enjoyment." : "Unrelated." });
+  t.after(() => f.close());
+  // A broad search fills the first partition's candidate list with short near matches.
+  const [ids] = await addPartitionPassages(t, f, [[
+    ...Array(42).fill("Breach of the quiet enjoyment."),
+    "Background. ".repeat(80) + "The finding was a breach of quiet enjoyment."
+  ]]);
+  const input = { ...request(query), queryType: "exact_phrase", limit: 1 };
+  const reader = await search(f.env, request('"' + query + '"'));
+  assert.deepEqual(reader.results.map(row => row.documentId).sort(), [ids.at(-1), f.ids[31]].sort());
+  const first = await searchDebug(f.env, input);
+  assert.equal(first.total, 2);
+  assert.ok(first.nextCursor);
+  const second = await searchDebug(f.env, { ...input, cursor: first.nextCursor });
+  assert.equal(second.query, query);
+  assert.equal(second.nextCursor, null);
+  const results = [...first.results, ...second.results].map(({ diagnostics, ...row }) => row);
+  assert.deepEqual(JSON.parse(JSON.stringify(results)), JSON.parse(JSON.stringify(reader.results)));
+  await assert.rejects(searchDebug(f.env, { ...input, queryType: "keyword", cursor: first.nextCursor }));
+});
+
 test("fully quoted queries never relax to words in other passages, metadata or a spelling correction", async t => {
   const { env } = await corpus(t, {
     a: ["Mold was present.", "The kitchen window had a leak."],

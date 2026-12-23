@@ -13,7 +13,7 @@ import type { ChunkRow, RankingDiagnostics, SearchContext } from "./search-types
 import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
 import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, readFtsTiers, type PhraseTier, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
 import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, selectDecisionLayers, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
-import { ftsQuote, requiredSearchPhrases, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
+import { ftsQuote, rankedSearchPhrases, requiredSearchPhrases, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
 import { andOfGroupsFtsQuery, missingRequiredWord, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBuyoutContext, hasBuyoutPressureContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasDivorceContext, hasHomeownersExemptionContext, hasMootContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPoopContext, hasRemoteWorkContext, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasUnlawfulDetainerContext } from "./search-query-classification";
 import { sanitizeDisplayJudgeName } from "./judges";
@@ -66,8 +66,7 @@ export async function runSearchInternal(
   // word chain (stopwords preserved — the concept-group arm strips them, which breaks adjacency
   // against real decision text), spans AND-ed so multi-span queries mean same-passage co-occurrence.
   let literalQuotedSpans: string[] = [];
-  const required = !internalOptions?.assistantTopic && (queryType === "keyword" || queryType === "exact_phrase")
-    ? requiredSearchPhrases(requestedQuery, queryType === "keyword") : undefined;
+  const required = internalOptions?.assistantTopic ? undefined : rankedSearchPhrases(requestedQuery, queryType);
   if (required) {
     parsed = { ...parsed, query: required.query };
     literalQuotedSpans = required.spans;
