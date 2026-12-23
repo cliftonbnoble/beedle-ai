@@ -2,7 +2,7 @@ import { heatingParagraph, winterHeatingAdjustment, winterHeatingPassage } from 
 // Budgeted retrieval orchestration; delegates policy, I/O, ranking and presentation to typed boundaries.
 import { compareRankedPassages } from "./search-passage-order";
 import { sentencePreview } from "./search-snippets";
-import type { SentencePlan } from "./search-sentence";
+import { expandBedBugSpelling, type SentencePlan } from "./search-sentence";
 import { searchSessionPolicy } from "./search-sessions";
 import { indexedLexicalSearch } from "./search-indexed-lexical";
 import { searchPublicationSql, trustLabelSql } from "./publication-policy";
@@ -106,12 +106,14 @@ export async function runSearchInternal(
   let decisionScopeDocumentCount = 0;
   let decisionScopeChunkCount = 0;
   const pageWindow = searchSessionPolicy.candidatePageSize * 2;
-  const effectiveQuery = enhanceQueryWithIndexCodeContext(parsed.query, parsed.filters);
+  const sentence = internalOptions?.sentence ?? (queryType === "keyword" && !internalOptions?.assistantTopic && env.CORPUS_LOCAL_PARTITION === undefined
+    ? await prepareSentencePlan(env, requestedQuery) : undefined);
+  const lexicalQuery = sentence?.compound ? expandBedBugSpelling(parsed.query) : parsed.query;
+  const effectiveQuery = enhanceQueryWithIndexCodeContext(lexicalQuery, parsed.filters);
   const retrievalQuery = expandQueryForRetrieval(effectiveQuery);
   const vectorQuery = chooseVectorQuery(effectiveQuery);
   const context: SearchContext = {
-    sentence: internalOptions?.sentence ?? (queryType === "keyword" && !internalOptions?.assistantTopic && env.CORPUS_LOCAL_PARTITION === undefined
-      ? await prepareSentencePlan(env, requestedQuery) : undefined),
+    sentence,
     requiredPhrases: required?.patterns,
     quotedCitation: required?.citation,
     workBudget: env.SEARCH_WORK_BUDGET,

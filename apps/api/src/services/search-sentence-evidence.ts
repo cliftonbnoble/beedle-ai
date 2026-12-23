@@ -12,7 +12,7 @@ export type EvidenceHints = {
   location?: boolean;
   amount?: { word: string; prefix: RegExp };
 };
-export type EvidenceWindow = { boost: number; hits?: Hit[]; equivalent?: number };
+export type EvidenceWindow = { boost: number; span?: { start: number; end: number }; hits?: Hit[]; equivalent?: number };
 
 // Leave room for context on both sides of a match in the 270 character preview.
 const windowLength = 220;
@@ -95,6 +95,24 @@ function actionSupport(plan: SentencePlan, text: string, hits: Hit[], phrase: st
   return { actorMatched, adjustment };
 }
 
+// Distinguish a sighting from advice to buy a protective cover. Keep both
+// hits in the same clause and allow the object to precede the infestation.
+function infestationLocation(plan: SentencePlan, text: string, hits: Hit[]) {
+  const pest = hits.find(hit => plan.terms[hit.term] === plan.compound);
+  const place = hits.find(hit => plan.terms[hit.term]!.location);
+  if (!pest || !place) return 0;
+  if (/^ (?:and pillow )?(?:cover|protector|encasement)s?\b/.test(text.slice(place.end, place.end + 40))) return -0.75;
+  if (pest.start < place.start) {
+    const gap = text.slice(pest.end, place.start);
+    if (/\b(?:not|never|outside|away|except|without)\b/.test(gap)) return 0;
+    const located = /^ (?:infestations? |(?:were |was )?(?:seen |found |observed |discovered )?)?(?:in|inside|on|under|around) (?:[a-z’']+ ){0,4}$/.test(gap);
+    const listed = /^ (?:were |was )?(?:seen|observed|found) (?:as being )?(?:[a-z]+,? ){1,4}$/.test(gap);
+    return located || listed ? 1.5 : 0;
+  }
+  const gap = text.slice(place.end, pest.start);
+  return /^ (?:to (?:[a-z]+ ){1,4})?(?:(?:that |which )?(?:had|has|contained|contains)|(?:was |were )?infested with) $/.test(gap) ? 1.5 : 0;
+}
+
 // Limit negation to the immediate action. A rejected claim is still relevant.
 function relationship(plan: SentencePlan, text: string, hits: Hit[], passage: PassageSupport, allPresent: boolean) {
   const first = hits[0]!;
@@ -109,7 +127,13 @@ function relationship(plan: SentencePlan, text: string, hits: Hit[], passage: Pa
   // A bare section title following an unrelated paragraph is weak evidence.
   if (!prefix.trim() && !suffix.trim() && first.start > 0) adjustment -= 0.5;
   if (phrase.includes(",")) adjustment -= 0.25;
-  if (plan.location) {
+  if (!conditional && plan.inward && /\bfrom (?:the |an? )?neighbou?ring (?:unit|apartment|room)\b/.test(phrase)
+    && /^ (?:#[\w-]+ )?(?:fills?|enters?|entered|entered into) (?:the |her |his |their )?(?:unit|apartment|room)\b/.test(suffix)) {
+    adjustment += 0.7;
+  }
+  if (plan.location && plan.compound) {
+    if (!conditional) adjustment += infestationLocation(plan, text, hits);
+  } else if (plan.location) {
     const located = /\b(?:in|on|at|around|near|inside|under|above|below|contain(?:ed|s|ing)?)\b/.test(phrase)
       || /\b(?:surround\w*|around|cover\w*) (?:it|them)\b/.test(suffix);
     if (located && !/\band (?:caused|other)\b/.test(phrase)) adjustment += 0.45;
@@ -174,6 +198,21 @@ function refuseAsNounOnly(plan: SentencePlan, text: string, events: Hit[], exact
     && events.every(h => h.term !== i || /^refuse (?:removal|collection|disposal)\b/.test(text.slice(h.start, h.end + 18))));
 }
 
+// A reported missed pickup can be restated as uncollected trash. A
+// hallway supports shared-location intent only with that local evidence.
+// Do not label "common area" as a literal match or cross a sentence break.
+function missedCollection(text: string) {
+  const location = /\b(?:trash|garbage|rubbish)\b[^.;!?]{0,55}?\b(?:in|from) (?:the |a )?(?:hallways?|corridors?|lobby|stairwells?)\b/g;
+  const failure = /^ (?:(?:was|were) (?:collected|picked up) (?:and|but) (?:sometimes |often )?(?:it |they )?)?(?:(?:was |were )?(?:not|never)|wasn['’]t|weren['’]t) (?:collected|picked up)\b/;
+  for (const match of text.matchAll(location)) {
+    const start = match.index + match[0].length;
+    const event = failure.exec(text.slice(start, start + 90));
+    if (event && !boundary.test(match[0]) && !hypothetical.test(text.slice(Math.max(0, match.index - 30), start))) {
+      return { start: match.index, end: start + event[0].length };
+    }
+  }
+}
+
 // Retain broad passage evidence as a fallback. Reward a compact explanation
 // within one sentence or list item. At most one occurrence of each of the
 // eight plan terms is active, even in a long, repetitive paragraph.
@@ -224,9 +263,18 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
     const coverage = (weight / plan.weight + fraction) / 2;
     const proximity = Math.max(0, 1 - gap / (windowLength / 2));
     const allPresent = (fit.exact | fit.related | equivalent) === allTerms;
-    const boost = fallback + coverage * (0.65 + proximity) + (fraction === 1 ? 0.45 : 0)
+    // An inferred failure or consequence earns partial credit for completeness.
+    const completion = plan.spoilage && fit.related ? 0.2 : 0.45;
+    const boost = fallback + coverage * (0.65 + proximity) + (fraction === 1 ? completion : 0)
       + duration + relationship(plan, text, active, passage, allPresent);
     if (boost > best.boost) best = { boost, hits: active.slice(), equivalent };
+  }
+  if (plan.missedCollection && !best.hits?.some(h => plan.terms[h.term]!.location)) {
+    const span = missedCollection(text);
+    if (span) {
+      best.boost += 1.15;
+      best.span = span;
+    }
   }
   // If the two events occupy adjacent sentences, the tightest set of
   // lexical hits keeps them together. A later repetition may undo the change.

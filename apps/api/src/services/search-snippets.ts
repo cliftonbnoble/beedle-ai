@@ -564,15 +564,17 @@ export function sentencePreview(context: SearchContext, row: ChunkRow, evidence?
   if (fit && context.sentence) {
     for (const [i, term] of context.sentence.terms.entries()) {
       const group = (fit.exact | equivalent) & (1 << i) ? match.matched : fit.related & (1 << i) ? match.viaSynonym : match.missing;
-      group.push(term.word);
+      if (term.compound) group.push(...term.compound.slice(0, 8 - group.length));
+      else if (group.length < 8) group.push(term.word);
     }
   }
   if (context.requiredPhrases) {
     match.matched = uniq([...match.matched, ...(context.literalSpans ?? []).flatMap(tokenize)]).slice(0, 8);
   }
   const text = row.chunkText.replace(/\s+/g, " ").trim().normalize("NFC");
-  // Window both lengths around the complete reason for this seasonal hit.
-  const displayHits = evidence ? [{ ...evidence, term: -1 }] : hits;
+  // Keep the evidence span intact in both preview lengths.
+  const focus = evidence ?? fit?.evidence?.span;
+  const displayHits = focus ? [{ ...focus, term: -1 }] : hits;
   const full = windowAroundHits(text, displayHits, context.snippetMaxLength);
   const short = full.length <= 270 ? full : windowAroundHits(text, displayHits, 270);
   return { full, short, match };

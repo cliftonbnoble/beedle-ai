@@ -8,13 +8,24 @@ export const SENTENCE_FIT_BOOST = 2;
 // A directly supported passage wins a close race against a partial topic match.
 export const ALL_TERMS_BOOST = 0.25;
 export type Vocabulary = { passages: number; counts: Map<string, number> };
-type Seed = EvidenceHints & { word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
+type Seed = EvidenceHints & { compound?: string[]; word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
+const bedBug = /(?<![a-z0-9_-])bed[ -]?bugs?(?![a-z0-9_-])/gi;
+const joinedBedBugForms = ["bedbug", "bedbugs"];
+const bedBugForms = [...joinedBedBugForms, "bed bug", "bed bugs", "bed-bug", "bed-bugs"];
+
+export function expandBedBugSpelling(query: string) {
+  return query.replace(bedBug, "bed bugs");
+}
+
 const amounts = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 
 export function sentenceSeeds(query: string, mixed = false): Seed[] {
   if (/["“”„‟]|\b[TL][\s-]?\d{4,}\b|\b\d{1,4}\.\d+/i.test(query)) return [];
-  const tokens = tokenize(query);
   const normalized = normalize(query);
+  // Only join known compounds. Keep the typed tokens for match labels and
+  // cursor snapshots, while counting the whole concept once in a sentence.
+  const compound = !mixed && normalized.match(bedBug)?.[0];
+  const tokens = tokenize(compound ? expandBedBugSpelling(normalized) : normalized);
   const negated = new Set(Array.from(normalized.matchAll(/n['’]t ([a-z]+)/g), match => match[1]));
   // Keep time and quantity words in a sentence, but never promote generic
   // short tokens like "you", "get" and "any" to scarce content terms.
@@ -39,6 +50,7 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
     const at = tokens.indexOf(word);
     const next = tokens[at + 1];
     const seed: Seed = { word, forms: regularSearchForms(word) };
+    if (compound && (word === "bed" || word === "bugs")) seed.compound = tokenize(compound);
     const previous = tokens[at - 1] ?? "";
     if (/^(?:no|not|never|without)$/.test(previous) || negated.has(word)) seed.negative = true;
     if (previous === "stopped" && word.endsWith("ing")) seed.negative = "stopped";
@@ -74,6 +86,10 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
   });
 }
 
+function withAlternative(original: RegExp | null, alternative: RegExp) {
+  return new RegExp(original ? original.source + "|" + alternative.source : alternative.source, "g");
+}
+
 function pattern(forms: string[], flags = "g") {
   return new RegExp("(?<![a-z0-9])(?:" + forms.map(escapeRegex).join("|") + ")(?![a-z0-9])", flags);
 }
@@ -96,7 +112,36 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
     return { word, index, weight, exact, loose, qualified, qualifier, ...hints, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
   }).sort((a, b) => b.weight - a.weight || a.index - b.index).slice(0, 8);
   const selected = (count: number) => terms.slice(0, count).sort((a, b) => a.index - b.index);
-  const ordered = selected(8);
+  // Keep the original word groups for candidate discovery. Combining them
+  // there would drop decisions before we can inspect their passages.
+  const discoveryTerm = (term: typeof terms[number]) => term.compound
+    ? { ...term, exact: [...term.exact, ...joinedBedBugForms] } : term;
+  const lexical = selected(8);
+  const spoilage = lexical.some(t => t.word === "food") && lexical.some(t => t.word === "spoiled");
+  const inward = lexical.some(term => term.into);
+  const ordered = lexical.flatMap((term, i) => {
+    if (term.compound && lexical.findIndex(t => t.compound) !== i) return [];
+    if (term.compound) {
+      return [{ ...term, word: "bedbug", exact: bedBugForms, direct: pattern(bedBugForms), loose: [], related: null }];
+    }
+    // These are contextual alternatives in a passage, not additional
+    // discovery terms. Keep loose matches distinct from the typed words.
+    if (inward && term.word === "neighbor") {
+      return [{ ...term, related: withAlternative(term.related, /(?<=\bfrom (?:the |an? )?)neighbou?ring(?= (?:unit|apartment|room)\b)/) }];
+    }
+    // "Broke a window" and "rotted wood" are not appliance failures
+    // or food spoilage. Bind each alternate predicate to its own subject.
+    if (spoilage && term.word === "broken") {
+      return [{ ...term,
+        direct: withAlternative(term.direct, /(?<=\b(?:refrigerator|fridge|freezer) )broke\b/),
+        related: withAlternative(term.related, /(?<=\b(?:refrigerator|fridge|freezer) )(?:did not function properly|malfunctioned)\b/)
+      }];
+    }
+    if (spoilage && term.word === "spoiled") {
+      return [{ ...term, related: withAlternative(term.related, /(?<=\bfood )(?:rotted|went bad)\b/) }];
+    }
+    return [term];
+  });
   const repairTarget = ordered.find(term => term.repairTarget)?.repairTarget;
   const unit = ordered.findIndex(term => term.amount);
   const amount = ordered[unit]?.amount;
@@ -107,17 +152,31 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
   const timed = subjects.filter(i => !ordered[i]!.negative);
   return {
     terms: ordered,
+    compound: ordered.find(term => term.compound),
     repairObject: repairTarget ? ordered.findIndex(term => term.word === repairTarget) : -1,
     passiveDirections: ordered.some(term => term.passive)
       ? ordered.flatMap((term, i) => term.qualifier === "in" || term.qualifier === "out" ? [i] : []) : [],
+    inward,
+    spoilage,
+    missedCollection: ordered.some(term => term.negative && term.particle === "up" && /^pick(?:ed)?$/.test(term.word))
+      && ordered.some(term => /^(?:garbage|trash|rubbish)$/.test(term.word))
+      && ordered.some((term, i) => term.word === "common" && /^areas?$/.test(ordered[i + 1]?.word ?? "")),
     location: ordered.some(term => term.location),
     actions: ordered.flatMap((term, i) => term.subject || term.counterpart ? [i] : []),
     negated: ordered.some(term => term.negative),
     duration: amount && subjects.length
       ? { unit, count, prefix: amount.prefix, subjects: timed.length ? timed : subjects } : undefined,
-    discovery: selected(4),
-    groups: selected(6).map(term => [...term.exact, ...term.loose]),
-    weight: terms.reduce((sum, term) => sum + term.weight, 0)
+    // A joined FTS token supplies both halves during discovery.
+    discovery: selected(4).map(discoveryTerm),
+    lexicalTokens: lexical.map(term => term.word),
+    // A standalone compound has no other concept to find the passage.
+    // Keep joined forms out of relaxed multi-concept groups, where a
+    // single word could otherwise satisfy a two-concept fallback.
+    groups: selected(6).map(term => {
+      const forms = ordered.length === 1 ? discoveryTerm(term).exact : term.exact;
+      return [...forms, ...term.loose];
+    }),
+    weight: ordered.reduce((sum, term) => sum + term.weight, 0)
   };
 }
 export type SentencePlan = ReturnType<typeof buildSentencePlan>;

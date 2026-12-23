@@ -81,6 +81,92 @@ function preferEvidence(query, stronger, ...weaker) {
   }
 }
 
+test("bed bug forms count once and need a relationship to the requested location", () => {
+  for (const form of ["bed bug", "bed bugs", "bedbug", "bedbugs", "bed-bug", "bed-bugs"]) {
+    const query = form + " on the couch";
+    const plan = buildSentencePlan(sentenceSeeds(query));
+    assert.equal(plan.terms.length, 2);
+    assert.equal(passageFit(plan, "bedbugs were found on the couch").complete, true);
+    assert.equal(passageFit(plan, "a bed and other bugs on the couch").complete, false);
+    assert.equal(passageFit(plan, "bedbugspray for the couch").complete, false);
+    for (const account of ["bedbugs were found on the couch", "the couch contained bed bugs",
+      "bed-bugs were observed on the couch", "the report of a bedbug infestation in the couch was disputed"]) {
+      preferEvidence(query, account, "buy a bed bug couch cover", "the couch was new and bed bugs were reported elsewhere",
+        "bedbugs were found in the bedroom. the couch was replaced.");
+    }
+  }
+  assert.equal(buildSentencePlan(sentenceSeeds("bed and bugs on the couch")).compound, undefined);
+  assert.equal(buildSentencePlan(sentenceSeeds("bedbug-free couch")).compound, undefined);
+});
+
+test("compound searches preserve typed tokens across cursor pages and leave quoted searches literal", async t => {
+  const texts = [
+    "The mattress contained bedbugs.",
+    "Bed bugs were seen on the mattress.",
+    "The mattress had bed-bugs.",
+    "The landlord recommended a bed bug mattress cover.",
+    "The inspector saw bedbugs in another building.",
+    "The bed frame and mattress were new."
+  ];
+  const f = await createPartitionFixture({ passageFor: i => texts[i] ?? "Unrelated petition." });
+  t.after(() => f.close());
+  for (const form of ["bed bugs", "BEDBUGS", "bed-bug"]) {
+    const input = { ...request(form + " in the mattress"), limit: 2 };
+    const first = await search(f.env, input);
+    assert.ok(first.nextCursor);
+    const second = await search(f.env, { ...input, cursor: first.nextCursor });
+    const rows = [...first.results, ...second.results];
+    assert.deepEqual(new Set(rows.slice(0, 3).map(r => r.documentId)), new Set(f.ids.slice(0, 3)));
+    for (const row of rows.slice(0, 3)) {
+      assert.deepEqual(row.queryMatch.matched, [...form.toLowerCase().split(" "), "mattress"]);
+      assert.deepEqual(row.queryMatch.missing, []);
+    }
+    assert.ok(!rows.some(row => row.documentId === f.ids[4] || row.documentId === f.ids[5]));
+  }
+  for (const query of ['"bedbugs" "mattress"', '"bedbugs" mattress']) {
+    const results = (await search(f.env, request(query))).results;
+    assert.ok(results.some(row => row.documentId === f.ids[0]));
+    assert.ok(results.every(row => row.matchedPassage.snippet.includes("bedbugs")));
+  }
+});
+
+test("standalone search keeps pest-only queries broad and exact quotes literal", async t => {
+  const { env } = await corpus(t, {
+    pest: "Bedbugs were seen in the kitchen.",
+    item: "Bed bugs were discovered on a sofa.",
+    joined: "The sofa contained bedbugs.",
+    separated: "The bed was replaced. Other bugs were reported."
+  });
+  for (const query of ["bedbugs", "bed bugs", "bed-bug"]) {
+    const results = (await search(env, request(query))).results;
+    const ids = results.map(row => row.documentId);
+    for (const id of ["pest", "item", "joined"]) assert.ok(ids.includes(id), JSON.stringify({query, ids}));
+    assert.ok(!ids.includes("separated"));
+  }
+  const sofa = await search(env, request("bed bugs on the sofa"));
+  assert.ok(sofa.results.some(row => row.documentId === "joined"));
+  const exact = await search(env, request('"bed bugs"'));
+  assert.deepEqual(exact.results.map(row => row.documentId), ["item"]);
+});
+
+test("passages distinguish the source of smoke, missed pickups and a failed appliance", () => {
+  preferEvidence("smoke coming into the unit from a neighbor",
+    "smoke from the neighboring unit enters the apartment.",
+    "smoke from the neighboring unit was never detected in the apartment.");
+  preferEvidence("refrigerator broken and food spoiled",
+    "the refrigerator did not function properly and caused food to spoil.",
+    "the manager offered a claim form for spoiled food. no refrigerator was broken.");
+  const spoilage = buildSentencePlan(sentenceSeeds("refrigerator broken and food spoiled"));
+  const unrelated = passageFit(spoilage, "the window broke and the wood rotted.");
+  assert.equal(unrelated.exact | unrelated.related, 0);
+  assert.equal(passageFit(spoilage, "the freezer broke and the food went bad.").related, 1 << 3);
+  preferEvidence("trash not picked up in the common areas",
+    "the trash in the hallway was not collected. trash was not picked up.",
+    "the trash in the hallway was collected. trash was not picked up.",
+    "the trash in the hallway was collected and the rent was not collected. trash was not picked up.",
+    "the trash in the hallway was collected. the rent was not collected. trash was not picked up.");
+});
+
 test("local evidence separates locations, list items and the object of a removal", () => {
   preferEvidence("cracks in the bedroom ceiling", "cracks appeared in the bedroom ceiling.",
     "cracks in the hall; bedroom ceiling stains.",
@@ -199,7 +285,7 @@ test("a negated phrasal verb stays together in the short excerpt when another ma
     "word ".repeat(48) + "courtyard inspection. " + "Later events. ".repeat(12);
   const { env } = await corpus(t, { incident: text, rule: "The courtyard must be free of bags." });
   const response = await search(env, { ...request(query), snippetMaxLength: 1200 });
-  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v6");
+  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v7");
   const first = response.results[0];
   assert.equal(first.documentId, "incident");
   assert.ok(response.results.some(r => r.documentId === "rule"));
@@ -859,7 +945,7 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v8");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v9");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
     const february = r.results.find(row => row.documentId === f.ids[8]);
     assert.match(february.matchedPassage.snippet, /February 24, the heater would not turn on/);

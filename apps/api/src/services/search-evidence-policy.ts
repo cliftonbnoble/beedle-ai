@@ -230,7 +230,15 @@ function queryGuardAdmitsRow(row: ChunkRow, query: string, context: SearchContex
   }
   const boundaryGuardTerms = queryDerived.keywordBoundaryGuardTerms;
   if (boundaryGuardTerms.length > 0) {
-    return boundaryGuardTerms.some((term) => containsWholeWord(searchableText, term, { normalizedText }));
+    if (boundaryGuardTerms.some((term) => containsWholeWord(searchableText, term, { normalizedText }))) return true;
+    // For a previously unrecognized spelling, require corroboration from
+    // the same passage when the question names another concept.
+    const plan = context.sentence;
+    const compound = plan?.compound;
+    if (!plan || !compound) return false;
+    const body = cachedNormalizedChunkText(row, context);
+    const matches = (term: typeof compound) => term.exact.some(form => containsWholeWord(body, form, { normalizedText: body }));
+    return matches(compound) && (plan.terms.length === 1 || plan.terms.some(term => term !== compound && matches(term)));
   }
   if (queryDerived.literalKeywordQuery) {
     return rowHasLiteralKeywordMatch(row, context, { literalTokens: queryDerived.literalKeywordTokens });
