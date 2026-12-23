@@ -8,7 +8,7 @@ import { searchReadyEnvironment } from "./search-readiness";
 import { hasAnyExactIndexCodeCoverage } from "./search-scope-repository";
 import { createSearchSession, readSearchSession, searchCorpusRevision, searchSnapshotPage } from "./search-sessions";
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from "./search-query-plan";
-import { requiredQuotedQuery, STOPWORD_TOKENS, tokenize } from "./search-text";
+import { requiredSearchPhrases, STOPWORD_TOKENS, tokenize } from "./search-text";
 import { searchBudgetEnvironment } from "./search-work-budget";
 
 type Match = BrowseSearchResponse["results"][number];
@@ -77,7 +77,7 @@ export async function browseSearch(original: Env, body: unknown): Promise<Browse
   const expandedTerms = tokenize(expandQueryForRetrieval(enhanceQueryWithIndexCodeContext(input.query, input.filters)))
     .filter(term => Array.from(term).length >= 3 && !STOPWORD_TOKENS.has(term));
   const terms = [...new Set([...rawTerms, ...expandedTerms])].slice(0, 16);
-  const required = requiredQuotedQuery(input.query);
+  const required = requiredSearchPhrases(input.query);
   const bodyIndex = required ? "search_chunks_fts" : "search_body_substrings";
   if (!terms.length && !required) throw new RequestValidationError("Enter a search term of at least three characters.");
   const match = terms.map(term => '"' + term.replaceAll('"', '""') + '"').join(" OR ");

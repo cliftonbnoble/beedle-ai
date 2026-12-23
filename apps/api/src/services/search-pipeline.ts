@@ -13,7 +13,7 @@ import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, 
 import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
 import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, readFtsTiers, type PhraseTier, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
 import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
-import { ftsQuote, requiredQuotedQuery, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
+import { ftsQuote, requiredSearchPhrases, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
 import { andOfGroupsFtsQuery, missingRequiredWord, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBuyoutContext, hasBuyoutPressureContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasDivorceContext, hasHomeownersExemptionContext, hasMootContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPoopContext, hasRemoteWorkContext, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasUnlawfulDetainerContext } from "./search-query-classification";
 import { sanitizeDisplayJudgeName } from "./judges";
@@ -23,7 +23,7 @@ export function emptySnapshot(env:Env,parsed:SearchRequest&{queryType?:SearchCon
   const base={query:parsed.query,corpusMode:parsed.corpusMode,offset:0,limit:parsed.limit,hasMore:false,tierCounts:{trusted:0,provisional:0},total:0,results:[]};
   if(kind==='search')return searchResponseSchema.parse(base);
   const requestedQueryType=parsed.queryType||'keyword';
-  const queryType = requestedQueryType === "keyword" && requiredQuotedQuery(parsed.query)?.whole ? "exact_phrase" : requestedQueryType;
+  const queryType = requestedQueryType === "keyword" && requiredSearchPhrases(parsed.query)?.whole ? "exact_phrase" : requestedQueryType;
   return searchDebugResponseSchema.parse({...base,queryType,filters:parsed.filters,
     debugProfile:{endpoint:'admin_retrieval_debug',requestedQueryType,productionSearchQueryType:'keyword',matchesProductionSearchPath:requestedQueryType==='keyword'},
     runtimeDiagnostics:{workBudget:env.SEARCH_WORK_BUDGET?.snapshot()||{},aiAvailable:Boolean(env.AI&&env.VECTOR_INDEX),vectorQueryAttempted:false,vectorMatchCount:0,vectorNamespace:env.VECTOR_NAMESPACE,stageTimingsMs:{}}
@@ -61,7 +61,7 @@ export async function runSearchInternal(
   // against real decision text), spans AND-ed so multi-span queries mean same-passage co-occurrence.
   let literalQuotedSpans: string[] = [];
   const required = !internalOptions?.assistantTopic && (queryType === "keyword" || queryType === "exact_phrase")
-    ? requiredQuotedQuery(requestedQuery) : undefined;
+    ? requiredSearchPhrases(requestedQuery, queryType === "keyword") : undefined;
   if (required) {
     parsed = { ...parsed, query: required.query };
     literalQuotedSpans = required.spans;
