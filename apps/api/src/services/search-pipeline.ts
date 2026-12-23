@@ -1,4 +1,4 @@
-import { heatingParagraph, winterHeatingPassage } from './search-winter-heating';
+import { heatingParagraph, winterHeatingAdjustment, winterHeatingPassage } from './search-winter-heating';
 // Budgeted retrieval orchestration; delegates policy, I/O, ranking and presentation to typed boundaries.
 import { compareRankedPassages } from "./search-passage-order";
 import { sentencePreview } from "./search-snippets";
@@ -1788,7 +1788,7 @@ export async function runSearchInternal(
   const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics, documentScore }) => {
     const layers = decisionLayerMap.get(row.documentId);
     const primaryAuthorityPassage = layers?.primaryAuthorityPassage;
-    // Keep document scores and authority layers independent of the excerpt.
+    // Resolve the seasonal passage before scoring its evidence. Authority layers stay independent.
     const matched = internalOptions?.seasonalEvidence?.get(row.documentId);
     const evidence = matched && winterHeatingPassage(row, matched, decisionScopeMerged);
     const display = evidence?.row ?? row;
@@ -1827,7 +1827,7 @@ export async function runSearchInternal(
       ...(evidenceParagraph ? { evidenceParagraph } : {}),
       ...(preview ? { queryMatch: preview.match } : {}),
       ...layers,
-      score: documentScore ?? diagnostics.rerankScore,
+      score: (documentScore ?? diagnostics.rerankScore) + (internalOptions?.seasonalEvidence ? winterHeatingAdjustment(display.chunkText) : 0),
       lexicalScore: diagnostics.lexicalScore,
       vectorScore: diagnostics.vectorScore,
       ...(includeDiagnostics ? { diagnostics } : {})
