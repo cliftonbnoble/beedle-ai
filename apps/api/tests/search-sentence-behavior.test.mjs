@@ -199,7 +199,7 @@ test("a negated phrasal verb stays together in the short excerpt when another ma
     "word ".repeat(48) + "courtyard inspection. " + "Later events. ".repeat(12);
   const { env } = await corpus(t, { incident: text, rule: "The courtyard must be free of bags." });
   const response = await search(env, { ...request(query), snippetMaxLength: 1200 });
-  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v5");
+  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v6");
   const first = response.results[0];
   assert.equal(first.documentId, "incident");
   assert.ok(response.results.some(r => r.documentId === "rule"));
@@ -542,6 +542,57 @@ async function addPartitionPassages(t, f, passages) {
   return batches.map(Object.keys);
 }
 
+test("short excerpts keep the reader's evidence scores, order and links across pages", async t => {
+  const query = "mold in the kitchen windows";
+  const opening = "Mold in the kitchen windows. ";
+  const hearing = "The parties attended a hearing on the petition. ".repeat(10);
+  const notice = "The tenant notified the landlord but the landlord failed to repair the mold.";
+  const late = opening + hearing + notice;
+  const early = opening + notice + " " + hearing;
+  const order = opening + "The petition was granted.";
+  // Two decisions surface the notice in a supporting fact, two in the authority itself.
+  const texts = [[late, order], [early, order], late, early];
+  const single = await corpus(t, { a: texts[0], b: texts[1], c: late, d: early });
+  const f = await createPartitionFixture({ passageFor: () => "Unrelated testimony." });
+  t.after(() => f.close());
+  const [ids] = await addPartitionPassages(t, f, [texts]);
+  const identity = row => [
+    row.documentId, row.score, row.chunkId, row.paragraphAnchor, row.citation,
+    row.primaryAuthorityPassage?.chunkId, row.supportingFactPassage?.chunkId
+  ];
+  for (const [env, lateFact, lateAuthority] of [[single.env, "a", "c"], [f.env, ids[0], ids[2]]]) {
+    const input = { ...request(query), limit: 2 };
+    const collect = async options => {
+      const first = await search(env, options);
+      assert.equal(first.total, 4);
+      assert.ok(first.nextCursor);
+      const second = await search(env, { ...options, cursor: first.nextCursor });
+      assert.equal(second.hasMore, false);
+      return [...first.results, ...second.results];
+    };
+    const reader = await collect({ ...input, snippetMaxLength: 1200 });
+    const passages = rows => [
+      rows.find(r => r.documentId === lateFact).supportingFactPassage.snippet,
+      rows.find(r => r.documentId === lateAuthority).primaryAuthorityPassage.snippet
+    ];
+    for (const text of passages(reader)) assert.match(text, /failed to repair/);
+    for (const limit of [120, 260, 360]) {
+      const rows = await collect(limit === 260 ? input : { ...input, snippetMaxLength: limit });
+      assert.deepEqual(rows.map(identity), reader.map(identity));
+      for (const text of passages(rows)) {
+        assert.match(text, /kitchen windows/);
+        assert.doesNotMatch(text, /failed to repair/);
+        assert.ok(text.length <= limit);
+      }
+    }
+    const scoped = { ...input, filters: { ...input.filters, documentIds: [lateFact, lateAuthority] } };
+    const short = await search(env, scoped);
+    const full = await search(env, { ...scoped, snippetMaxLength: 1200 });
+    assert.equal(short.total, 2);
+    assert.deepEqual(short.results.map(identity), full.results.map(identity));
+  }
+});
+
 function observeDiscovery(f, observe) {
   for (const [index, { DB }] of f.stores.entries()) {
     const prepare = DB.prepare;
@@ -736,7 +787,7 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v7");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v8");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
     const february = r.results.find(row => row.documentId === f.ids[8]);
     assert.match(february.matchedPassage.snippet, /February 24, the heater would not turn on/);

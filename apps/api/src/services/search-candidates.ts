@@ -578,15 +578,17 @@ export function pickSupportingFactCandidate(
 }
 
 
+type DecisionLayerCandidates = {
+  authority?: { row: ChunkRow; diagnostics: RankingDiagnostics };
+  fact?: { row: ChunkRow; diagnostics: RankingDiagnostics };
+  supportingFactDebug?: SupportingFactDebug;
+};
+
 export function shouldRetrySupportingFactFallback(
-  layers: {
-    primaryAuthorityPassage?: SearchResultPassage;
-    supportingFactPassage?: SearchResultPassage;
-    supportingFactDebug?: SupportingFactDebug;
-  },
+  layers: DecisionLayerCandidates,
   context: SearchContext
 ): boolean {
-  if (!layers.supportingFactPassage) return true;
+  if (!layers.fact) return true;
   const queryDerived = getQueryDerivedContext(context);
   if (!queryDerived.sentenceStyleReasoningQuery) return false;
   const debug = layers.supportingFactDebug;
@@ -595,24 +597,18 @@ export function shouldRetrySupportingFactFallback(
 }
 
 
-export function buildDecisionDisplayLayers(
+export function selectDecisionLayers(
   candidates: Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }>,
   context: SearchContext,
   supportingFactSource: SupportingFactDebug["source"] = "matched_pool"
-): {
-  primaryAuthorityPassage?: SearchResultPassage;
-  supportingFactPassage?: SearchResultPassage;
-  supportingFactDebug?: SupportingFactDebug;
-} {
+): DecisionLayerCandidates {
   if (candidates.length === 0) return {};
 
-  const primaryAuthorityCandidate = pickPrimaryAuthorityCandidate(candidates, context);
-  const supportingFactSelection = pickSupportingFactCandidate(candidates, context, primaryAuthorityCandidate?.row.chunkId, supportingFactSource);
-  const supportingFactCandidate = supportingFactSelection?.candidate;
-
+  const authority = pickPrimaryAuthorityCandidate(candidates, context);
+  const supportingFactSelection = pickSupportingFactCandidate(candidates, context, authority?.row.chunkId, supportingFactSource);
   return {
-    primaryAuthorityPassage: primaryAuthorityCandidate ? toSearchResultPassage(primaryAuthorityCandidate, context, { kind: "authority" }) : undefined,
-    supportingFactPassage: supportingFactCandidate ? toSearchResultPassage(supportingFactCandidate, context, { kind: "supporting_fact" }) : undefined,
+    authority,
+    fact: supportingFactSelection?.candidate,
     supportingFactDebug: supportingFactSelection
       ? {
           source: supportingFactSource,
@@ -625,6 +621,14 @@ export function buildDecisionDisplayLayers(
   };
 }
 
+
+export function buildDecisionDisplayLayers({ authority, fact, supportingFactDebug }: DecisionLayerCandidates, context: SearchContext) {
+  return {
+    primaryAuthorityPassage: authority ? toSearchResultPassage(authority, context, { kind: "authority" }) : undefined,
+    supportingFactPassage: fact ? toSearchResultPassage(fact, context, { kind: "supporting_fact" }) : undefined,
+    supportingFactDebug
+  };
+}
 
 function decisionLayerFingerprint(layers?: {
   primaryAuthorityPassage?: SearchResultPassage;
