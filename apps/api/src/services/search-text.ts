@@ -82,19 +82,37 @@ export function wholeQueryQuotedSpans(input: string): string[] {
   return spans;
 }
 
-// Ranked search and Browse share one literal grammar. Preserve stopwords,
-// normalize punctuation like the word index and require all spans in one body.
-// A single quoted identifier can also equal the complete displayed citation.
-// Assistant discovery retains its separate whole-query helpers above.
-export function requiredQuotedQuery(input: string) {
+// A labeled section, a subsection or a standalone dotted number is a reference.
+// A decimal in ordinary prose is ambiguous. Leave amounts, percentages and
+// dates there to keyword search. Never interpret text inside an explicit quote.
+const sectionReference = /(?<![\p{L}\p{N}_.$])(?:(sections?|secs?\.?|rules?|ordinance|§{1,2})\s*)?(\d{1,4}\.\d{1,3}[a-z]?(?:\s*\([a-z0-9]{1,3}\))*)(?![\p{L}\p{N}_]|\.\d|\s*[(%])/giu;
+
+// Ranked search and Browse require the same word chains in one body passage.
+// Keep the typed query for display and cursors. Only the search plan treats
+// the numeric reference as a phrase, regardless of the source's "§" label.
+export function requiredSearchPhrases(input: string, includeSections = true) {
   const text = input.replace(/[“”„‟]/g, '"');
-  if (!text.includes('"')) return;
+  if (!text.includes('"') && (!includeSections || !text.includes("."))) return;
+  const pieces = text.split('"');
+  if (pieces.length % 2 === 0) return;
   const spans: string[] = [];
-  const remainder = text.replace(/"([^"]*)"/g, (_, inner: string) => {
-    spans.push(inner.trim());
-    return " ";
-  });
-  if (!spans.length || remainder.includes('"')) return;
+  const remainder = pieces.map((piece, index) => {
+    if (index % 2) {
+      spans.push(piece.trim());
+      return " ";
+    }
+    if (!includeSections) return piece;
+    let previousEnd: number | undefined;
+    return piece.replace(sectionReference, (match, label: string | undefined, reference: string, offset: number) => {
+      // A shared label can cover a list, e.g. "sections 37.2 and 37.9".
+      const followsSection = previousEnd !== undefined && /^\s*(?:,\s*(?:and\b)?|and\b|&)\s*$/i.test(piece.slice(previousEnd, offset));
+      if (!label && !followsSection && !/[a-z(]/i.test(reference) && text.trim() !== reference) return match;
+      previousEnd = offset + match.length;
+      spans.push(reference);
+      return " ";
+    });
+  }).join("");
+  if (!spans.length) return;
   const whole = !remainder.replace(/\band\b/gi, " ").trim();
   const unquoted = whole ? "" : normalizeWhitespace(remainder);
   const words = spans.map(span => normalize(span).match(/[\p{L}\p{N}]+/gu) ?? []);

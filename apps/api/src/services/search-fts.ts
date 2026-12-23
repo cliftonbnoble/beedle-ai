@@ -46,7 +46,7 @@ import {
   wholeWordLexicalTerms
 } from "./search-query-analysis";
 import { isOwnerMoveInIssueSearch, isVectorFirstIssueSearch } from "./search-query-classification";
-import { requiredQuotedQuery, normalize, uniq } from "./search-text";
+import { requiredSearchPhrases, normalize, uniq } from "./search-text";
 import { SearchRequest } from "@beedle/shared";
 import type { Env } from "../lib/types";
 import type { ChunkRow, SearchContext } from "./search-types";
@@ -55,7 +55,7 @@ import type { ChunkRow, SearchContext } from "./search-types";
 export const FTS_SEARCH_ERROR_RESULT: ChunkRow[] = [];
 const maxSqliteIdBatchSize = 30;
 export async function prepareSentencePlan(env: Env, query: string, databases: Env["DB"][] = [env.DB]) {
-  const required = requiredQuotedQuery(query);
+  const required = requiredSearchPhrases(query);
   if (required?.whole) return;
   const seeds = sentenceSeeds(required?.unquoted ?? query, Boolean(required));
   if (!seeds.length) return;

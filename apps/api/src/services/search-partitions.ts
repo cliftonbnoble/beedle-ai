@@ -15,7 +15,7 @@ import { hasAnyExactIndexCodeCoverage } from './search-scope-repository';
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from './search-scoring';
 import { MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, isLowSignalStructuralChunkType } from './search-evidence-policy';
 import { phraseConceptVariantsForToken } from './search-concepts';
-import { ftsQuote, requiredQuotedQuery, spellCorrectQuery, STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
+import { ftsQuote, requiredSearchPhrases, spellCorrectQuery, STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
 import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contract.mjs';
 
 export { mapPartitions } from './corpus-partitions';
@@ -219,7 +219,7 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const rawDiscoveryTerms=meaningfulDiscoveryTerms(input.query);
   const hasNonStopwordToken=tokenize(input.query).some(term=>!STOPWORD_TOKENS.has(term));
   const required = keyword || (!assistantTopic && input.queryType === "exact_phrase")
-    ? requiredQuotedQuery(input.query) : undefined;
+    ? requiredSearchPhrases(input.query, keyword) : undefined;
   if(!hasNonStopwordToken && !required && !wholeQueryQuotedSpans(input.query).length) {
     return {snapshots:[],results:[],revision};
   }

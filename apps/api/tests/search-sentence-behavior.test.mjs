@@ -199,7 +199,7 @@ test("a negated phrasal verb stays together in the short excerpt when another ma
     "word ".repeat(48) + "courtyard inspection. " + "Later events. ".repeat(12);
   const { env } = await corpus(t, { incident: text, rule: "The courtyard must be free of bags." });
   const response = await search(env, { ...request(query), snippetMaxLength: 1200 });
-  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v4");
+  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v5");
   const first = response.results[0];
   assert.equal(first.documentId, "incident");
   assert.ok(response.results.some(r => r.documentId === "rule"));
@@ -344,6 +344,79 @@ test("mixed phrases are mandatory, preserve punctuation and stop words, and comm
   assert.deepEqual(await run('mold "the missing window"'), []);
   for (const row of first) assert.match(row.snippet,/kitchen,? window/i);
 });
+
+test("section references preserve quotes and distinguish prose decimals from citations", () => {
+  const { requiredSearchPhrases } = loadTs("src/services/search-text.ts");
+  for (const query of ["37.9", "Sec. 37.9", "§ 37.9", "Rule 6.15C", "1942.4", "section 1942.4"]) {
+    assert.equal(requiredSearchPhrases(query)?.whole, true, query);
+  }
+  for (const query of ["rent increased 2.5%", "paid $2,500.00", "rent $37.9", "1.2 months",
+    "12.01.2026", "section 8 eviction", "section 37.9(a)(12345)", "abc37.9(a)(2)", "37.9(a)(2)abc"]) {
+    assert.equal(requiredSearchPhrases(query), undefined, query);
+  }
+  const list = requiredSearchPhrases("Sections 37.2 and 37.9");
+  assert.deepEqual(list.spans, ["37.2", "37.9"]);
+  assert.equal(list.fts, 'chunk_text : "37 2" AND chunk_text : "37 9"');
+  assert.deepEqual(requiredSearchPhrases("§ 37.9(a)(2) and 1.5%").spans, ["37.9(a)(2)"]);
+  assert.deepEqual(requiredSearchPhrases('"Section 37.9(a)(2)"').spans, ["Section 37.9(a)(2)"]);
+  assert.deepEqual(requiredSearchPhrases('“written notice” under section 37.9(a)(2)').spans, ["written notice", "37.9(a)(2)"]);
+  assert.equal(requiredSearchPhrases("Section 37.9(a)(2)", false), undefined);
+  assert.equal(requiredSearchPhrases('"T240123"').citation, "t240123");
+});
+
+
+test("dotted section references require the full sequence in the matched passage", async t => {
+  const f = await createPartitionFixture({ passageFor: i => {
+    if (i === 0) return "The landlord gave written notice under Section 37.9(a)(2) and Rule 6.15C.";
+    if (i === 7) return "The decision applies § 37.9 (a) (2) to this petition.";
+    if (i === 8) return "Section 37.9(a)(20) and Rule 6.15C concern a different matter.";
+    if (i === 9) return "Section 37.9(b)(2) mentions written notice.";
+    return "Section 37.9(a)(11) applies to this unit.";
+  } });
+  t.after(() => f.close());
+  const ids = response => response.results.map(row => row.documentId).sort();
+  const both = [f.ids[0], f.ids[7]].sort();
+  for (const run of [search, searchDebug, browseSearch]) {
+    const query = "section 37.9(a)(2)";
+    const response = await run(f.env, request(query));
+    assert.equal(response.query, query);
+    assert.deepEqual(ids(response), both);
+    if (run !== browseSearch) {
+      for (const row of response.results) assert.match(row.snippet, /37\.9\s*\(a\)\s*\(2\)/);
+    }
+    for (const variant of ["37.9(a)(2)", "§37.9(a)(2)", "Sec. 37.9 (a) (2)"]) {
+      assert.deepEqual(ids(await run(f.env, request(variant))), both, variant);
+    }
+    const topical = await run(f.env, request("notice under SECTION 37.9(a)(2)"));
+    assert.deepEqual(ids(topical), ids(await run(f.env, request('notice under "37.9(a)(2)"'))));
+    assert.ok(ids(topical).includes(f.ids[0]) && ids(topical).every(id => both.includes(id)));
+    for (const variant of ['"written notice" section 37.9(a)(2)', '“Section 37.9(a)(2)”', "37.9(a)(2) and Rule 6.15C"]) {
+      assert.deepEqual(ids(await run(f.env, request(variant))), [f.ids[0]], variant);
+    }
+    assert.equal((await run(f.env, request("section 37.9(a)(99)"))).total, 0);
+    assert.equal((await run(f.env, { query })).total, 0);
+    const filtered = await run(f.env, { ...request(query), filters: { approvedOnly: false, documentIds: [f.ids[7], f.ids[8]] } });
+    assert.deepEqual(ids(filtered), [f.ids[7]]);
+  }
+  const input = { ...request("section 37.9(a)(2)"), limit: 1 };
+  const page = await search(f.env, input);
+  assert.ok(page.nextCursor);
+  const next = await search(f.env, { ...input, cursor: page.nextCursor });
+  assert.deepEqual([...ids(page), ...ids(next)].sort(), both);
+  await assert.rejects(search(f.env, { ...input, query: "37.9(a)(11)", cursor: page.nextCursor }));
+});
+
+test("a section reference cannot be satisfied by a different passage in the same decision", async t => {
+  const { env } = await corpus(t, {
+    split: ["The court considered section 37.9(a)(2).", "Written notice was required by section 37.9(a)(11)."],
+    together: "Written notice was required by section 37.9(a)(2).",
+    other: "Section 37.9(a)(12) also discusses written notice."
+  });
+  const results = await search(env, request('section 37.9(a)(2) "written notice"'));
+  assert.deepEqual(results.results.map(row => row.documentId), ["together"]);
+  assert.match(results.results[0].snippet, /37\.9\(a\)\(2\)/);
+});
+
 
 test("partitioned keyword spelling retries once across the whole corpus and keeps the original session", async t => {
   const f = await createPartitionFixture({ passageFor: i => i === 31
@@ -660,7 +733,7 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v5");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v6");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
     assert.deepEqual([...new Set(runs.filter(row=>row.rows.some(r=>r.lane===0)).map(row=>row.index))].sort(),[0,2,3,6]);
   }
