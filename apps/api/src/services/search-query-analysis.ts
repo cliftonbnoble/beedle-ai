@@ -1813,7 +1813,7 @@ export function buildQueryDerivedContext(context: SearchContext): QueryDerivedCo
   const explicitJudgeFilters = requestedJudgeFilters(context.filters);
   const referencedJudges = queryReferencesJudge(`${context.query} ${context.retrievalQuery}`);
   const queryTokens = tokenize(context.query);
-  const phraseTokens = context.sentence?.terms.map(term => term.word) ?? meaningfulPhraseTokens(context.query);
+  const phraseTokens = context.sentence?.lexicalTokens ?? meaningfulPhraseTokens(context.query);
   const normalizedSentenceFactualTokens = uniq([...sentenceIssueAnchors, ...sentenceSecondaryTokens])
     .map((token) => normalize(token))
     .filter(Boolean)

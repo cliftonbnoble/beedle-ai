@@ -188,7 +188,7 @@ test("search scoring uses per-search derived query context in hot row scoring", 
   assert.match(src, /phraseFtsEligible[\s\S]*phraseFtsQuery\.length > 0/);
   assert.match(src, /allowActiveDocumentChunkSearch: allowDocumentChunkLexicalSearch, ftsQuery: phraseFtsQuery/);
   assert.match(searchQueryAnalysisSrc, /const queryTokens = tokenize\(context\.query\)/);
-  assert.match(searchQueryAnalysisSrc, /const phraseTokens = context\.sentence\?\.terms\.map\(term => term\.word\) \?\? meaningfulPhraseTokens\(context\.query\)/);
+  assert.match(searchQueryAnalysisSrc, /const phraseTokens = context\.sentence\?\.lexicalTokens \?\? meaningfulPhraseTokens\(context\.query\)/);
   assert.match(searchQueryAnalysisSrc, /phraseTokens,/);
   assert.match(searchConceptsSrc, /function phraseConceptGroups\(query: string, precomputed\?: \{ phraseTokens\?: string\[\] \}\): string\[\]\[\] \{\s*const tokens = precomputed\?\.phraseTokens \?\? meaningfulPhraseTokens\(query\)/);
   assert.match(searchTypesSrc, /normalizedRetrievalPhraseConceptGroups: string\[\]\[\]/);
