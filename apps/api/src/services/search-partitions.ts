@@ -15,7 +15,7 @@ import { hasAnyExactIndexCodeCoverage } from './search-scope-repository';
 import { enhanceQueryWithIndexCodeContext, expandQueryForRetrieval } from './search-scoring';
 import { MAX_LOW_SIGNAL_STRUCTURAL_RESULTS, isLowSignalStructuralChunkType } from './search-evidence-policy';
 import { phraseConceptVariantsForToken } from './search-concepts';
-import { ftsQuote, requiredQuotedQuery, STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
+import { ftsQuote, requiredQuotedQuery, spellCorrectQuery, STOPWORD_TOKENS, tokenize, wholeQueryQuotedSpans } from './search-text';
 import { corpusPartitionPolicy } from '../../scripts/lib/corpus-partition-contract.mjs';
 
 export { mapPartitions } from './corpus-partitions';
@@ -137,6 +137,20 @@ const matchingDocuments = `d.id IN (SELECT m.document_id FROM search_body_substr
     ON m.row_id=search_metadata_substrings.rowid WHERE search_metadata_substrings MATCH ?)`;
 
 export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'debug',assistantTopic=false,assistantPreferOlder=false,assistantDisposition?:AssistantDiscoveryDisposition) {
+  const original = await searchPartitionsOnce(env,input,kind,assistantTopic,assistantPreferOlder,assistantDisposition);
+  // Only a corpus-wide miss permits a spelling retry. An empty partition
+  // cannot decide to replace a literal hit (including a name) in another.
+  if (original.results.length || assistantTopic || (input.queryType && input.queryType !== 'keyword')
+      || /["“”„‟]/.test(input.query)) return original;
+  const query = spellCorrectQuery(input.query);
+  if (query === input.query || query.length > 2000 || !env.SEARCH_WORK_BUDGET?.claimCorrection()) return original;
+  env.TELEMETRY?.stage('zero_hit_spell_correction', {});
+  // Repeat discovery with the same budget and scope. The caller keeps the
+  // submitted text for the response and the pagination cursor.
+  return searchPartitionsOnce(env,{...input,query},kind);
+}
+
+async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',assistantTopic=false,assistantPreferOlder=false,assistantDisposition?:AssistantDiscoveryDisposition) {
   const layout=corpusPartitions(env);
   if(!layout||!env.SEARCH_WORK_BUDGET)throw new SearchIndexUnavailableError('Restored corpus search is not configured.');
   if(env.VECTOR_LIFECYCLE_READY==='true'||env.VECTOR_FILTERS_READY==='true'||env.AI||env.VECTOR_INDEX)
@@ -375,7 +389,7 @@ export async function runPartitionedSearch(env:Env,input:Input,kind:'search'|'de
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,filters:{...input.filters,documentIds},cursor:undefined,offset:0,
       limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
-      {sentence, assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
+      {sentence, assistantTopic, skipSpellCorrection: !assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
         // A strict discovery hit makes an empty first read unlikely. This
         // only chooses a SQL plan. The phrase query still runs in full.
         combinePhraseTiers: plainSentence && !strictPartitions.has(part.index)});

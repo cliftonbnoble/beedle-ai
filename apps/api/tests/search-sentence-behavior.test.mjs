@@ -345,6 +345,50 @@ test("mixed phrases are mandatory, preserve punctuation and stop words, and comm
   for (const row of first) assert.match(row.snippet,/kitchen,? window/i);
 });
 
+test("partitioned keyword spelling retries once across the whole corpus and keeps the original session", async t => {
+  const f = await createPartitionFixture({ passageFor: i => i === 31
+    ? "The record names a witness named Tennant."
+    : i < 2 ? "The tenant described a habitability problem." : "Unrelated testimony." });
+  t.after(() => f.close());
+  const typo = request("habitibility");
+  const correct = request("habitability");
+  const expected = await search(f.env, correct);
+  assert.equal(expected.total, 2);
+  const corrections = [];
+  const env = { ...f.env, TELEMETRY: {
+    stage(name, details) { if (name === "zero_hit_spell_correction") corrections.push(details); },
+    search() {}
+  } };
+  const first = await search(env, { ...typo, limit: 1 });
+  assert.equal(first.query, typo.query);
+  assert.equal(first.total, expected.total);
+  assert.ok(first.nextCursor);
+  const second = await search(env, { ...typo, limit: 1, cursor: first.nextCursor });
+  assert.deepEqual(corrections, [{}]);
+  // Stored pages omit optional undefined fields when serialized. Compare the wire responses.
+  const wire = rows => JSON.parse(JSON.stringify(rows));
+  assert.deepEqual(wire([...first.results, ...second.results]), wire(expected.results));
+  await assert.rejects(search(f.env, { ...correct, limit: 1, cursor: first.nextCursor }));
+  const debug = await searchDebug(f.env, typo);
+  assert.deepEqual(debug.results.map(row => row.documentId), expected.results.map(row => row.documentId));
+
+  const filtered = await search(f.env, { ...typo, filters: { approvedOnly: false, documentIds: [f.ids[1]] } });
+  assert.deepEqual(filtered.results.map(row => row.documentId), [f.ids[1]]);
+  assert.equal((await search(f.env, { query: typo.query })).total, 0);
+  corrections.length = 0;
+  const literal = await search(env, request("tennant"));
+  assert.deepEqual(literal.results.map(row => row.documentId), [f.ids[31]]);
+  for (const query of ['"habitibility"', 'tenant "habitibility"', '“habitibility”', "zzzxq"]) {
+    assert.equal((await search(env, request(query))).total, 0);
+  }
+  assert.equal((await searchDebug(env, { ...typo, queryType: "exact_phrase" })).total, 0);
+  assert.deepEqual(corrections, []);
+  const { newSearchWorkBudget } = loadTs("src/services/search-work-budget.ts");
+  const budget = newSearchWorkBudget(f.env);
+  assert.ok(budget.claimCorrection());
+  assert.equal((await search({ ...f.env, SEARCH_WORK_BUDGET: budget }, typo)).total, 0);
+});
+
 test("identical evidence gets identical scores across partitions and both ranked search and browse enforce mixed quotes", async t => {
   const f = await createPartitionFixture({ passageFor: i => i === 0 || i === 7
     ? "A cigarette was discovered in the kitchen window of the unit."
