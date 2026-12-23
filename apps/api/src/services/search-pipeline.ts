@@ -9,10 +9,10 @@ import { searchPublicationSql, trustLabelSql } from "./publication-policy";
 import { searchDebugResponseSchema, searchResponseSchema, type SearchRequest } from "@beedle/shared";
 import type { Env } from "../lib/types";
 import { SearchIndexUnavailableError } from "../lib/http";
-import type { ChunkRow, RankingDiagnostics, SearchContext, SearchResultPassage, SupportingFactDebug } from "./search-types";
+import type { ChunkRow, RankingDiagnostics, SearchContext } from "./search-types";
 import { buildAdaptiveRecallConfig, buildQueryDerivedContext, buildSearchScope, getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, normalizeChunkTypeLabel } from "./search-query-analysis";
 import { prepareSentencePlan, prefetchDecisionLayerChunks, fetchAuthorityChunksByDocumentIds, fetchChunksByDocumentIds, fetchChunksByIds, fetchFtsMatchingDocumentIds, fetchFtsTokenDocFrequencies, fetchHabitabilityCandidateDocumentIds, fetchIssueCandidateDocumentIds, fetchKeywordCandidateDocumentIds, fetchLockoutCandidateDocumentIds, fetchScopedDocumentIds, fetchSupportingFactChunksByDocumentIds, FTS_SEARCH_ERROR_RESULT, ftsSearch, readFtsTiers, type PhraseTier, lexicalSearch, lexicalSearchWholeWord, vectorSearchWithDiagnostics } from "./search-fts";
-import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
+import { KEYWORD_RECALL_UNIVERSE_MAX, applyLowSignalStructuralGuard, buildCitationFamilySignature, buildDecisionDisplayLayers, buildDecisionScopedCandidates, buildLayeredResultSnippet, buildSection8UdDocumentSupportSet, cachedCombinedSearchableText, cachedNormalizedSearchableText, chooseVectorQuery, chunkQualifiesForSection8UdDocumentSupport, chunkTypeMatchesFilter, countBy, diversify, enhanceQueryWithIndexCodeContext, expandQueryForRetrieval, hasAnyExactIndexCodeCoverage, inferDocumentJudgeNames, keywordExecutionTerms, orderDecisionFirst, phraseFtsSearchLimit, pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, rowMatchesQueryGuard, scoreRow, selectDecisionLayers, shouldRetrySupportingFactFallback, shouldSkipVectorSearch, toSearchResultPassage } from "./search-scoring";
 import { ftsQuote, requiredSearchPhrases, normalize, spellCorrectQuery, tokenize, uniq, wholeQueryQuotedPhrase, wholeQueryQuotedSpans } from "./search-text";
 import { andOfGroupsFtsQuery, missingRequiredWord, phraseSearchFtsQuery, prefixedFtsTermsQuery, relaxedPhraseFtsQuery, sectionReferenceFtsQuery } from "./search-concepts";
 import { hasAccommodationContext, hasAdjudicatedContext, hasBuyoutContext, hasBuyoutPressureContext, hasCaregiverContext, hasCoLivingContext, hasCollegeContext, hasDivorceContext, hasHomeownersExemptionContext, hasMootContext, hasOwnerMoveInContext, hasOwnerMoveInFollowThroughContext, hasOwnerMoveInOccupancyStandardContext, hasPoopContext, hasRemoteWorkContext, hasSection8Context, hasSelfEmployedContext, hasSocialMediaContext, hasUnlawfulDetainerContext } from "./search-query-classification";
@@ -1630,10 +1630,7 @@ export async function runSearchInternal(
     decisionScopedDocAware.sort(compareRankedPassages),
     context
   );
-  const decisionLayerMap = new Map<
-    string,
-    { primaryAuthorityPassage?: SearchResultPassage; supportingFactPassage?: SearchResultPassage; supportingFactDebug?: SupportingFactDebug }
-  >();
+  const selectedLayers = new Map<string, ReturnType<typeof selectDecisionLayers>>();
   const decisionFirstByDecision = new Map<string, Array<{ row: ChunkRow; diagnostics: RankingDiagnostics }>>();
   for (const candidate of decisionFirst) {
     const current = decisionFirstByDecision.get(candidate.row.documentId) || [];
@@ -1641,24 +1638,24 @@ export async function runSearchInternal(
     decisionFirstByDecision.set(candidate.row.documentId, current);
   }
   for (const [documentId, candidates] of decisionFirstByDecision.entries()) {
-    decisionLayerMap.set(documentId, buildDecisionDisplayLayers(candidates, context));
+    selectedLayers.set(documentId, selectDecisionLayers(candidates, context));
   }
   const decisionLayerChunkCache = new Map<string, ChunkRow[]>();
   const decisionLayerFallbackLimit = Math.min(
     60,
     Math.max(parsed.limit + parsed.offset + 10, searchSessionPolicy.candidatePageSize * 3)
   );
-  const authorityFallbackDocumentIds = Array.from(decisionLayerMap.entries())
-    .filter(([, layers]) => !isConclusionsLikeSectionLabel(layers.primaryAuthorityPassage?.sectionLabel || ""))
+  const authorityFallbackDocumentIds = Array.from(selectedLayers.entries())
+    .filter(([, layers]) => !isConclusionsLikeSectionLabel(layers.authority?.row.sectionLabel || ""))
     .map(([documentId]) => documentId)
     .slice(0, decisionLayerFallbackLimit);
   // Only plan both passes up front when all decisions fit the fallback window.
   // Wider searches still choose the capped fact list after authority selection.
-  const prefetchLayers = context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && decisionLayerMap.size <= decisionLayerFallbackLimit;
+  const prefetchLayers = context.sentence && env.CORPUS_LOCAL_PARTITION !== undefined && selectedLayers.size <= decisionLayerFallbackLimit;
   if (prefetchLayers) {
     const authorities = new Set(authorityFallbackDocumentIds);
     const requests = [];
-    for (const [documentId, layers] of decisionLayerMap) {
+    for (const [documentId, layers] of selectedLayers) {
       const authority = authorities.has(documentId);
       const facts = shouldRetrySupportingFactFallback(layers, context);
       if (!authority && !facts) continue;
@@ -1684,27 +1681,26 @@ export async function runSearchInternal(
       fallbackByDecision.set(row.documentId, current);
     }
     for (const [documentId, fallbackCandidates] of fallbackByDecision.entries()) {
-      const existing = decisionLayerMap.get(documentId) || {};
+      const existing = selectedLayers.get(documentId) || {};
       const authorityCandidate = pickPrimaryAuthorityCandidate(fallbackCandidates, context);
       if (!authorityCandidate) continue;
-      const primaryAuthorityPassage = toSearchResultPassage(authorityCandidate, context, { kind: "authority" });
-      let supportingFactPassage = existing.supportingFactPassage;
+      let fact = existing.fact;
       let supportingFactDebug = existing.supportingFactDebug;
-      if (supportingFactPassage?.chunkId === primaryAuthorityPassage.chunkId) {
+      if (fact?.row.chunkId === authorityCandidate.row.chunkId) {
         // Promotion can create a new fact request. Never satisfy it from an
         // authority-only prefetch, even when a label matches both classifiers.
         if (prefetchLayers && !shouldRetrySupportingFactFallback(existing, context)) decisionLayerChunkCache.delete(documentId);
-        supportingFactPassage = undefined;
+        fact = undefined;
         supportingFactDebug = undefined;
       }
-      decisionLayerMap.set(documentId, {
-        primaryAuthorityPassage,
-        supportingFactPassage,
+      selectedLayers.set(documentId, {
+        authority: authorityCandidate,
+        fact,
         supportingFactDebug
       });
     }
   }
-  const missingSupportingFactDocumentIds = Array.from(decisionLayerMap.entries())
+  const missingSupportingFactDocumentIds = Array.from(selectedLayers.entries())
     .filter(([, layers]) => shouldRetrySupportingFactFallback(layers, context))
     .map(([documentId]) => documentId)
     .slice(0, decisionLayerFallbackLimit);
@@ -1725,18 +1721,18 @@ export async function runSearchInternal(
       fallbackByDecision.set(row.documentId, current);
     }
     for (const [documentId, fallbackCandidates] of fallbackByDecision.entries()) {
-      const existing = decisionLayerMap.get(documentId) || {};
+      const existing = selectedLayers.get(documentId) || {};
       const supportingFactSelection = pickSupportingFactCandidate(
         fallbackCandidates,
         context,
-        existing.primaryAuthorityPassage?.chunkId,
+        existing.authority?.row.chunkId,
         "fallback_findings_background_pool"
       );
       const supportingFactCandidate = supportingFactSelection?.candidate;
       if (supportingFactCandidate && supportingFactSelection) {
-        decisionLayerMap.set(documentId, {
-          primaryAuthorityPassage: existing.primaryAuthorityPassage,
-          supportingFactPassage: toSearchResultPassage(supportingFactCandidate, context, { kind: "supporting_fact" }),
+        selectedLayers.set(documentId, {
+          authority: existing.authority,
+          fact: supportingFactCandidate,
           supportingFactDebug: {
             source: "fallback_findings_background_pool",
             factualAnchorScore: supportingFactSelection.diagnostics.factualAnchorScore,
@@ -1748,7 +1744,17 @@ export async function runSearchInternal(
       }
     }
   }
-  const decisionFirstLayerAware = orderDecisionFirst(decisionFirst, context, decisionLayerMap);
+  // Score the same evidence as the reader, even when the caller requests a
+  // shorter excerpt. Keep the selected source rows for rendering after ranking.
+  const rankingSnippetLength = 1200;
+  const rankingContext = context.snippetMaxLength === rankingSnippetLength
+    ? context
+    : { ...context, snippetMaxLength: rankingSnippetLength };
+  const rankingLayers = new Map<string, ReturnType<typeof buildDecisionDisplayLayers>>();
+  for (const [documentId, selection] of selectedLayers) {
+    rankingLayers.set(documentId, buildDecisionDisplayLayers(selection, rankingContext));
+  }
+  const decisionFirstLayerAware = orderDecisionFirst(decisionFirst, context, rankingLayers);
   const diversified = diversify(decisionFirstLayerAware, context, searchSessionPolicy.maxResults);
   let guarded = applyLowSignalStructuralGuard(diversified, context, searchSessionPolicy.maxResults);
   // PROD-SEARCH-01 (zero-hit contract): bge cosines never reach zero, so a query matching NOTHING
@@ -1786,7 +1792,10 @@ export async function runSearchInternal(
   // A switch during the multiple retrieval queries drops that document for this request.
   const changedDocuments = new Set(decisionScopeRows.filter(row => row.documentRevision !== eligible.get(row.documentId)?.revision || row.retrievalRevision !== eligible.get(row.documentId)?.retrievalRevision).map(row => row.documentId));
   const allResultRows = guarded.filter(({row}) => eligible.has(row.documentId) && Number.isInteger(row.documentRevision) && row.documentRevision === eligible.get(row.documentId)?.revision && row.retrievalRevision === eligible.get(row.documentId)?.retrievalRevision && !changedDocuments.has(row.documentId)).map(({ row, diagnostics, documentScore }) => {
-    const layers = decisionLayerMap.get(row.documentId);
+    const selection = selectedLayers.get(row.documentId);
+    const layers = selection && rankingContext !== context
+      ? buildDecisionDisplayLayers(selection, context)
+      : rankingLayers.get(row.documentId);
     const primaryAuthorityPassage = layers?.primaryAuthorityPassage;
     // Resolve the seasonal passage before scoring its evidence. Authority layers stay independent.
     const matched = internalOptions?.seasonalEvidence?.get(row.documentId);

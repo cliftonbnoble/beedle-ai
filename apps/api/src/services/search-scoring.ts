@@ -4,4 +4,4 @@ export { inferDocumentJudgeNames, chunkTypeMatchesFilter, exactMultiWordPhraseSc
 export { chooseSnippetForTargets, buildLayeredResultSnippet, toSearchResultPassage } from './search-snippets';
 export { scoreRow } from './search-ranking';
 export { hasAnyExactIndexCodeCoverage } from './search-scope-repository';
-export { pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, shouldRetrySupportingFactFallback, buildDecisionDisplayLayers, orderDecisionFirst, buildDecisionScopedCandidates, diversify, applyLowSignalStructuralGuard } from './search-candidates';
+export { pickPrimaryAuthorityCandidate, pickSupportingFactCandidate, shouldRetrySupportingFactFallback, selectDecisionLayers, buildDecisionDisplayLayers, orderDecisionFirst, buildDecisionScopedCandidates, diversify, applyLowSignalStructuralGuard } from './search-candidates';
