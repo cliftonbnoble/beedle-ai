@@ -16,6 +16,7 @@ export class SearchWorkBudget {
   private readonly counters:Record<Counter,number>={statements:0,returnedRows:0,returnedBytes:0,reportedRowsRead:0,vectorQueries:0,embeddingTexts:0,scoringOperations:0,pipelinePasses:0};
   private failure:SearchWorkBudgetError|null=null;
   private corrections=0;
+  private revisionRetries=0;
   private readonly wrapped=new WeakMap<Database,Database>();
   private readonly underlying=new WeakMap<Database,Database>();
   constructor(readonly signal?:AbortSignal,limits:Partial<Limits>={},private readonly parent?:SearchWorkBudget) {
@@ -23,11 +24,18 @@ export class SearchWorkBudget {
   }
   fork(){return new SearchWorkBudget(this.signal,{},this);}
   forkDatabase<T extends Database>(database:T){const budget=this.fork();return{budget,database:budget.wrap((this.underlying.get(database)||database) as T)};}
-  snapshot(){return {...this.counters,millisecondsRemaining:Math.max(0,this.deadlineAt-Date.now())};}
+  snapshot(){return {...this.counters,revisionRetries:this.revisionRetries,millisecondsRemaining:Math.max(0,this.deadlineAt-Date.now())};}
   private stop(reason:string):never {this.failure ||= new SearchWorkBudgetError(reason,this.snapshot());if(this.parent)this.parent.stop(reason);throw this.failure;}
   assertAvailable(){this.parent?.assertAvailable();if(this.failure)throw this.failure;if(this.signal?.aborted)this.stop('cancelled');if(Date.now()>=this.deadlineAt)this.stop('deadline');}
   consume(key:Counter,units=1){this.assertAvailable();this.parent?.consume(key,units);this.counters[key]+=units;if(this.counters[key]>this.limits[key])this.stop(key);}
   claimCorrection(){this.assertAvailable();if(this.corrections)return false;this.corrections++;return true;}
+  claimRevisionRetry():boolean {
+    this.assertAvailable();
+    if(this.parent)return this.parent.claimRevisionRetry();
+    if(this.revisionRetries || this.counters.statements>=this.limits.statements)return false;
+    this.revisionRetries++;
+    return true;
+  }
   async bounded<T>(operation:()=>Promise<T>,timeoutMs=this.limits.milliseconds):Promise<T> {
     this.assertAvailable();
     try{return await withinProviderDeadline({signal:this.signal,deadlineAt:this.deadlineAt},timeoutMs,operation);}

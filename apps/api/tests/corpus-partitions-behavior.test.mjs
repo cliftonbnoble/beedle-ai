@@ -68,3 +68,86 @@ test('one slow shard does not block the remaining revision checks or exceed the 
   }
   assert.equal(await checking, revisions[0]);
 });
+
+const {SearchWorkBudget} = loadTs('src/services/search-work-budget.ts');
+const {toErrorResponse} = loadTs('src/lib/http.ts');
+
+test('revision recovery never accepts a changed or missing epoch, even after a transient reset', async () => {
+  for (const bad of [null, 118]) {
+    const {env, databases} = setup();
+    let reads = 0;
+    databases[17].prepare = () => ({async first() {
+      if (++reads === 1) throw new Error('D1_ERROR', {cause: new Error('D1 DB reset because its code was updated.')});
+      return bad;
+    }});
+    await assert.rejects(assertCorpusPartitionRevisions(env, new SearchWorkBudget()), error => toErrorResponse(error).status === 409);
+    assert.equal(reads, 2);
+  }
+});
+
+test('one retry is shared by all revision checks for the request, and never enabled for unbudgeted readers', async () => {
+  const {env, databases, revisions} = setup();
+  const budget = new SearchWorkBudget();
+  let reads = 0;
+  databases[0].prepare = () => ({async first() {
+    if (++reads === 2) return revisions[0];
+    throw new Error('Replica disconnected from primary.');
+  }});
+  assert.equal(await assertCorpusPartitionRevisions(env, budget), revisions[0]);
+  await assert.rejects(assertCorpusPartitionRevisions(env, budget), /revision is unavailable/);
+  assert.equal(reads, 3);
+  await assert.rejects(assertCorpusPartitionRevisions(env), /revision is unavailable/);
+  assert.equal(reads, 4);
+});
+
+test('persistent and non-transient revision failures stay closed without disclosing provider details', async () => {
+  for (const [message, attempts] of [
+    ['D1_ERROR: Network connection lost.', 2],
+    ['D1_ERROR: no such table: private_table', 1],
+    ['D1 DB is overloaded. Too many requests queued.', 1],
+    ['SQLITE_CORRUPT', 1],
+    ['unclassified error', 1],
+  ]) {
+    const {env, databases} = setup();
+    let reads = 0;
+    databases[3].prepare = () => ({async first() { reads++; throw new Error(message); }});
+    await assert.rejects(assertCorpusPartitionRevisions(env, new SearchWorkBudget()), error =>
+      toErrorResponse(error).status === 503 && error.message === 'Restored corpus revision is unavailable.');
+    assert.equal(reads, attempts);
+  }
+});
+
+test('cancelled or exhausted search budgets cannot start a retry', async () => {
+  for (const reason of ['cancelled', 'statements']) {
+    const {env, databases} = setup();
+    const controller = new AbortController();
+    const budget = new SearchWorkBudget(controller.signal, {statements: 1});
+    let reads = 0;
+    databases[3].prepare = () => ({async first() {
+      reads++;
+      budget.consume('statements');
+      if (reason === 'cancelled') controller.abort();
+      throw new Error('D1_ERROR: Network connection lost.');
+    }});
+    await assert.rejects(assertCorpusPartitionRevisions(env, budget), error => toErrorResponse(error).status === 503);
+    assert.equal(reads, 1);
+    assert.equal(budget.snapshot().revisionRetries, 0);
+  }
+});
+
+test('cancellation during the revision retry delay prevents a second D1 call', async () => {
+  const {env, databases} = setup();
+  const controller = new AbortController();
+  const budget = new SearchWorkBudget(controller.signal);
+  let reads = 0;
+  databases[3].prepare = () => ({async first() {
+    reads++;
+    throw new Error('Network connection lost.');
+  }});
+  const pending = assertCorpusPartitionRevisions(env, budget);
+  await Promise.resolve();
+  assert.equal(budget.snapshot().revisionRetries, 1);
+  controller.abort();
+  await assert.rejects(pending, error => error.reason === 'cancelled');
+  assert.equal(reads, 1);
+});
