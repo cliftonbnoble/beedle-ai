@@ -723,6 +723,9 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
     "In December the inspector visited. " + "Later ".repeat(24) + "the heater was not working.",
     "The heater was not working all winter.",
     "The heater was working in February.",
+    "On February 24, the heater would not turn on.",
+    "On February 24, the pool heater would not turn on.",
+    "The water heater would not turn on in January.",
   ];
   const f = await createPartitionFixture({passageFor: i => texts[i] ?? "Unrelated petition."});
   t.after(() => f.close());
@@ -733,9 +736,11 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v6");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v7");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
-    assert.deepEqual([...new Set(runs.filter(row=>row.rows.some(r=>r.lane===0)).map(row=>row.index))].sort(),[0,2,3,6]);
+    const february = r.results.find(row => row.documentId === f.ids[8]);
+    assert.match(february.matchedPassage.snippet, /February 24, the heater would not turn on/);
+    assert.deepEqual([...new Set(runs.filter(row=>row.rows.some(r=>r.lane===0)).map(row=>row.index))].sort(),[0,2,3,6,8]);
   }
   for (const q of [
     "water heater not working in winter", "heater was not working in summer", "heater worked in winter",
@@ -804,4 +809,83 @@ test("never borrow a heating passage from another document, an old revision or a
   assert.equal(winterHeatingPassage(winner, new Set(["support"]), new Map()), undefined);
   assert.ok(winterHeatingSpan("December: heater not working."));
   assert.equal(winterHeatingSpan("December " + "later ".repeat(12) + "heater not working"), undefined);
+});
+
+test("trigram candidate scores combine matching clauses per passage before the document cutoff", async t => {
+  // The first row contains the trigrams of heat in different words.
+  // With a nested OR, FTS5 can skip the work hit in the next row.
+  const f = await createPartitionFixture({ passageFor: () => "cold hea eat" });
+  t.after(() => f.close());
+  const [ids] = await addPartitionPassages(t, f, [[
+    "work heat", "work heat cold", ["work heat", "work cold"], "heat", "cold"
+  ]]);
+  const db = f.stores[0].sqlite;
+  let tested = false;
+  observeDiscovery(f, (index, rows, _sql, args) => {
+    if (index !== 0) return;
+    const clauses = args.filter(a => typeof a === "string" && a.startsWith('(("') && a.includes(" AND "));
+    assert.equal(clauses.length, 2);
+    const scores = db.prepare(`SELECT m.document_id AS id, m.row_id AS rid, bm25(search_body_substrings) AS score
+      FROM search_body_substrings JOIN search_body_identity m ON m.row_id=search_body_substrings.rowid
+      WHERE search_body_substrings MATCH ? ORDER BY search_body_substrings.rowid DESC`);
+    const perPassage = new Map();
+    for (const clause of clauses) {
+      for (const {id, rid, score} of scores.all(clause)) {
+        const hits = perPassage.get(id) ?? new Map();
+        hits.set(rid, (hits.get(rid) ?? 0) + score);
+        perPassage.set(id, hits);
+      }
+    }
+    assert.equal(perPassage.get(ids[2]).size, 2);
+    for (const id of ids.slice(0,3)) {
+      const actual = rows.find(r => r.documentId === id);
+      assert.equal(actual.lane, 1);
+      assert.equal(actual.topicalRank, Math.min(...perPassage.get(id).values()));
+    }
+    for (const id of ids.slice(3)) assert.ok(!rows.some(r => r.documentId === id && r.lane === 1));
+    tested = true;
+  });
+  await search(f.env, request("heater not working in winter"));
+  assert.ok(tested);
+});
+
+test("winter failure wording covers all four words and respects the proximity boundary", () => {
+  for (const text of ["In February the heater would not turn on.", "The heater would not turn on in January."]) {
+    const span = winterHeatingSpan(text);
+    assert.match(text.slice(span.start, span.end), /would not turn on/);
+  }
+  assert.ok(winterHeatingSpan("would not turn on heater " + "later ".repeat(9) + "January"));
+  assert.equal(winterHeatingSpan("would not turn on heater " + "later ".repeat(10) + "January"), undefined);
+  assert.equal(winterHeatingSpan("In February the heater would turn on."), undefined);
+});
+
+test("winter evidence rewards a nearby room heating failure without rewarding unrelated outages", () => {
+  const { winterHeatingAdjustment } = loadTs("src/services/search-winter-heating.ts");
+  for (const text of [
+    "During winter the apartment heater stopped working.",
+    "The furnace was not working in January.",
+    "In February the heater would not turn on.",
+    "Loss of heat from the boiler not working in December.",
+    "The permanent heat source was not restored until January."
+  ]) assert.ok(winterHeatingAdjustment(text) > 0, text);
+  for (const text of [
+    "In December the water heater was not working.",
+    "The pool heater would not turn on in winter.",
+    "The boiler stopped working in January, leaving no hot water.",
+    "In February the heater was working but the refrigerator was not working.",
+    "The heater failed to work in August. A January inspection found no issues.",
+    "The furnace was not working. The case was decided in February.",
+    "In winter " + "later ".repeat(30) + "the heater stopped working."
+  ]) assert.equal(winterHeatingAdjustment(text), 0, text);
+});
+
+test("winter discovery allows one extra evaluation only when the seasonal path adds a candidate", () => {
+  const hit = (documentId, lane, winterChunk) => ({documentId, lane, winterChunk, partition:0, decisionDate:""});
+  const ordinary = [hit("strict",0), hit("second",1), hit("third",1), hit("last",1)];
+  const extra = [hit("new",0,"one"), hit("new",0,"two")];
+  const pick = (hits, limit, shard) => selectWinterCandidates(ordinary, hits, limit, shard).candidates.map(r=>r.documentId);
+  assert.deepEqual(pick(extra,3,10),["strict","new","second","third"]);
+  assert.deepEqual(pick(extra,3,3),["strict","new","second"]);
+  assert.deepEqual(pick(extra,1,10),["strict"]);
+  assert.deepEqual(pick([hit("second",0,"same")],3,10),["strict","second","third"]);
 });

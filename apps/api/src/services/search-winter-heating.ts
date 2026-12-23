@@ -3,7 +3,8 @@ import type { ChunkRow } from './search-types';
 import { comparePassageOrder } from './search-passage-order';
 
 const months = ['december', 'january', 'february'];
-const failures = ['not working', 'not work', 'stopped working'];
+const failures = ['not working', 'not work', 'stopped working', 'would not turn on'];
+const failureTokens = failures.map(phrase => phrase.split(' '));
 const distance = 10;
 
 // This is an additional discovery path, never a rewrite of ordinary winter,
@@ -14,7 +15,29 @@ export function winterHeatingQuery({ terms }: SentencePlan) {
       !terms.every(t => /^(?:heater|winter|work|working|worked|works|stopped)$/.test(t.word))) return;
   const near = failures.flatMap(failure => months.map(month =>
     'NEAR("heater" "' + failure + '" "' + month + '", ' + distance + ')'));
-  return '(chunk_text : (' + near.join(' OR ') + ') NOT chunk_text : ("water heater" OR "water heaters"))';
+  return '(chunk_text : (' + near.join(' OR ') + ') NOT chunk_text : ("water heater" OR "water heaters" OR "pool heater" OR "pool heaters"))';
+}
+
+// Only apply this to the winter heater query. Use the cited passage before
+// display truncation, so changing snippet length cannot change pagination.
+// Treat the timing as evidence about the failure, not the decision date.
+const season = /\b(?:winters?|december|january|february)\b/i;
+const failure = /\b(?:heaters?|furnaces?|heating system|heat source|boiler|heat) (?:in the (?:living room|bedroom|unit) )?(?:would not turn on|(?:was |were |is |are |did |does |had )?not (?:work(?:ing)?|restored)|stopped working|failed to work)\b/gi;
+const otherEquipment = /\b(?:water|pool|spa)[ -](?:heaters?|heating|heat source)\b|\b(?:pool|spa) water\b/i;
+const roomHeatLoss = /\b(?:loss of|lack of|without|no) (?:room |space |central )?heat\b/i;
+
+export function winterHeatingAdjustment(text: string) {
+  // A boiler can also supply hot water. Require explicit loss of room
+  // heat for that equipment. Keep ambiguous passages at their base score.
+  for (const sentence of text.split(/(?<=[.!?])\s+|\n{2,}/)) {
+    if (!season.test(sentence) || otherEquipment.test(sentence)) continue;
+    for (const match of sentence.replace(/\s+/g, ' ').matchAll(failure)) {
+      const context = match.input.slice(Math.max(0, match.index - 120), match.index + match[0].length + 120);
+      if (/^boiler/i.test(match[0]) && !roomHeatLoss.test(context)) continue;
+      if (season.test(context)) return 0.35;
+    }
+  }
+  return 0;
 }
 
 type Candidate = {
@@ -43,12 +66,17 @@ export function selectWinterCandidates<T extends Candidate>(
     || b.decisionDate.localeCompare(a.decisionDate) || a.documentId.localeCompare(b.documentId));
   const selected = new Map<string,T>();
   const counts = new Map<number,number>();
-  for (const hit of [...ordinary.filter(r => r.lane === 0), ...seasonal, ...ordinary]) {
+  // A new seasonal hit can displace a strong ordinary candidate at the
+  // cutoff. Allow one extra evaluation, keeping the shard and final
+  // result caps intact. Never extend a shortlist filled by strict hits.
+  const strict = ordinary.filter(r => r.lane === 0);
+  const evaluationLimit = seasonalEvidence.size > 0 && strict.length < limit ? limit + 1 : limit;
+  for (const hit of [...strict, ...seasonal, ...ordinary]) {
     const count = counts.get(hit.partition) ?? 0;
     if (selected.has(hit.documentId) || count >= perShard) continue;
     selected.set(hit.documentId, hit);
     counts.set(hit.partition, count + 1);
-    if (selected.size === limit) break;
+    if (selected.size === evaluationLimit) break;
   }
   return { candidates: [...selected.values()], seasonalEvidence };
 }
@@ -60,16 +88,17 @@ export function winterHeatingSpan(text: string) {
   const words = tokens.map(t => t[0].toLowerCase());
   let best: { start: number; end: number } | undefined;
   for (let i = 0; i < words.length; i++) {
-    if (!failures.includes(words[i] + ' ' + words[i+1])) continue;
-    const lo = Math.max(0, i-distance-1), hi = Math.min(words.length, i+distance+3);
+    const phrase = failureTokens.find(parts => parts.every((word, j) => words[i+j] === word));
+    if (!phrase) continue;
+    const lo = Math.max(0, i-distance-1), hi = Math.min(words.length, i+distance+phrase.length+1);
     for (let h = lo; h < hi; h++) {
       if (words[h] !== 'heater') continue;
       for (let m = lo; m < hi; m++) {
         if (!months.includes(words[m]!)) continue;
         const first = Math.min(i, h, m), last = Math.max(i, h, m);
-        if (last - first - (first === i ? 2 : 1) > distance) continue;
+        if (last - first - (first === i ? phrase.length : 1) > distance) continue;
         const start = tokens[first]!.index!;
-        const endWord = tokens[last === i ? i+1 : last]!;
+        const endWord = tokens[last === i ? i+phrase.length-1 : last]!;
         const end = endWord.index! + endWord[0].length;
         if (!best || end-start < best.end-best.start) best = { start, end };
       }

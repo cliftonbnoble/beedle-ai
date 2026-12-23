@@ -101,32 +101,51 @@ function assistantTopicMatch(query:string, topicTerms:string[]) {
     return phrases.length <= 4 && phrases.every(phrase => phrase.length >= 3 && phrase.length <= 160)
       ? phrases.map(quoteSubstring).join(' AND ') : '';
   }
-  return cooccurringTerms(topicTerms.slice(0,4).map(phraseConceptVariantsForToken));
+  return cooccurringClauses(topicTerms.slice(0,4).map(phraseConceptVariantsForToken)).join(' OR ');
 }
 
-function cooccurringTerms(groups: string[][]) {
+function cooccurringClauses(groups: string[][]) {
   const concepts = groups.map(group => group.filter(term => Array.from(term).length >= 3).slice(0,4))
     .filter(group => group.length).map(group => `(${group.map(quoteSubstring).join(' OR ')})`);
-  if (concepts.length === 1) return concepts[0]!;
+  if (concepts.length <= 1) return concepts;
   // Co-occurring concepts enter the bounded document pool before dates break ties.
-  return concepts.slice(0,-1).map((concept,index) => `(${concept} AND (${concepts.slice(index+1).join(' OR ')}))`).join(' OR ');
+  return concepts.slice(0,-1).map((concept,index) => `(${concept} AND (${concepts.slice(index+1).join(' OR ')}))`);
 }
 
 // Both lanes use the same corpus filters and active generation predicate. A
 // literal word hit outranks a looser trigram hit regardless of their BM25 scales.
-function passageHits(index: 'search_chunks_fts' | 'search_body_substrings', sentence: boolean, limit = '?', evidence = false) {
+type PassageIndex = 'search_chunks_fts' | 'search_body_substrings';
+
+function passageSource(index: PassageIndex) {
+  return `FROM ${index}
+    JOIN search_body_identity m ON m.row_id=${index}.rowid
+    JOIN scoped_documents d ON d.id=m.document_id
+    WHERE ${index} MATCH ?
+    AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
+      OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1)))`;
+}
+
+function passageHits(index: PassageIndex, sentence: boolean, limit = '?', evidence = false) {
   // These FTS5 tables use default BM25 weights. Naming the function lets
   // SQLite apply the bounded sort after the joins instead of requesting an
   // ordered stream of every hit from the virtual table.
   const rank = sentence ? `bm25(${index})` : `${index}.rank`;
   return `SELECT d.id AS documentId,${rank} AS hitRank${evidence ? ",m.chunk_id AS winterChunk,COALESCE(d.decision_date,'') AS decisionDate" : ""}
-    FROM ${index}
-    JOIN search_body_identity m ON m.row_id=${index}.rowid
-    JOIN scoped_documents d ON d.id=m.document_id
-    WHERE ${index} MATCH ?
-    AND ((m.source_kind='document' AND NOT EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.document_id=m.document_id AND a.active=1))
-      OR (m.source_kind='retrieval' AND EXISTS(SELECT 1 FROM retrieval_search_chunks a WHERE a.chunk_id=m.chunk_id AND a.active=1)))
+    ${passageSource(index)}
     ORDER BY ${rank}${evidence ? ',d.id,m.chunk_id' : ''} LIMIT ${limit}`;
+}
+
+// On the trigram index, a nested OR of ANDs can lose matching positions
+// depending on scan order. Score each satisfied clause in its own FTS
+// cursor. A passage can satisfy multiple clauses, so combine its scores
+// before the passage cutoff, then pick the best passage per decision.
+function relatedPassages(clauses: string[], limit: string) {
+  const score = `SELECT m.row_id AS rid,d.id AS documentId,bm25(search_body_substrings) AS hitRank
+    ${passageSource('search_body_substrings')}`;
+  return `partial_scores AS MATERIALIZED (${clauses.map(() => score).join(' UNION ALL ')}),
+    topical_hits AS MATERIALIZED (
+      SELECT documentId,SUM(hitRank) AS hitRank FROM partial_scores
+      GROUP BY rid,documentId ORDER BY SUM(hitRank),rid LIMIT ${limit})`;
 }
 
 const matchingDocuments = `d.id IN (SELECT m.document_id FROM search_body_substrings
@@ -248,10 +267,12 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
     : '';
   const strict = direct && required ? required.fts + ' AND ' + direct : direct;
   const winter = kind === 'search' && direct && sentence && !required && !assistantTopic ? winterHeatingQuery(sentence) : undefined;
+  const clauses = sentence && !selected && !required && !assistantTopic
+    ? cooccurringClauses(sentence.discovery.map(term => [...term.exact, ...term.loose])) : [];
   const topicMatch = required ? required.fts : assistantTopic && !selected
     ? assistantTopicMatch(input.query,issueTerms.length ? issueTerms : topical)
     : sentence && !selected
-      ? cooccurringTerms(sentence.discovery.map(term => [...term.exact, ...term.loose]))
+      ? clauses.join(' OR ')
       : publicTopicTerms.length || (!assistantTopic && !selected && quoted)
         ? assistantTopicMatch(input.query,publicTopicTerms)
         : '';
@@ -275,10 +296,14 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   // either substring lookup. LIMIT 0 skips the related-term BM25 sort.
   const deferWeaker = '(SELECT enough FROM strict_coverage)';
   const relatedLimit = plainSentence ? `CASE WHEN ${deferWeaker} THEN 0 ELSE ? END` : '?';
+  const split = plainSentence && clauses.length > 1 && !outcomes.length;
+  const topicalParams = split ? clauses : [preferred];
+  const topicalHits = split ? relatedPassages(clauses, relatedLimit)
+    : `topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence, relatedLimit)})`;
   const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date${required?.citation?',d.citation':''} FROM documents d ${scope.where}),
     ${strict ? `strict_hits AS MATERIALIZED (${passageHits('search_chunks_fts', plainSentence)}),` : ''}
     ${plainSentence ? 'strict_coverage AS MATERIALIZED (SELECT COUNT(DISTINCT documentId) >= ? AS enough FROM strict_hits),' : ''}
-    topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence, relatedLimit)}),
+    ${topicalHits},
     preferred_ids AS MATERIALIZED (
       SELECT documentId, COALESCE(MIN(CASE WHEN lane=0 THEN hitRank END),MIN(hitRank)) AS topicalRank, MIN(lane) AS lane
       FROM (${strict ? 'SELECT *,0 AS lane FROM strict_hits UNION ALL ' : ''}
@@ -317,7 +342,7 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
     const select = winter ? `SELECT * FROM (${ordinary})${seasonalHits}` : ordinary;
     const sql = `${preferredSelection} ${select}`;
     const params = [...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(plainSentence?[deferAt]:[]),
-      ...(preferred?[preferred,topicalLimit]:[]),...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),
+      ...(preferred?[...topicalParams,topicalLimit]:[]),...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),
       perShardLimit,...(winter?[winter,perShardLimit]:[])];
     let rows: DiscoveryRow[];
     if (localTerms && !ready.has(part.index)) {
