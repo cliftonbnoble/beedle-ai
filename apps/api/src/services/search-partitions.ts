@@ -412,9 +412,9 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
     const {budget,database}=env.SEARCH_WORK_BUDGET!.forkDatabase(part.database);
     const child={...ready.get(part.index)!,DB:database,CORPUS_EXACT_INDEX_COVERAGE:exactCoverage,SEARCH_WORK_BUDGET:budget};
     const documentIds=byPartition.get(part.index)!;
-    return runSearchInternal(child,{...input,query:rankQuery,filters:{...input.filters,documentIds},cursor:undefined,offset:0,
+    return runSearchInternal(child,{...input,query:rankQuery,cursor:undefined,offset:0,
       limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
-      {sentence, assistantTopic, skipSpellCorrection: !assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
+      {candidateDocumentIds: documentIds, sentence, assistantTopic, skipSpellCorrection: !assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
         // A strict discovery hit makes an empty first read unlikely. This
         // only chooses a SQL plan. The phrase query still runs in full.
         combinePhraseTiers: plainSentence && !strictPartitions.has(part.index)});

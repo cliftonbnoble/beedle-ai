@@ -610,6 +610,26 @@ function observeDiscovery(f, observe) {
   }
 }
 
+test("partition debug keeps internal candidates separate from the caller's eight-document limit", async t => {
+  const f = await createPartitionFixture({ passageFor: () => "Unrelated petition." });
+  t.after(() => f.close());
+  const [ids] = await addPartitionPassages(t, f, [Array(10).fill("Mold on a kitchen window.")]);
+  const input = request("mold kitchen window");
+  const reader = await search(f.env, input);
+  assert.equal(reader.total, 10);
+  const debug = await searchDebug(f.env, { ...input, queryType: "keyword" });
+  assert.deepEqual(debug.filters, input.filters);
+  assert.deepEqual(debug.results.map(row => row.documentId), reader.results.map(row => row.documentId));
+  assert.ok(debug.results.every(row => row.diagnostics));
+
+  const filters = { ...input.filters, documentIds: ids.slice(0, 8) };
+  const scoped = await searchDebug(f.env, { ...input, filters });
+  assert.deepEqual(scoped.filters, filters);
+  assert.deepEqual(scoped.results.map(row => row.documentId).sort(), [...filters.documentIds].sort());
+  await assert.rejects(searchDebug(f.env, { ...input, filters: { documentIds: ids.slice(0, 9) } }),
+    error => error.issues?.some(issue => issue.code === "too_big" && issue.path.join(".") === "filters.documentIds"));
+});
+
 test("one short of the global cutoff, recover related and broad matches from a deferred partition", async t => {
   const f = await createPartitionFixture({ passageFor: i => i < 2 ? "Mold." : "Unrelated petition." });
   t.after(() => f.close());

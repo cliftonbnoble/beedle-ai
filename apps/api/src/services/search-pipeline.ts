@@ -32,10 +32,11 @@ export function emptySnapshot(env:Env,parsed:SearchRequest&{queryType?:SearchCon
 
 export async function runSearchInternal(
   env: Env,
-  parsed: SearchRequest,
+  request: SearchRequest,
   queryType: SearchContext["queryType"],
   includeDiagnostics: boolean,
   internalOptions?: {
+    candidateDocumentIds?: string[];
     skipSpellCorrection?: boolean;
     sentence?: SentencePlan;
     assistantTopic?: boolean;
@@ -44,6 +45,11 @@ export async function runSearchInternal(
     combinePhraseTiers?: boolean;
   }
 ) {
+  // A partition can rank more than eight candidates. Scope retrieval to all
+  // of them, but echo only the caller's validated filters in debug responses.
+  let parsed = internalOptions?.candidateDocumentIds
+    ? { ...request, filters: { ...request.filters, documentIds: internalOptions.candidateDocumentIds } }
+    : request;
   env.SEARCH_WORK_BUDGET?.consume("pipelinePasses");
   const searchFtsAvailable=Boolean(env.SEARCH_CAPABILITIES?.fts);
   const logStage = (stage: string, details: Record<string, unknown> = {}) => {
@@ -455,7 +461,7 @@ export async function runSearchInternal(
         lexicalRows.push(...citations.filter(row => !withPassage.has(row.documentId)));
       }
       if (!lexicalRows.length) {
-        return emptySnapshot(env, { ...parsed, query: requestedQuery }, includeDiagnostics ? "debug" : "search");
+        return emptySnapshot(env, request, includeDiagnostics ? "debug" : "search");
       }
       for (const row of lexicalRows) literalSpanChunkTextByDocument.set(row.documentId, row.chunkText);
     } else if (literalQuotedSpans.length > 0) {
@@ -1858,7 +1864,8 @@ export async function runSearchInternal(
     const correctedQuery = spellCorrectQuery(parsed.query);
     if (correctedQuery !== parsed.query && env.SEARCH_WORK_BUDGET?.claimCorrection()) {
       logStage("zero_hit_spell_correction");
-      return runSearchInternal(env, { ...parsed, query: correctedQuery }, requestedQueryType, includeDiagnostics, {
+      return runSearchInternal(env, { ...request, query: correctedQuery }, requestedQueryType, includeDiagnostics, {
+        candidateDocumentIds: internalOptions?.candidateDocumentIds,
         skipSpellCorrection: true
       });
     }
@@ -1896,7 +1903,7 @@ export async function runSearchInternal(
       hasMore,
       combinedFilterZeroHitRecoveryUsed: usedCombinedFilterZeroHitRecovery,
       tierCounts,
-      filters: parsed.filters,
+      filters: request.filters,
       runtimeDiagnostics: {
         workBudget:env.SEARCH_WORK_BUDGET?.snapshot()||{},
         aiAvailable: vectorRuntime.aiAvailable,
