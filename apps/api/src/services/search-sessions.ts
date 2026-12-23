@@ -158,8 +158,8 @@ function canonical(value:unknown):string {
 function requestIdentity(input:Input,kind:SessionKind,env:Env) {
   return canonical({...(env.WORKSPACE_SCOPE ? {workspace:env.WORKSPACE_SCOPE} : {}),kind,query:input.query,filters:input.filters,corpusMode:input.corpusMode,snippetMaxLength:input.snippetMaxLength,queryType:input.queryType||'keyword',scope:searchSessionPolicy.scope,rankingVersion:rankingVersionFor(env),partitionManifest:env.CORPUS_PARTITIONS_JSON,retrievalProfile:{model:env.AI_EMBEDDING_MODEL,dimensions:env.AI_EMBEDDING_DIMENSIONS,namespace:env.VECTOR_NAMESPACE,semanticAvailable:Boolean(env.AI&&env.VECTOR_INDEX),lifecycleReady:env.VECTOR_LIFECYCLE_READY,filtersReady:env.VECTOR_FILTERS_READY,pipeline:VECTOR_PIPELINE_VERSION,chunker:CHUNKER_VERSION,retrievalChunker:RETRIEVAL_CHUNKER_VERSION},sourceProxy:env.SOURCE_PROXY_BASE_URL,environment:env.APP_ENV});
 }
-export async function searchCorpusRevision(env:DatabaseEnv & Pick<Env,'CORPUS_PARTITIONS_JSON'|'CORPUS_COORDINATOR_DB'>) {
-  const partitioned=await assertCorpusPartitionRevisions(env);if(partitioned!==null)return partitioned;
+export async function searchCorpusRevision(env:DatabaseEnv & Pick<Env,'CORPUS_PARTITIONS_JSON'|'CORPUS_COORDINATOR_DB'|'SEARCH_WORK_BUDGET'>) {
+  const partitioned=await assertCorpusPartitionRevisions(env,env.SEARCH_WORK_BUDGET);if(partitioned!==null)return partitioned;
   const value=await env.DB.prepare('SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1').first<number>('revision');
   if(!Number.isSafeInteger(value))throw new SearchIndexUnavailableError('Search corpus revision is unavailable');return value!;
 }

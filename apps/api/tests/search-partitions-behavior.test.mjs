@@ -81,3 +81,48 @@ test('the global read-only review cache retains exact counts, ordering and peers
     await assert.rejects(listIngestionDocuments(f.env),/refresh is pending/);
   }finally{f.close();}
 });
+
+test('a lost revision read retries only that partition and preserves the saved search and cursor', async () => {
+  const f = await fixture({passageFor: () => 'The tenant lost a parking space when the landlord blocked the garage.'});
+  try {
+    const request = {...input, query: 'lost parking space'};
+    const cleanBudget = new SearchWorkBudget(undefined, partitionedSearchWorkPolicy);
+    const baseline = await search({...f.env, SEARCH_WORK_BUDGET: cleanBudget}, request);
+    assert.equal(cleanBudget.snapshot().revisionRetries, 0);
+    assert.equal(baseline.total, 32);
+    const expectedPage = await search(f.env, {...request, cursor: baseline.nextCursor});
+    const coordinator = f.stores[0].sqlite;
+    const sessions = () => coordinator.prepare('SELECT count(*) AS n FROM search_sessions').get().n;
+    const before = sessions();
+    const checks = Array(32).fill(0);
+    for (const [i, {DB}] of f.stores.entries()) {
+      const prepare = DB.prepare.bind(DB);
+      DB.prepare = sql => {
+        const statement = prepare(sql);
+        if (sql.includes('(SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1) LIMIT 1')) {
+          const all = statement.all;
+          statement.all = async function () {
+            checks[i]++;
+            if (i === 3 && checks[i] === 1) {
+              assert.equal(sessions(), before + 1);
+              throw new Error('D1_ERROR: Network connection lost.');
+            }
+            return all.call(this);
+          };
+        }
+        return statement;
+      };
+    }
+    const budget = new SearchWorkBudget(undefined, partitionedSearchWorkPolicy);
+    const recovered = await search({...f.env, SEARCH_WORK_BUDGET: budget}, request);
+    assert.deepEqual(recovered.results, baseline.results);
+    assert.equal(recovered.total, baseline.total);
+    assert.equal(sessions(), before + 1);
+    assert.deepEqual(checks, checks.map((_, i) => i === 3 ? 2 : 1));
+    assert.equal(budget.snapshot().revisionRetries, 1);
+    assert.equal(budget.snapshot().statements, cleanBudget.snapshot().statements + 1);
+    const page = await search(f.env, {...request, cursor: recovered.nextCursor});
+    assert.deepEqual(page.results, expectedPage.results);
+    assert.equal(sessions(), before + 1);
+  } finally { f.close(); }
+});

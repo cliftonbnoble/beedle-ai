@@ -1,5 +1,5 @@
 import type { Env } from "../lib/types";
-import { RequestConflictError, SearchIndexUnavailableError } from "../lib/http";
+import { RequestConflictError, SearchIndexUnavailableError, SearchWorkBudgetError } from "../lib/http";
 import {corpusPartitionPolicy,parseCorpusPartitionManifest,corpusPartitionBinding as bindingName,type CorpusPartitionManifest} from '../../scripts/lib/corpus-partition-contract.mjs';
 export type {CorpusPartitionManifest};
 export type CorpusPartition = CorpusPartitionManifest["partitions"][number] & { database: Env["DB"] };
@@ -77,16 +77,39 @@ export function assertPartitionRevision(revision: number | null, expected: numbe
   if (!Number.isSafeInteger(revision) || revision !== expected) throw new RequestConflictError("The restored corpus changed. Reload after the release state is reconciled.");
 }
 
+// D1 may wrap a connection or storage reset in D1_ERROR. Other database
+// failures (including overload, schema and permission errors) stay terminal.
+function transientRevisionRead(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const transient = /network connection lost|replica disconnected from primary|cannot resolve D1 DB due to transient issue on remote node|D1 DB reset because its code was updated|internal error (?:while starting up|in) D1 DB storage caused object to be reset/i;
+  return transient.test(error.message) || (error.cause instanceof Error && transient.test(error.cause.message));
+}
+
 // The first restoration release is immutable/read-only. Every partition epoch
 // must match its sealed release manifest; a changed partition fails closed even
 // when the coordinator's own epoch has not changed.
-export async function assertCorpusPartitionRevisions(env: PartitionEnvironment): Promise<number | null> {
+export async function assertCorpusPartitionRevisions(env: PartitionEnvironment, budget?: Env["SEARCH_WORK_BUDGET"]): Promise<number | null> {
   const layout = corpusPartitions(env);
   if (!layout) return null;
   const revisions = await mapPartitions(layout.partitions, async part => {
+    const read = () => part.database.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").first<number>("revision");
     let revision: number | null;
-    try { revision = await part.database.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").first<number>("revision"); }
-    catch { throw new SearchIndexUnavailableError("Restored corpus revision is unavailable."); }
+    try {
+      revision = await read();
+    } catch (error) {
+      if (error instanceof SearchWorkBudgetError) throw error;
+      const unavailable = new SearchIndexUnavailableError("Restored corpus revision is unavailable.");
+      if (!budget || !transientRevisionRead(error) || !budget.claimRevisionRetry()) throw unavailable;
+      // Share one retry across the request. Keep it in this fanout slot and
+      // reuse the budgeted binding so only this read is repeated.
+      await budget.bounded(() => new Promise<void>(resolve => setTimeout(resolve, 25 + Math.random() * 25)));
+      try {
+        revision = await read();
+      } catch (retryError) {
+        if (retryError instanceof SearchWorkBudgetError) throw retryError;
+        throw unavailable;
+      }
+    }
     assertPartitionRevision(revision, part.revision);
     return revision;
   });
