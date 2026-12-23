@@ -1,4 +1,4 @@
-import { SEARCH_STOPWORDS, SHORT_SEARCH_DOMAIN_TOKENS, SHORT_SEARCH_FILLER_TOKENS } from "@beedle/shared";
+import { type SearchDebugRequest, SEARCH_STOPWORDS, SHORT_SEARCH_DOMAIN_TOKENS, SHORT_SEARCH_FILLER_TOKENS } from "@beedle/shared";
 
 // Pure text primitives extracted from search.ts (SEARCH-02c module split, step 2).
 //
@@ -112,6 +112,20 @@ export function requiredSearchPhrases(input: string, includeSections = true) {
       return " ";
     });
   }).join("");
+  return buildPhrasePlan(spans, remainder);
+}
+
+// Discovery and ranking must agree before either stage caps its candidates.
+// Admin exact phrase mode supplies the intent even without quote marks.
+// Explicit quotes keep their existing mixed and multiple-span semantics.
+export function rankedSearchPhrases(input: string, queryType: SearchDebugRequest["queryType"] = "keyword") {
+  if (queryType === "keyword") return requiredSearchPhrases(input);
+  if (queryType !== "exact_phrase") return;
+  if (/["“”„‟]/.test(input)) return requiredSearchPhrases(input, false);
+  return buildPhrasePlan([input.trim()], "");
+}
+
+function buildPhrasePlan(spans: string[], remainder: string) {
   if (!spans.length) return;
   const whole = !remainder.replace(/\band\b/gi, " ").trim();
   const unquoted = whole ? "" : normalizeWhitespace(remainder);
