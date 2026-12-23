@@ -36,7 +36,7 @@ export async function runSearchInternal(
   queryType: SearchContext["queryType"],
   includeDiagnostics: boolean,
   internalOptions?: {
-    spellCorrected?: boolean;
+    skipSpellCorrection?: boolean;
     sentence?: SentencePlan;
     assistantTopic?: boolean;
     seasonalEvidence?: ReadonlyMap<string, ReadonlySet<string>>;
@@ -1841,16 +1841,16 @@ export async function runSearchInternal(
     seenPresentationKeys.add(row.documentId);
     return true;
   }).slice(0,searchSessionPolicy.maxResults);
-  if (allResultRows.length === 0 && !required && !internalOptions?.spellCorrected) {
+  if (allResultRows.length === 0 && !required && !internalOptions?.skipSpellCorrection) {
     // NS-01: zero results is the only condition under which the spell map applies — a valid query
     // (even one containing a mapped string as a real name) has results and never reaches this. The
     // corrected query re-runs the FULL pipeline so scoring, guards, and family expansion all see the
-    // corrected terms; the spellCorrected flag makes the retry single-shot.
+    // corrected terms; the skipSpellCorrection flag makes the retry single-shot.
     const correctedQuery = spellCorrectQuery(parsed.query);
     if (correctedQuery !== parsed.query && env.SEARCH_WORK_BUDGET?.claimCorrection()) {
       logStage("zero_hit_spell_correction");
       return runSearchInternal(env, { ...parsed, query: correctedQuery }, requestedQueryType, includeDiagnostics, {
-        spellCorrected: true
+        skipSpellCorrection: true
       });
     }
   }
