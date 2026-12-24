@@ -18,7 +18,7 @@ const input={query:'possession',corpusMode:'trusted_plus_provisional',filters:{a
 test('partitioned search merges all 32 databases and pages without duplicate or missing document identities',async()=>{
   const f=await fixture();try{
     const budget=new SearchWorkBudget(undefined,partitionedSearchWorkPolicy);const env={...f.env,SEARCH_WORK_BUDGET:budget};
-    const first=await search(env,input);assert.equal(first.rankingVersion,'partitioned-search-m08-v1-sentence-v9');assert.equal(first.total,32);assert.equal(first.results.length,7);
+    const first=await search(env,input);assert.equal(first.rankingVersion,'partitioned-search-m08-v1-sentence-v10');assert.equal(first.total,32);assert.equal(first.results.length,7);
     assert.equal(first.corpusExhaustive,false);assert.equal(first.countKind,'bounded_candidates');assert.ok(first.results.every(row=>row.corpusTier==='provisional'));
     const ids=first.results.map(row=>row.documentId);let next=first.nextCursor;
     while(next){const page=await search(f.env,{...input,cursor:next});ids.push(...page.results.map(row=>row.documentId));next=page.nextCursor;}

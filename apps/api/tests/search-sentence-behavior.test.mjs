@@ -285,7 +285,7 @@ test("a negated phrasal verb stays together in the short excerpt when another ma
     "word ".repeat(48) + "courtyard inspection. " + "Later events. ".repeat(12);
   const { env } = await corpus(t, { incident: text, rule: "The courtyard must be free of bags." });
   const response = await search(env, { ...request(query), snippetMaxLength: 1200 });
-  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v7");
+  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v8");
   const first = response.results[0];
   assert.equal(first.documentId, "incident");
   assert.ok(response.results.some(r => r.documentId === "rule"));
@@ -945,7 +945,7 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v9");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v10");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
     const february = r.results.find(row => row.documentId === f.ids[8]);
     assert.match(february.matchedPassage.snippet, /February 24, the heater would not turn on/);
@@ -1097,4 +1097,108 @@ test("winter discovery allows one extra evaluation only when the seasonal path a
   assert.deepEqual(pick(extra,3,3),["strict","new","second"]);
   assert.deepEqual(pick(extra,1,10),["strict"]);
   assert.deepEqual(pick([hit("second",0,"same")],3,10),["strict","second","third"]);
+});
+
+test("ordinary punctuation changes neither the keyword results nor their paged match labels", async t => {
+  const { openKeywordText } = loadTs("src/services/search-text.ts");
+  for (const query of ['"front-door lock"', '“written notice” tenant’s key', "section 37.9(a)(2) tenant's notice",
+    "T-123456 tenant's petition", "director's hearing", "homeowner's exemption", "self-employed", "bed-bugs on sofa"]) {
+    assert.equal(openKeywordText(query), query);
+  }
+  const { env } = await corpus(t, {
+    first: "The tenant could not use the intercom. The front door lock was broken.",
+    second: "The intercom did not work for the tenant. The lock on the front door was missing."
+  });
+  const pairs = [
+    ["tenant's intercom", "tenant intercom"],
+    ["tenant’s intercom", "tenant intercom"],
+    ["tenant couldn't use the intercom", "tenant could not use the intercom"],
+    ["tenant couldn’t use the intercom", "tenant could not use the intercom"],
+    ["front-door lock", "front door lock"]
+  ];
+  for (const [typed, plain] of pairs) {
+    const input = { ...request(typed), limit: 1 };
+    const first = await search(env, input);
+    assert.equal(first.query, typed);
+    assert.ok(first.nextCursor);
+    const second = await search(env, { ...input, cursor: first.nextCursor });
+    assert.equal(second.query, typed);
+    const control = await search(env, request(plain));
+    assert.equal(control.total, 2);
+    const identity = row => [row.documentId, row.score, row.queryMatch];
+    assert.deepEqual([...first.results, ...second.results].map(identity), control.results.map(identity));
+    await assert.rejects(search(env, { ...input, query: plain, cursor: first.nextCursor }));
+  }
+  assert.equal((await search(env, request('"tenant\'s intercom"'))).total, 0);
+});
+
+test("vocabulary corroborates derived words without promoting them to literal matches", async t => {
+  const { env } = await corpus(t, {
+    topic: "The engineer described a problem with the structure.",
+    falseLead: "The housing inspector issued the permit.",
+    other: "Replacement of the structure was ordered."
+  });
+  const plan = await prepareSentencePlan({ ...env, SEARCH_CAPABILITIES: { vocabulary: true } }, "structural problem");
+  const partial = passageFit(plan, "a problem with the structure");
+  assert.equal(partial.related, 1);
+  assert.equal(partial.complete, false);
+  assert.ok(partial.score < passageFit(plan, "a structural problem").score);
+  assert.equal(passageFit(buildSentencePlan(sentenceSeeds("structural problem")), "structure").related, 0);
+  assert.equal(passageFit(buildSentencePlan(sentenceSeeds("foundation issues")), "issued").exact, 0);
+  assert.equal(passageFit(buildSentencePlan(sentenceSeeds("unlawful increase")), "lawful").related, 0);
+  const result = await search(env, request("structural problem"));
+  assert.equal(result.results[0].documentId, "topic");
+  assert.deepEqual(result.results[0].queryMatch.viaSynonym, ["structural"]);
+});
+
+test("weak matches favor factual restrictions over another object's adjective or a statutory inventory", () => {
+  const counts = new Map([["stairwell", 5], ["unavailable", 3], ["storage", 7], ["repairs", 20]]);
+  const vocabulary = { counts, passages: 5000 };
+  const plan = buildSentencePlan(sentenceSeeds("stairwell unavailable"), vocabulary);
+  const boost = text => passageFit(plan, text).evidence.boost;
+  assert.ok(boost("the stairwell was closed.") > boost("the bedroom was unavailable."));
+  assert.ok(boost("the stairwell was closed.") > boost("the stairwell was not closed."));
+  assert.ok(boost("the stairwell was closed.") > boost("the stairwell was open. the yard was closed."));
+  const list = "services shall include parking, a laundry, a stairwell, a gym, a lounge, and a garden.";
+  assert.ok(boost("the stairwell was repaired.") > boost(list));
+  const legal = buildSentencePlan(sentenceSeeds("definition of stairwell"), vocabulary);
+  assert.equal(passageFit(legal, list).evidence.boost, passageFit(legal, "the stairwell").evidence.boost);
+  const both = buildSentencePlan(sentenceSeeds("storage repairs and stairwell unavailable"), vocabulary);
+  const paired = passageFit(both, "repairs to storage. the stairwell was closed.");
+  assert.ok(paired.evidence.boost > passageFit(both, "repairs to storage.").evidence.boost);
+  assert.equal(paired.complete, false);
+  assert.equal(buildSentencePlan(sentenceSeeds("unreasonable delay")).restricted, false);
+  assert.equal(buildSentencePlan(sentenceSeeds("not inaccessible hallway")).restricted, false);
+});
+
+test("a rare body term can survive newer single-term matches without displacing a stronger match", async t => {
+  const f = await createPartitionFixture({ passageFor: () => "Unrelated testimony." });
+  t.after(() => f.close());
+  const [ids] = await addPartitionPassages(t, f, [[
+    ...Array(45).fill("Employees finished the repairs."),
+    "The greenhouse was damaged.",
+    "Repairs to the greenhouse."
+  ], Array(100).fill("Unrelated evidence."), Array(100).fill("Unrelated evidence.")]);
+  const store = f.stores[0].sqlite;
+  store.prepare("UPDATE documents SET decision_date=CASE WHEN id=? THEN '1990-01-01' ELSE '2020-01-01' END").run(ids.at(-2));
+  store.exec("UPDATE documents SET published_revision=document_revision, searchable_at='now'");
+  const manifest = JSON.parse(f.env.CORPUS_PARTITIONS_JSON);
+  manifest.partitions[0].revision = store.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get().revision;
+  f.env.CORPUS_PARTITIONS_JSON = JSON.stringify(manifest);
+  const result = await search(f.env, { ...request("greenhouse repairs"), limit: 100 });
+  assert.equal(result.results[0].documentId, ids.at(-1));
+  assert.ok(result.results.some(row => row.documentId === ids.at(-2)));
+  assert.ok(result.total <= 40);
+});
+
+test("identical dated evidence yields to a close alternative and keeps both source identities", () => {
+  const { mergePartitionSearchResults } = loadTs("src/services/search-partitions.ts");
+  const row = (documentId, score, decisionDate = "2019-03-04") =>
+    ({ documentId, citation: "X12345", decisionDate, score, matchedPassage: { sectionLabel: "Findings" } });
+  const text = "The hearing officer heard testimony concerning the loss of access to a locked room and a balcony.";
+  const passageTexts = new Map([["a", text], ["b", text], ["c", text], ["d", "Other evidence."]]);
+  const snapshots = [{ results: [row("a", 5), row("b", 4.9)] }, { results: [row("c", 4.8, "2020-01-01"), row("d", 4.7)] }];
+  const ids = opts => mergePartitionSearchResults(snapshots, undefined, opts).map(x => x.documentId);
+  assert.deepEqual(ids({ passageTexts }), ["a", "c", "d", "b"]);
+  assert.deepEqual(ids({}), ["a", "b", "c", "d"]);
 });

@@ -213,6 +213,40 @@ function missedCollection(text: string) {
   }
 }
 
+function inDefinitionList(text: string, hit: Hit) {
+  const left = text.slice(Math.max(0, hit.start - 320), hit.start).split(boundary).pop()!;
+  const right = text.slice(hit.end, hit.end + 320).split(boundary)[0]!;
+  const clause = left + text.slice(hit.start, hit.end) + right;
+  return /\b(?:defined as|means|shall include|including|includes|but not limited to)\b/.test(left)
+    && clause.split(",").length >= 5;
+}
+
+// A factual restriction in the vicinity of the named subject is useful
+// partial evidence. Do not mark the missing adjective as a literal match.
+const restriction = /\b(?:block(?:ed|ing|age)|clos(?:ed|ure|ures)|obstruct(?:ed|ion)|denied|prohibited|restricted|not permitted)\b/g;
+function restrictionEvidence(plan: SentencePlan, text: string, events: Hit[]) {
+  let best = 0;
+  for (const hit of events) {
+    const term = plan.terms[hit.term]!;
+    if (term.negative || /^(?:un|in)[a-z]+(?:able|ible)$/.test(term.word) || term.weight < 3) continue;
+    const start = Math.max(0, hit.start - 90);
+    for (const event of text.slice(start, hit.end + 180).matchAll(restriction)) {
+      const pos = start + event.index;
+      const end = pos + event[0].length;
+      const gap = pos < hit.start ? text.slice(end, hit.start) : text.slice(hit.end, pos);
+      const prior = text.slice(Math.max(0, pos - 60), pos);
+      if (negative.test(prior) || hypothetical.test(prior.split(boundary).pop()!) || hypothetical.test(gap)) continue;
+      // Require an explicit reference to access for a restriction in the next sentence.
+      if (boundary.test(gap)) {
+        if (pos > hit.end && /\baccess\b/.test(gap) && gap.split(boundary).length === 2) best = Math.max(best, 0.7);
+      } else if (gap.length <= 60) {
+        best = Math.max(best, gap.length <= 24 ? 1.1 : 0.55);
+      }
+    }
+  }
+  return best;
+}
+
 // Retain broad passage evidence as a fallback. Reward a compact explanation
 // within one sentence or list item. At most one occurrence of each of the
 // eight plan terms is active, even in a long, repetitive paragraph.
@@ -297,6 +331,29 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
       const prefix = negative.exec(text.slice(Math.max(0, hit.start - 60), hit.start));
       return prefix ? { ...hit, start: hit.start - prefix[0].length, end: hit.end + 1 + particle.length } : hit;
     });
+  }
+  // Credit coverage across clauses, particularly when the question joins
+  // two phrases and a specific term from each appears in this passage.
+  // Raw word counts must not override actor, direction or duration evidence.
+  const directional = plan.terms.some(term => term.qualifier === "in" || term.qualifier === "out");
+  if (!plan.actions.length && !plan.negated && !plan.duration && !directional) {
+    let coverage = 0, specific = 0, sides = 0;
+    for (const [i, term] of plan.terms.entries()) {
+      if (!((fit.exact | fit.related) & (1 << i))) continue;
+      if (plan.terms.slice(0, i).some(t => t.exact.includes(term.word))) continue;
+      coverage++;
+      if (term.weight >= Math.log(100)) {
+        specific++;
+        sides |= term.afterAnd ? 2 : 1;
+      }
+    }
+    if (coverage > 1) best.boost += (coverage - 1) / (plan.terms.length - 1);
+    if (specific > 1) best.boost += 0.4 * (specific - 1);
+    if (plan.paired && sides === 3) best.boost += 1;
+  }
+  if (plan.restricted) best.boost += restrictionEvidence(plan, text, events);
+  if (!plan.definitionQuery && events.length && events.every(hit => inDefinitionList(text, hit))) {
+    best.boost *= 0.2;
   }
   return best;
 }

@@ -1,4 +1,5 @@
 // Validated API entrypoints, readiness/budget setup and immutable search session pagination.
+import { openKeywordText } from "./search-text";
 import { searchReadyEnvironment } from "./search-readiness";
 import { RequestValidationError } from "../lib/http";
 import { searchSessionPolicy, searchCorpusRevision, createSearchSession, readSearchSession, searchSnapshotPage } from "./search-sessions";
@@ -34,7 +35,9 @@ async function searchPage(original:Env,parsed:SearchRequest&{queryType?:SearchCo
   const schema=kind==="debug"?searchDebugResponseSchema:searchResponseSchema;
   if(parsed.cursor){const {row,snapshot,position}=await readSearchSession(env,parsed,kind);return schema.parse(await searchSnapshotPage(env,parsed,snapshot,position,row.corpus_revision,row));}
   let revision:number;
-  const normalized={...parsed,offset:0,limit:searchSessionPolicy.candidatePageSize};
+  const query = !assistantTopic && (!parsed.queryType || parsed.queryType === "keyword")
+    ? openKeywordText(parsed.query) : parsed.query;
+  const normalized={...parsed,query,offset:0,limit:searchSessionPolicy.candidatePageSize};
   // Check publication through its document index before opening a corpus-wide
   // FTS candidate stream. Migration can leave millions of held passages behind.
   // Do not include soft/fallback filters here: those are planned by the pipeline.
