@@ -1353,6 +1353,9 @@ export function buildDecisionScopedCandidates(
               !hasStrongIssueEvidence(context.query, row, issueHits, proceduralHits, context) &&
               !(queryDerived.section8UdQuery && chunkQualifiesForSection8UdDocumentSupport(row, diagnostics, section8UdDocumentSupportIds, context)) &&
               diagnostics.lexicalScore < lexicalKillBar &&
+              // An explicit finding can answer the issue without using
+              // the query verb. Keep it within this already admitted decision.
+              !(context.sentence?.ruling && sentenceFit(context, row)?.evidence?.supportsRuling) &&
               diagnostics.vectorScore < 0.72
             );
           })()

@@ -545,6 +545,7 @@ export function sentencePreview(context: SearchContext, row: ChunkRow, evidence?
   const local = fit?.evidence?.hits;
   const equivalent = fit?.evidence?.equivalent ?? 0;
   const hits = [...(fit?.hits ?? [])];
+  if (fit?.evidence?.contextHit) hits.push(fit.evidence.contextHit);
   // Keep distant terms visible, but center repeated words on the occurrence
   // that earned the score.
   if (local) {

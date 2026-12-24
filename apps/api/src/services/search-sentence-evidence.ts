@@ -1,3 +1,4 @@
+import { actorEvidence, rulingEvidence } from "./search-sentence-intent";
 import type { SentencePlan } from "./search-sentence";
 
 export type Hit = { start: number; end: number; term: number; qualified?: boolean };
@@ -12,7 +13,7 @@ export type EvidenceHints = {
   location?: boolean;
   amount?: { word: string; prefix: RegExp };
 };
-export type EvidenceWindow = { boost: number; span?: { start: number; end: number }; hits?: Hit[]; equivalent?: number };
+export type EvidenceWindow = { boost: number; supportsRuling?: boolean; contextHit?: Hit; span?: { start: number; end: number }; hits?: Hit[]; equivalent?: number };
 
 // Leave room for context on both sides of a match in the 270 character preview.
 const windowLength = 220;
@@ -224,11 +225,23 @@ function inDefinitionList(text: string, hit: Hit) {
 // A factual restriction in the vicinity of the named subject is useful
 // partial evidence. Do not mark the missing adjective as a literal match.
 const restriction = /\b(?:block(?:ed|ing|age)|clos(?:ed|ure|ures)|obstruct(?:ed|ion)|denied|prohibited|restricted|not permitted)\b/g;
-function restrictionEvidence(plan: SentencePlan, text: string, events: Hit[]) {
+function restrictionEvidence(plan: SentencePlan, text: string, events: Hit[], evidence: EvidenceWindow) {
   let best = 0;
   for (const hit of events) {
     const term = plan.terms[hit.term]!;
     if (term.negative || /^(?:un|in)[a-z]+(?:able|ible)$/.test(term.word) || term.weight < 3) continue;
+    // A limitation is weaker than complete loss of access. Only accept
+    // the explicit predicate in a sentence referring back to the work.
+    if (plan.paired && term.afterAnd && events.some(h => h.start < hit.start && !plan.terms[h.term]!.afterAnd
+      && plan.terms[h.term]!.weight >= Math.log(100))) {
+      const tail = text.slice(hit.end, hit.end + windowLength);
+      const limited = /\b(?:during (?:that|this) (?:time|period)|as a result),? (?:[a-z]+ )?access (?:to (?:[a-z]+ ){1,5})?(?:was|is) limited\b/.exec(tail);
+      if (limited && tail.slice(0, limited.index).split(boundary).length === 2) {
+        const end = hit.end + limited.index + limited[0].length;
+        evidence.contextHit = { start: end - limited[0].length, end, term: -1 };
+        best = Math.max(best, 0.7);
+      }
+    }
     const start = Math.max(0, hit.start - 90);
     for (const event of text.slice(start, hit.end + 180).matchAll(restriction)) {
       const pos = start + event.index;
@@ -261,6 +274,7 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
   const fallback = Math.max(0, fit.boost * 0.6 - (refuseAsNounOnly(plan, text, events, fit.exact) ? 0.7 : 0));
   const allTerms = (1 << plan.terms.length) - 1;
   let best: EvidenceWindow = { boost: fallback };
+  let supportedSides = 0;
   for (const hit of events) {
     const last = active.at(-1);
     if (last && last.end > hit.start) continue;
@@ -270,6 +284,16 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
     if (old >= 0) active.splice(old, 1);
     active.push(hit);
     if (active.length < 2) continue;
+    // Two isolated words around "and" are not two facts. Each side
+    // needs a local majority including a specific term and a companion.
+    if (plan.paired && supportedSides !== 3) {
+      const side = plan.terms[hit.term]!.afterAnd ? 1 : 0;
+      const group = active.filter(item => hit.end - item.start <= 110 &&
+        Number(Boolean(plan.terms[item.term]!.afterAnd)) === side);
+      if (group.length > plan.paired[side]! / 2 && group.some(item => plan.terms[item.term]!.weight >= Math.log(100))) {
+        supportedSides |= 1 << side;
+      }
+    }
     let weight = 0;
     let equivalent = 0;
     let duration = 0;
@@ -337,21 +361,45 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
   // Raw word counts must not override actor, direction or duration evidence.
   const directional = plan.terms.some(term => term.qualifier === "in" || term.qualifier === "out");
   if (!plan.guardCoverage && !plan.actions.length && !plan.negated && !plan.duration && !directional) {
-    let coverage = 0, specific = 0, sides = 0;
+    let coverage = 0, specific = 0;
     for (const [i, term] of plan.terms.entries()) {
       if (!((fit.exact | fit.related) & (1 << i))) continue;
       if (plan.terms.slice(0, i).some(t => t.exact.includes(term.word))) continue;
       coverage++;
       if (term.weight >= Math.log(100)) {
         specific++;
-        sides |= term.afterAnd ? 2 : 1;
       }
     }
     if (coverage > 1) best.boost += (coverage - 1) / (plan.terms.length - 1);
     if (specific > 1) best.boost += 0.4 * (specific - 1);
-    if (plan.paired && sides === 3) best.boost += 1;
+    if (supportedSides === 3) best.boost += 1;
+    if (plan.contextPhrase && specific && coverage >= 2) {
+      // Keep both the subject and the context that explains the result
+      // in view. Repeating a boilerplate phrase earns no extra credit.
+      for (const match of text.matchAll(plan.contextPhrase)) {
+        const end = match.index + match[0].length;
+        const nearby = events.filter(h => h.start >= match.index - 130 && h.end <= end + 130);
+        const anchor = nearby.find(h => plan.terms[h.term]!.weight >= Math.log(100));
+        const other = anchor && nearby.find(h => h.term !== anchor.term);
+        if (!anchor || !other) continue;
+        const span = { start: Math.min(anchor.start, other.start, match.index), end: Math.max(anchor.end, other.end, end) };
+        if (span.end - span.start > windowLength) continue;
+        best.boost += 0.5;
+        // Include a predicate following the subject when it also fits.
+        const last = nearby.at(-1)!;
+        if (last.end - span.start <= 250) span.end = Math.max(span.end, last.end);
+        best.span = span;
+        break;
+      }
+    }
   }
-  if (plan.restricted) best.boost += restrictionEvidence(plan, text, events);
+  if (plan.ruling || plan.actor) {
+    const signal = plan.ruling ? rulingEvidence(plan.ruling, text, events, fit.exact) : actorEvidence(plan.actor!, text, events);
+    if (plan.ruling && signal.adjustment > 0) best.supportsRuling = true;
+    best.boost += signal.adjustment;
+    if (signal.span) best.span = signal.span;
+  }
+  if (plan.restricted) best.boost += restrictionEvidence(plan, text, events, best);
   if (!plan.definitionQuery && events.length && events.every(hit => inDefinitionList(text, hit))) {
     best.boost *= 0.2;
   }

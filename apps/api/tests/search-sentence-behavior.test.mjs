@@ -1215,3 +1215,116 @@ test("unrelated sentences do not earn extra coverage for coordinated actions or 
     assert.ok(passageFit(plan, query).evidence.boost > scattered.evidence.boost);
   }
 });
+
+test("a conjunction needs local support for each issue before earning cross-clause credit", () => {
+  const query = "flooded basement and crumbling chimney";
+  const plan = buildSentencePlan(sentenceSeeds(query), { passages: 10000, counts: new Map() });
+  const extra = text => passageFit(plan, text).evidence.boost -
+    passageFit({ ...plan, paired: undefined }, text).evidence.boost;
+  assert.equal(extra("the flooded basement was restored. the crumbling chimney was repaired."), 1);
+  assert.equal(extra("the basement was restored. the chimney was repaired."), 0);
+  assert.equal(extra("the basement was flooded. the roof was crumbling. the chimney worked."), 0);
+  assert.equal(extra("the flooded basement contained a chimney."), 0);
+  assert.equal(extra("the basement flooded. the basement flooded. the chimney worked."), 0);
+});
+
+test("truncated questions retain adjacent context without expanding discovery or match labels", () => {
+  const query = "judge rejected owner claim that separately billed garage and storage fees were outside rent ordinance increase limits";
+  const common = ["judge", "owner", "claim", "rent", "ordinance", "increase"];
+  const plan = buildSentencePlan(sentenceSeeds(query), { passages: 10000, counts: new Map(common.map(word => [word, 7000])) });
+  assert.equal(plan.terms.length, 8);
+  assert.equal(plan.discovery.length, 4);
+  assert.ok(!plan.terms.some(term => common.includes(term.word)));
+  const passage = "fees paid separately are subject to the rent ordinance. the argument regarding the garage is rejected.";
+  const relevant = passageFit(plan, passage);
+  const unrelated = passageFit(plan, passage.replace("rent ordinance", "city procedure"));
+  assert.ok(relevant.evidence.boost > unrelated.evidence.boost);
+  assert.equal(relevant.exact, unrelated.exact);
+  const { start, end } = relevant.evidence.span;
+  assert.match(passage.slice(start, end), /separately.*rent ordinance.*garage.*rejected/);
+  assert.equal(passageFit(plan, "rent ordinance. nothing further.").evidence.span, undefined);
+  assert.equal(buildSentencePlan(sentenceSeeds(query, true)).contextPhrase, undefined);
+});
+
+test("an explicit access limitation gives partial support without asserting complete loss", () => {
+  const query = "plumbing repairs and courtyard could not be used";
+  const plan = buildSentencePlan(sentenceSeeds(query), { passages: 10000, counts: new Map() });
+  const text = "plumbing repairs began. they dug up the courtyard. during that time, access was limited.";
+  const limited = passageFit(plan, text);
+  const unrelated = passageFit(plan, text.replace("access", "funding"));
+  assert.ok(limited.evidence.boost > unrelated.evidence.boost);
+  assert.equal(limited.complete, false);
+  assert.equal(limited.exact, unrelated.exact);
+  assert.equal(passageFit(plan, text.replace("was limited", "was not limited")).evidence.contextHit, undefined);
+});
+
+test("directed requests keep both roles in order, including a bare recipient and negation", () => {
+  for (const [a, b] of [["owner", "tenant"], ["tenant", "owner"]]) {
+    const same = a + " refused " + b + " permission to replace a bathroom window";
+    const other = b + " refused " + a + " permission to replace a bathroom window";
+    preferEvidence(same, same, other, same.replace("refused", "never refused"));
+    const query = a + " did not give the " + b + " a key";
+    preferEvidence(query, query, b + " did not give the " + a + " a key", a + " gave the " + b + " a key");
+    preferEvidence(a + " denied " + b + " access to the patio",
+      "the " + a + " denied the " + b + " access to the patio.",
+      "the " + b + " denied the " + a + " access to the patio.");
+  }
+  const plan = buildSentencePlan(sentenceSeeds("owner denied tenant access to the patio"));
+  const signal = text => passageFit(plan, text).evidence.span;
+  assert.equal(signal("if the owner denied tenant access to the patio."), undefined);
+  assert.equal(signal("the owner denied tenant access to the yard. the patio was open."), undefined);
+  assert.equal(signal("the manager denied tenant access to the patio."), undefined);
+  assert.ok(signal("the landlord denied the tenant access to the patio."));
+});
+
+test("a requested rent ruling needs the remedy, issue and disposition in the same finding", () => {
+  const denied = "rent reduction denied for a broken intercom";
+  const granted = "rent reduction granted for a broken intercom";
+  const loss = "the broken intercom was fixed promptly. therefore, no reduction in base rent is warranted for this claim.";
+  const win = "the petition was denied as to moving expenses and granted as to the claim for a rent reduction for the broken intercom.";
+  preferEvidence(denied, loss, win, "the tenant requested a rent reduction for a broken intercom. the appeal was denied.");
+  preferEvidence(granted, win, loss);
+  preferEvidence("rent reduction not granted for a broken intercom", loss, win);
+  preferEvidence("no rent reduction for a broken intercom", loss, win);
+  const plan = buildSentencePlan(sentenceSeeds(denied));
+  for (const text of [
+    "the landlord denied the request for a rent reduction for the broken intercom.",
+    "a rent reduction for the broken intercom might be denied.",
+    "the appeal of the rent reduction for the broken intercom was denied.",
+    "the rent reduction for the broken intercom was not denied.",
+    "the intercom was fixed. 2. no rent reduction is warranted for this claim.",
+    "the broken intercom was repaired. therefore, no rent reduction is warranted for the stove.",
+    "the broken intercom was restored. therefore no rent reduction is warranted after that date."
+  ]) assert.equal(passageFit(plan, text).evidence.span, undefined, text);
+  const combined = "a rent reduction for the stove was denied and a rent reduction for the intercom was granted.";
+  const grantPlan = buildSentencePlan(sentenceSeeds(granted));
+  assert.ok(passageFit(grantPlan, combined).evidence.boost > passageFit(plan, combined).evidence.boost);
+  assert.equal(passageFit(plan, "the tenant requested a rent reduction for the intercom and access was denied.").evidence.span, undefined);
+  const dated = "the landlord is liable for $120.00 for rent reductions for the broken intercom starting may 18.";
+  assert.ok(passageFit(buildSentencePlan(sentenceSeeds(granted)), dated).evidence.span);
+  for (const query of ["broken intercom rent reduction", "landlord refused replacement roommate rent reduction", "appeal denied for broken intercom rent reduction",
+    "rent reduction granted or denied for broken intercom", "landlord denied tenant access to intercom rent reduction"]) {
+    assert.equal(buildSentencePlan(sentenceSeeds(query)).ruling, undefined);
+  }
+  assert.equal(buildSentencePlan(sentenceSeeds(denied, true)).ruling, undefined);
+});
+
+test("opposing requests can select different passages from one decision and preserve literal labels", async t => {
+  const { env } = await corpus(t, {
+    mixed: [
+      "The intercom was promptly fixed. Therefore, no reduction in rent is warranted for this claim.",
+      "The tenant was granted a rent reduction due to the broken intercom in the prior period."
+    ],
+    distractor: "The tenant requested a rent reduction for a broken intercom. The landlord denied notice of the problem."
+  });
+  const find = async word => (await search(env, request("rent reduction " + word + " for broken intercom"))).results;
+  const denied = await find("denied");
+  const granted = await find("granted");
+  assert.equal(denied[0].documentId, "mixed");
+  assert.equal(granted[0].documentId, "mixed");
+  assert.notEqual(denied[0].chunkId, granted[0].chunkId);
+  assert.match(denied[0].matchedPassage.snippet, /intercom.*no reduction in rent is warranted/);
+  assert.match(granted[0].matchedPassage.snippet, /granted.*intercom/);
+  assert.ok(denied[0].queryMatch.missing.includes("denied"));
+  assert.ok(denied.some(row => row.documentId === "distractor"));
+});
