@@ -35,6 +35,13 @@ function specificDetails(text: string) {
     ([value]) => value.replace(/,/g, "").replace(/\.0+$/, "")));
 }
 
+// Coverage alone must not override a remembered ruling or attributed statement.
+export function asksForJudicialEvidence(query: string) {
+  const text = normalize(query);
+  return report.test(text) || refused.test(text) || allowed.test(text)
+    || /\b(?:ruled|ordered|liable|dismissal|denial|vacated|remanded|reversed|appeal)\b/.test(text);
+}
+
 function outcomeQuestion(query: string) {
   if (report.test(query) || /\b(?:said|told|reported|allegation|appeal|vacated|reversed|remanded|not denied|not rejected|(?:requested|sought) by)\b/.test(query)) return;
   if (/\bdenied (?:access|entry|permission|receiving|knowing|that)\b/.test(query)) return;

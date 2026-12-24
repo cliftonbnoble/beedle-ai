@@ -8,7 +8,9 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 import { loadTs } from "../tests/helpers/load-ts.mjs";
 import { corpusPartitionBinding } from "./lib/corpus-partition-contract.mjs";
 
-const file = readFileSync(new URL("../tests/fixtures/search-independent-v1.json", import.meta.url));
+const transfer = isMainThread ? process.argv[3] === "--transfer" : workerData.transfer;
+const fixture = transfer ? "search-transfer-v1.json" : "search-independent-v1.json";
+const file = readFileSync(new URL("../tests/fixtures/" + fixture, import.meta.url));
 const suite = JSON.parse(file);
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const fingerprint = sha256(file);
@@ -118,14 +120,14 @@ async function run({ files, work }) {
 }
 
 if (isMainThread) {
-  assert.equal(process.argv.length, 3, "Pass a local partition paths JSON file");
+  assert.equal(process.argv.length, transfer ? 4 : 3, "Pass a local partition paths JSON file");
   const files = JSON.parse(readFileSync(process.argv[2], "utf8")).map(p => realpathSync(p));
   assert.equal(files.length, 32);
   assert.equal(new Set(files).size, 32);
   const jobs = 4;
   const batches = await Promise.all(Array.from({ length: jobs }, (_, i) => new Promise((resolve, reject) => {
     const work = tasks.filter((_, j) => j % jobs === i);
-    const worker = new Worker(new URL(import.meta.url), { workerData: { files, work } });
+    const worker = new Worker(new URL(import.meta.url), { workerData: { files, work, transfer } });
     worker.once("message", resolve);
     worker.once("error", reject);
     worker.once("exit", code => { if (code) reject(new Error("Benchmark worker exited " + code)); });
@@ -137,6 +139,7 @@ if (isMainThread) {
   const scores = {};
   for (const type of types) {
     const subset = rows.filter(r => r.type === type);
+    if (!subset.length) continue;
     const page = subset.filter(r => r.rank && r.rank <= 12);
     scores[type] = { count: subset.length, first: subset.filter(r => r.rank === 1).length,
       page: page.length, referenceOnPage: page.filter(r => r.referencePassage).length,

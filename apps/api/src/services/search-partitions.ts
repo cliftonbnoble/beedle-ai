@@ -1,3 +1,4 @@
+import { asksForJudicialEvidence } from './search-judicial-evidence';
 import { selectWinterCandidates, winterHeatingQuery } from './search-winter-heating';
 import type { SearchRequest } from '@beedle/shared';
 import type { Env } from '../lib/types';
@@ -123,6 +124,18 @@ function cooccurringClauses(groups: string[][]) {
   if (concepts.length <= 1) return concepts;
   // Co-occurring concepts enter the bounded document pool before dates break ties.
   return concepts.slice(0,-1).map((concept,index) => `(${concept} AND (${concepts.slice(index+1).join(' OR ')}))`);
+}
+
+export function supplementalTerms(plan: SentencePlan, query: string) {
+  if (plan.actor || plan.ruling || plan.negated || plan.definitionQuery || plan.restricted ||
+      plan.duration || asksForJudicialEvidence(query)) return '';
+  if (plan.terms.length <= plan.discovery.length || plan.compound) return '';
+  // The vocabulary is sampled. A missing word can still occur elsewhere.
+  // Exclude ubiquitous terms to keep the postings scan bounded.
+  const terms = plan.terms.filter(term => term.weight >= Math.log(12));
+  if (terms.length < 4 || terms.every(t => plan.discovery.some(d => d.word === t.word))) return '';
+  const words = [...new Set(terms.flatMap(t => t.exact).map(ftsQuote).filter(Boolean))];
+  return words.length ? 'chunk_text : (' + words.join(' OR ') + ')' : '';
 }
 
 // Both lanes use the same corpus filters and active generation predicate. A
@@ -315,6 +328,11 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const topicalParams = split ? clauses : [preferred];
   const topicalHits = split ? relatedPassages(clauses, relatedLimit)
     : `topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence, relatedLimit)})`;
+  // For a longer recollection, the four rarest words can all be absent
+  // from the remembered case. Retrieve a bounded second set using the
+  // other informative words too. Never mix BM25 scales across indexes.
+  const wideQuery = plainSentence && sentence && !winter && !assistantTopic
+    ? supplementalTerms(sentence, input.query) : '';
   const anchorQuery = plainSentence && sentence?.anchors.length
     ? "chunk_text : (" + sentence.anchors.map(ftsQuote).join(" OR ") + ")" : "";
   const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date${required?.citation?',d.citation':''} FROM documents d ${scope.where}),
@@ -366,11 +384,13 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
     const ordinary = `SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
       ${preferred?`,${rank} AS topicalRank`:''}${strict?',p.lane AS lane':''}${winter ? ',NULL AS winterChunk' : ''} FROM ${discoverySource} ${preferredJoin}${anchorJoin}
       ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?`${rank} IS NULL,${rank},`:''} ${dateOrder},d.id LIMIT ?`;
-    const select = winter ? `SELECT * FROM (${ordinary})${seasonalHits}` : ordinary;
+    const extra = wideQuery ? `SELECT documentId,'' AS decisionDate,MIN(hitRank) AS topicalRank,3 AS lane
+      FROM (${passageHits('search_chunks_fts',true,'100')}) GROUP BY documentId ORDER BY topicalRank,documentId LIMIT 16` : '';
+    const select = wideQuery ? `SELECT * FROM (${ordinary}) UNION ALL SELECT * FROM (${extra})` : winter ? `SELECT * FROM (${ordinary})${seasonalHits}` : ordinary;
     const sql = `${preferredSelection} ${select}`;
     const params = [...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(plainSentence?[deferAt]:[]),
       ...(preferred?[...topicalParams,topicalLimit]:[]),...(anchor?[anchorQuery]:[]),...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),
-      perShardLimit,...(winter?[winter,perShardLimit]:[])];
+      perShardLimit,...(wideQuery?[wideQuery]:[]),...(winter?[winter,perShardLimit]:[])];
     let rows: DiscoveryRow[];
     if (localTerms && !ready.has(part.index)) {
       const state = await readSearchReadiness(local(part),{sample:false,terms:localTerms},{sql,params});
@@ -383,7 +403,11 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
     for (const row of rows) if (await corpusPartitionIndex(row.documentId)!==part.index)
       throw new SearchIndexUnavailableError('Restored corpus document routing is inconsistent.');
     const hits = rows.map(row=>({...row,partition:part.index}));
-    return {rows: winter ? hits.filter(r => !r.winterChunk) : hits, seasonal: winter ? hits.filter(r => r.winterChunk) : []};
+    return {
+      extra: wideQuery ? hits.filter(r => r.lane === 3) : [],
+      rows: winter ? hits.filter(r => !r.winterChunk) : wideQuery ? hits.filter(r => r.lane !== 3) : hits,
+      seasonal: winter ? hits.filter(r => r.winterChunk) : []
+    };
   };
   // Start at twice the average share. Lower that threshold only when the
   // projection has 50% headroom, to avoid extra round trips near the cutoff.
@@ -393,14 +417,14 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const groups = await mapPartitions(parts, async part => {
     const comfortablyAhead = completed > 0 && strictCount >= 1.5 * completed * share;
     const deferAt = Math.ceil(comfortablyAhead ? share : 2 * share);
-    const {rows, seasonal} = await discover(part, deferAt);
+    const {rows, seasonal, extra} = await discover(part, deferAt);
     if (plainSentence) for (const row of rows) {
       if (row.lane === 0) strictCount++;
       if (row.lane != null) preferredCount++;
     }
     completed++;
     const deferred = plainSentence && rows.length >= deferAt && rows.length < perShardLimit && rows.every(row => row.lane === 0);
-    return {part, rows, seasonal, deferred};
+    return {part, rows, seasonal, deferred, extra};
   });
   if (plainSentence && strictCount < candidateLimit) {
     // A full shard has no room for weaker matches. Re-run only the deferred
@@ -425,6 +449,15 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
     ? selectWinterCandidates(byRelevance, groups.flatMap(group => group.seasonal), candidateLimit, perShardLimit)
     : { candidates: [...historical,...byRelevance.filter(row=>!prioritized.has(row.documentId))].slice(0,candidateLimit),
         seasonalEvidence: undefined };
+  // The original pool stays intact. Only supplement a weak search and
+  // keep final paging, publication checks and aggregate work limits intact.
+  const broaden = Boolean(wideQuery) && strictCount < searchSessionPolicy.candidatePageSize;
+  if (broaden) {
+    const ids = new Set(candidates.map(c => c.documentId));
+    const more = groups.flatMap(g => g.extra).filter(r => !ids.has(r.documentId))
+      .sort((a,b) => compareTopical(a,b) || a.documentId.localeCompare(b.documentId));
+    candidates.push(...more.slice(0, 4 * searchSessionPolicy.candidatePageSize));
+  }
   const byPartition=new Map<number,string[]>();
   const strictPartitions = new Set<number>();
   for (const {documentId,partition,lane} of candidates) {
@@ -436,13 +469,14 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   // Discovery already applied the publication predicate to each candidate.
   // The ranking pipeline rechecks it in its own filtered reads.
   const passageTexts = plainSentence ? new Map<string,string>() : undefined;
+  const rankingPlan = broaden && sentence ? { ...sentence, recollection: true } : sentence;
   const snapshots:Snapshot[] = await mapPartitions(parts.filter(part=>byPartition.has(part.index)), async part=>{
     const {budget,database}=env.SEARCH_WORK_BUDGET!.forkDatabase(part.database);
     const child={...ready.get(part.index)!,DB:database,CORPUS_EXACT_INDEX_COVERAGE:exactCoverage,SEARCH_WORK_BUDGET:budget};
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,cursor:undefined,offset:0,
       limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
-      {candidateDocumentIds: documentIds, sentence, passageTexts, assistantTopic, skipSpellCorrection: !assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
+      {candidateDocumentIds: documentIds, sentence: rankingPlan, passageTexts, assistantTopic, skipSpellCorrection: !assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
         // A strict discovery hit makes an empty first read unlikely. This
         // only chooses a SQL plan. The phrase query still runs in full.
         combinePhraseTiers: plainSentence && !strictPartitions.has(part.index)});

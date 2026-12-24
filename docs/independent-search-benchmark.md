@@ -71,3 +71,42 @@ The [runner](../apps/api/scripts/search-independent-benchmark.mjs) opens SQLite 
 Compare the same fixture fingerprint and input snapshot across runs. Match rows by target and type. A null rank means absent within the returned cap. Compare `resultHash` for the entire ordered document list, `pageHash` for first-page documents and anchors, and `excerptHash` for the first short excerpt. Inspect `first` and `evidence` for the leader and `targetPassage` and `targetNotice` for the intended decision. A reference-anchor hit is an exact match to one preselected passage. Other passages can prove the same fact. Citations may link to metadata and should be judged on identity.
 
 For a fresh review, label the evidence without showing reviewers which version produced it. Separate supported, partial, opposite and unclear findings. Verify the actor, affected service, time period, remedy and any limiting language in the source. Track unsupported warnings and losses of correct evidence as well as gains.
+
+## Follow-up on the 29 paraphrase misses
+
+This follow-up compares the evidence-only version in `b1bde6d` with broader keyword retrieval on the same read-only local corpus. The earlier tables above describe the baseline.
+
+### Where the remembered decision went
+
+I traced the target IDs through the partitioned search service before changing discovery. Of the 30 original paraphrases, 17 targets were absent from their partition's candidate list. Six more made that list but missed the combined 200-decision cut. Six survived at positions 20, 29, 35, 47, 51 and 138. One was already on page one.
+
+The first pass favors the four rarest terms. A word that the sample has never seen gets a high rarity score. An uncommon paraphrase may also be real vocabulary and still never appear in the intended decision. For 19 of the 23 targets excluded before scoring, at most one of the four selected words matched directly anywhere in the decision, including word endings. For 11 of those 19, none matched. For example, the roof question used “split”, “unevenly”, “among” and “size”. It omitted “roof” from that first group. These counts diagnose vocabulary mismatch. They do not prove that those four terms alone caused every miss.
+
+### What the new version does
+
+For longer factual searches the existing query can also return up to 16 decisions per partition from the best 100 full-text passage hits using a broader set of informative words. The same active-source and publication restrictions apply. With fewer than 20 strict hits, rank up to 80 additional unique candidates alongside the original pool. Final results still stop at 200. Distinct direct matches in a passage and an adjacent pair of uncommon words receive extra weight. Repeats of one word earn no extra credit. This uses the existing indexes and work limits. Extra candidate processing can increase work even though the additional discovery runs within the same statement.
+
+A prototype replacing the original candidates lost useful decisions. Another applied coverage scoring too broadly and moved a reversed-outcome target from first to 44th. The final version keeps the original pool and excludes recognized judicial, actor and other structured evidence questions from this broadened path. No case identifiers, example-specific vocabulary or per-query overrides enter the search logic.
+
+### Local results
+
+| Questions | First page before | First page after | Anywhere before | Anywhere after |
+| --- | ---: | ---: | ---: | ---: |
+| Original 30 paraphrases | 1 | 3 | 7 | 8 |
+| Separate 24 paraphrases | 6 | 8 | 10 | 15 |
+| Original 30 fragments | 11 | 11 | 25 | 25 |
+| Earlier 48 fact questions | 14 | 14 | 26 | 27 |
+| 12 supported questions | 7 | 7 | 9 | 9 |
+| 12 reversed questions | 8 | 8 | 10 | 10 |
+
+All previously successful first-page targets in these groups remained on page one. L991520 rose from absent to fifth and L162050 from 51st to 11th. On the separate set L141827 rose from absent to third and T191612 from 29th to third. The outdoor painting and smart meter excerpts show the remembered facts. The contractor excerpt is partial. The result for a late-payment penalty formerly at 138 disappeared from the returned 200. Its old preview matched only “owner”. Other below-page-one losses include 47th to 95th for utility charges and 26th to 54th for a waiting landlord. There is substantial room for improvement.
+
+The 282-question comparison includes the earlier 258 and 24 additional paraphrases. The familiar 26 retained their first-page decision IDs in order. The 20 adversarial questions retained their first decisions. The 24 new citation checks are separate. Both versions returned all 24 on page one and 23 first. T250115 remained second behind a decision citing it. The two paraphrase sets are small samples, and the cases were inspected during development. A blind review on new case families is needed to estimate how often judges see better results. For 43 of the 54 paraphrases the remembered decision still misses page one. The next investigation should separate wording with no shared concepts from cases where useful evidence is distributed across passages. Review relevance for competing decisions too.
+
+### Reproduce the additional sample
+
+The [transfer fixture](../apps/api/tests/fixtures/search-transfer-v1.json) uses four further single-document families per L/T and date stratum, excluding the earlier draw and families already seen on the first pages of the original independent suite. The questions were written from source passages and frozen before testing. The source anchors and citations are for evaluation only. The same local command accepts a second switch.
+
+```sh
+node apps/api/scripts/search-independent-benchmark.mjs "$LOCAL_PARTITION_PATHS" --transfer > "$TRANSFER_REPORT"
+```

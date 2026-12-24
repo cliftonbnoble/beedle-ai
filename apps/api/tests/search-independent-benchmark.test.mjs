@@ -24,3 +24,16 @@ test("independent search v1 keeps its source cases, evidence anchors and challen
   assert.equal(createHash("sha256").update(file).digest("hex"),
     "525b1e54d279675943f02e284d157833655f822a3cdb33e717ebda194881d393");
 });
+
+test("the transfer set freezes 24 other paraphrases and their source passages", () => {
+  const load = name => readFileSync(new URL("./fixtures/" + name + "-v1.json", import.meta.url));
+  const earlier = JSON.parse(load("search-independent"));
+  const file = load("search-transfer");
+  const data = JSON.parse(file);
+  assert.equal(data.length, 24);
+  assert.equal(new Set([...earlier, ...data].map(row => row.citation)).size, 54);
+  assert.equal(new Set([...earlier, ...data].map(row => row.paraphrase)).size, 54);
+  assert.ok(data.every(row => row.evidence.length && !row.paraphrase.toUpperCase().includes(row.citation)));
+  assert.equal(createHash("sha256").update(file).digest("hex"),
+    "19981cb861434e95e836167289c8ad4d1881e6f2a4b8fc575feb6ed754a7f76e");
+});

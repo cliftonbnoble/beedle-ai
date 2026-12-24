@@ -248,9 +248,30 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
     weight: ordered.reduce((sum, term) => sum + term.weight, 0)
   };
 }
-export type SentencePlan = ReturnType<typeof buildSentencePlan>;
+export type SentencePlan = ReturnType<typeof buildSentencePlan> & { recollection?: boolean };
 
 export type PassageFit = { score: number; hits: Hit[]; exact: number; related: number; complete: boolean; evidence?: EvidenceWindow };
+
+// For long recollections, give independent corroborating clues more
+// weight than repeats of a single rare term. A distinctive adjacent pair
+// also counts as evidence when the two words survive in the same order.
+export function recollectionBoost(plan: SentencePlan, fit: PassageFit) {
+  const matched = new Set<string>();
+  let previous: Hit | undefined;
+  let phrase = false;
+  for (const hit of fit.hits) {
+    if (!(fit.exact & (1 << hit.term))) continue;
+    const term = plan.terms[hit.term]!;
+    if (term.exact.some(t => matched.has(t))) continue;
+    if (previous && previous.end + 1 === hit.start) {
+      const prior = plan.terms[previous.term]!;
+      if (term.index === prior.index + 1 && Math.min(term.weight, prior.weight) >= Math.log(100)) phrase = true;
+    }
+    matched.add(term.word);
+    previous = hit;
+  }
+  return Math.max(0, matched.size - 2) + Number(phrase);
+}
 
 export function passageBoost(fit: PassageFit) {
   return SENTENCE_FIT_BOOST * fit.score + (fit.complete ? ALL_TERMS_BOOST : 0);
