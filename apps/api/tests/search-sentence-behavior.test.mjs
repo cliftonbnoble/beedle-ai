@@ -285,7 +285,7 @@ test("a negated phrasal verb stays together in the short excerpt when another ma
     "word ".repeat(48) + "courtyard inspection. " + "Later events. ".repeat(12);
   const { env } = await corpus(t, { incident: text, rule: "The courtyard must be free of bags." });
   const response = await search(env, { ...request(query), snippetMaxLength: 1200 });
-  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v8");
+  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v10");
   const first = response.results[0];
   assert.equal(first.documentId, "incident");
   assert.ok(response.results.some(r => r.documentId === "rule"));
@@ -945,7 +945,7 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v10");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v12");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
     const february = r.results.find(row => row.documentId === f.ids[8]);
     assert.match(february.matchedPassage.snippet, /February 24, the heater would not turn on/);
@@ -962,7 +962,8 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   }
 });
 
-const { selectWinterCandidates, winterHeatingPassage, winterHeatingSpan, heatingParagraph } =
+const { evidenceParagraphAnchor } = loadTs("src/services/search-snippets.ts");
+const { selectWinterCandidates, winterHeatingPassage, winterHeatingSpan } =
   loadTs("src/services/search-winter-heating.ts");
 
 test("winter discovery protects strict hits, deduplicates across lanes and keeps both limits", () => {
@@ -998,9 +999,9 @@ test("a multi-paragraph seasonal match keeps both snippet sizes and the jump on 
   const choices = new Map([[winner.chunkId, winner], [detail.chunkId, detail]]);
   const match = winterHeatingPassage(winner, new Set([detail.chunkId]), choices);
   assert.equal(match.row, detail);
-  assert.equal(heatingParagraph(detail, match.span), "facts-p5");
-  assert.equal(heatingParagraph({ ...detail, paragraphAnchorEnd: "facts-p4" }, match.span), undefined);
-  assert.equal(heatingParagraph({ ...detail, paragraphAnchorEnd: "law-p5" }, match.span), undefined);
+  assert.equal(evidenceParagraphAnchor(detail, match.span), "facts-p5");
+  assert.equal(evidenceParagraphAnchor({ ...detail, paragraphAnchorEnd: "facts-p4" }, match.span), undefined);
+  assert.equal(evidenceParagraphAnchor({ ...detail, paragraphAnchorEnd: "law-p5" }, match.span), undefined);
   const { full, short } = sentencePreview({ sentence, snippetMaxLength: 1200 }, match.row, match.span);
   for (const excerpt of [full, short]) assert.match(excerpt, /In January the heater stopped working/);
   assert.ok(short.length <= 270 && full.length <= 1200);
@@ -1564,6 +1565,7 @@ test("a denial can refer to its adjacent issue heading and must stop at a differ
     { sectionLabel: "Order" }, { chunkText: "Claim #6: Plumbing. " + reason }]) {
     assert.equal(contextualFit(query, texts, rows => Object.assign(rows[1], change)).evidence.finding, undefined);
   }
+  assert.equal(contextualFit(query, [heading, reason.replace("leaks", "garage leaks")]).evidence.finding, undefined);
   assert.equal(contextualFit(query, [heading, reason.replace("leaks", "outages")]).evidence.finding, undefined);
   assert.equal(contextualFit(query, [heading, reason.replace("leaks", "bedroom outages")]).evidence.finding, undefined);
   assert.equal(contextualFit(query, [heading, reason.replace("10.", "12.")]).evidence.finding, undefined);
@@ -1597,4 +1599,60 @@ test("a related water award is partial and the location needs corroboration", ()
   const plan = buildSentencePlan(sentenceSeeds(query), { passages: 50, counts: new Map([["based", 34], ["flooding", 10]]) });
   assert.ok(plan.terms.find(t => t.word === "floods").exact.includes("flooding"));
   assert.equal(passageFit(plan, "based on the evidence.").related, 0);
+});
+
+test("a contrary order and its reader link survive a paginated keyword search", async t => {
+  const {env} = await corpus(t, Object.fromEntries(["first","second"].map(id => [id, [
+    "The tenant requests moving expense reimbursement and seeks an award for moving expenses.",
+    "The tenant’s request for moving expense reimbursement is denied."
+  ]])));
+  const input = { ...request("tenant awarded moving expense reimbursement"), limit: 1 };
+  const first = await search(env, input);
+  assert.ok(first.nextCursor);
+  const next = await search(env, { ...input, cursor: first.nextCursor });
+  for (const page of [first, next]) {
+    const row = page.results[0];
+    assert.equal(row.judicialEvidence, "contrary");
+    assert.equal(row.citationAnchor, row.matchedPassage.citationAnchor);
+    assert.equal(row.paragraphAnchor, row.matchedPassage.paragraphAnchor);
+    assert.match(row.matchedPassage.snippet, /is denied/);
+    assert.ok(row.queryMatch.missing.includes("awarded"));
+  }
+  assert.notEqual(first.results[0].documentId, next.results[0].documentId);
+});
+
+test("long recollections can use later clues without giving repeated words extra credit", () => {
+  const { supplementalTerms } = loadTs("src/services/search-partitions.ts");
+  const { recollectionBoost } = loadTs("src/services/search-sentence.ts");
+  const query = "loud engine wind vibration metal canopy rattled overnight";
+  const plan = buildSentencePlan(sentenceSeeds(query), { passages: 10000, counts: new Map() });
+  assert.ok(!plan.discovery.some(term => term.word === "canopy"));
+  assert.match(supplementalTerms(plan, query), /"canopy"/);
+  const bonus = text => recollectionBoost(plan, passageFit(plan, text));
+  assert.equal(bonus("engine engine engine"), 0);
+  assert.equal(bonus("metal canopy"), 1);
+  assert.equal(bonus("canopy metal"), 0);
+  assert.equal(bonus("metal canopy rattled overnight"), 3);
+  for (const prefix of ["petition denied", "the tenant testified", "relief awarded", "landlord ordered to pay"]) {
+    const protectedQuery = prefix + " " + query;
+    const protectedPlan = buildSentencePlan(sentenceSeeds(protectedQuery), { passages: 10000, counts: new Map() });
+    assert.equal(supplementalTerms(protectedPlan, protectedQuery), "");
+  }
+});
+
+test("later words admit a decision beyond the four-word shortlist on a crowded shard", async t => {
+  const f = await createPartitionFixture({ passageFor: () => "Unrelated petition." });
+  t.after(() => f.close());
+  const distractors = Array.from({length: 46}, () => "An amber horn sounded.");
+  const [ids] = await addPartitionPassages(t, f, [[...distractors, "Metal canopy rattled overnight."]]);
+  const query = "amber horn turbine whistle metal canopy rattled overnight";
+  const result = await search(f.env, { ...request(query), limit: 12 });
+  const recovered = result.results.find(r => r.documentId === ids.at(-1));
+  assert.ok(recovered);
+  assert.match(recovered.snippet, /canopy rattled/i);
+  assert.ok(recovered.queryMatch.missing.includes("whistle"));
+  assert.equal(new Set(result.results.map(row => row.documentId)).size, result.results.length);
+  const quoted = await search(f.env, request('"amber horn" metal canopy rattled overnight'));
+  assert.ok(quoted.results.length);
+  assert.ok(!quoted.results.some(r => r.documentId === ids.at(-1)));
 });

@@ -1,7 +1,7 @@
 import { comparePassageOrder, compareRankedPassages } from "./search-passage-order";
 import { preferFinding, type Finding } from "./search-sentence-intent";
 import { linkRulingEvidence } from "./search-sentence-context";
-import { passageBoost, sentenceFit } from "./search-sentence";
+import { passageBoost, recollectionBoost, sentenceFit } from "./search-sentence";
 // Candidate assembly, ordering and decision presentation; no persistence.
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
 import { getQueryDerivedContext, isConclusionsLikeSectionLabel, isFindingsLikeSectionLabel, isSupportingFactSectionLabel, normalizeChunkTypeLabel, textContainsIssueSignal } from "./search-query-analysis";
@@ -925,7 +925,10 @@ export function orderDecisionFirst(
           const fit = sentenceFit(context, candidate.row)!;
           // Refine the final order and excerpt without changing which decisions
           // get admitted for evidence gathering, or the quoted search path.
-          const boost = (decisionLayerMap && fit.evidence?.boost) ?? passageBoost(fit);
+          let boost = (decisionLayerMap && fit.evidence?.boost) ?? passageBoost(fit);
+          if (decisionLayerMap && context.sentence.recollection && !fit.evidence?.finding) {
+            boost += recollectionBoost(context.sentence, fit);
+          }
           const finding = decisionLayerMap && fit.evidence?.finding;
           // Prefer a finding over a more literal request or allegation.
           // Another issue or period in the same case may still qualify.

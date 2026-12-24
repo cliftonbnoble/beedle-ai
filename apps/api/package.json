@@ -117,6 +117,7 @@
     "report:duplicate-cleanup-audit": "node ./scripts/duplicate-cleanup-audit.mjs",
     "report:document-metadata-anomalies": "node ./scripts/document-metadata-anomaly-audit.mjs",
     "report:repo-scripts": "node ./scripts/repo-script-inventory.mjs",
+    "benchmark:search": "node ./scripts/search-independent-benchmark.mjs",
     "report:repo-cleanup-plan": "node ./scripts/repo-report-cleanup-plan.mjs",
     "write:repo-report-cleanup": "REPO_REPORT_CLEANUP_APPLY=1 node ./scripts/repo-report-cleanup-plan.mjs",
     "write:duplicate-cleanup": "node ./scripts/duplicate-cleanup-write.mjs",

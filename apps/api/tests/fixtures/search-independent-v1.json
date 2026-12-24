@@ -1,0 +1,270 @@
+[
+  {
+    "citation": "L2K1130",
+    "evidence": [
+      "improvementdate_beguncost_allowedint-p1"
+    ],
+    "fragment": "roof cost square footage",
+    "paraphrase": "new roof charge split unevenly among three apartments based on size"
+  },
+  {
+    "citation": "L071529",
+    "evidence": [
+      "introduction-p1"
+    ],
+    "fragment": "lower back unit withdrawn",
+    "paraphrase": "owner dropped one downstairs rear apartment from the renovation request at the hearing"
+  },
+  {
+    "citation": "L070319",
+    "evidence": [
+      "introduction-p3"
+    ],
+    "fragment": "studio parking room count",
+    "paraphrase": "renter sent floor plan disputing three rooms for efficiency apartment with parking"
+  },
+  {
+    "citation": "L991520",
+    "evidence": [
+      "conclusions_of_law-p8",
+      "1_petition_l991520_is_granted-p1"
+    ],
+    "fragment": "hidden conditions construction delay",
+    "paraphrase": "owner needed extra time when contractor ran into invisible problems and resident had to stay out longer",
+    "supported": "landlord granted extension after hidden conditions delayed work",
+    "reversed": "landlord denied extension after hidden conditions delayed work"
+  },
+  {
+    "citation": "L061015",
+    "evidence": [
+      "findings_of_fact-p16"
+    ],
+    "fragment": "laundry health club energy surveys",
+    "paraphrase": "landlord used a consultant to estimate power for washing machines and the gym"
+  },
+  {
+    "citation": "L181209",
+    "evidence": [
+      "table_1-p1"
+    ],
+    "fragment": "cement patio rear yard",
+    "paraphrase": "three apartments charged for replacing the backyard concrete terrace over twenty years"
+  },
+  {
+    "citation": "L121720",
+    "evidence": [
+      "order-p1"
+    ],
+    "fragment": "original occupant permanent residence",
+    "paraphrase": "owner lost petition because the person who moved in originally still lived there",
+    "supported": "petition denied because original tenant still permanently resided in unit",
+    "reversed": "petition granted because original tenant no longer resided in unit"
+  },
+  {
+    "citation": "L162180",
+    "evidence": [
+      "findings_of_fact-p11"
+    ],
+    "fragment": "hallway painting wiring trench",
+    "paraphrase": "part of the paint bill really paid for opening corridors to run electrical cable"
+  },
+  {
+    "citation": "L162050",
+    "evidence": [
+      "findings_of_fact-p13"
+    ],
+    "fragment": "leaking rear thermal windows",
+    "paraphrase": "manager said two old windows at the back leaked and were replaced by insulated vinyl ones"
+  },
+  {
+    "citation": "L121236",
+    "evidence": [
+      "order-p1"
+    ],
+    "fragment": "subtenant tenant in occupancy",
+    "paraphrase": "landlord lost even though the original renter was gone because a subletter remained",
+    "supported": "tenant not in occupancy but subtenant in occupancy",
+    "reversed": "subtenant not in occupancy but tenant in occupancy"
+  },
+  {
+    "citation": "L200115",
+    "evidence": [
+      "findings_of_fact-p5"
+    ],
+    "fragment": "soft story contractor coowner",
+    "paraphrase": "one of the owners had a license to do the required earthquake strengthening"
+  },
+  {
+    "citation": "L181005",
+    "evidence": [
+      "conclusions_of_law-p12"
+    ],
+    "fragment": "painting window caulking",
+    "paraphrase": "facade paint allowed but sealing windows treated as everyday upkeep",
+    "supported": "exterior painting certified and window caulking not certified",
+    "reversed": "window caulking certified and exterior painting not certified"
+  },
+  {
+    "citation": "L230536",
+    "evidence": [
+      "1_rules_and_regulations_section_12_15_e_1_provides_that-p9"
+    ],
+    "fragment": "seismic extension missing permits",
+    "paraphrase": "owners unable to get more time for quake work because permit paperwork was missing",
+    "supported": "extension of time denied for failure to obtain necessary permits",
+    "reversed": "extension of time granted despite failure to obtain necessary permits"
+  },
+  {
+    "citation": "L181487",
+    "evidence": [
+      "findings_of_fact-p20"
+    ],
+    "fragment": "back stairs dry rot rails",
+    "paraphrase": "contractor found railing damage and residents were asked to avoid rear steps"
+  },
+  {
+    "citation": "L210223",
+    "evidence": [
+      "findings_of_fact-p10"
+    ],
+    "fragment": "seismic completion occupancy certificate",
+    "paraphrase": "owner testified that unit A was affected by earthquake work signed off in October 2019"
+  },
+  {
+    "citation": "T090363",
+    "evidence": [
+      "findings_of_fact-p37"
+    ],
+    "fragment": "landlord unemployed running red",
+    "paraphrase": "owner testified she lived off savings and needed the extra rent to cover building bills"
+  },
+  {
+    "citation": "T061263",
+    "evidence": [
+      "conclusions_of_law-p11"
+    ],
+    "fragment": "PG&E charges twenty dollars",
+    "paraphrase": "tenants recovered power bills above the monthly amount in their leases",
+    "supported": "landlord liable to tenants for excess utility charges",
+    "reversed": "tenants liable to landlord for excess utility charges"
+  },
+  {
+    "citation": "T080055",
+    "evidence": [
+      "conclusions_of_law-p24"
+    ],
+    "fragment": "1997 banked increase void",
+    "paraphrase": "a March rent hike was thrown out because saved increases and the yearly allowance were too small"
+  },
+  {
+    "citation": "T021934",
+    "evidence": [
+      "conclusions_of_law-p11"
+    ],
+    "fragment": "January 2002 rent 950",
+    "paraphrase": "monthly payment raised from nine hundred by fifty dollars exceeded the annual limit",
+    "supported": "January 2002 rent increase from 900 to 950 null and void",
+    "reversed": "January 2002 rent increase from 900 to 950 upheld"
+  },
+  {
+    "citation": "T081734",
+    "evidence": [
+      "introduction-p3",
+      "order-p1"
+    ],
+    "fragment": "February mediation nonappearance",
+    "paraphrase": "tenants missed morning mediation while owner arrived and the case was dismissed for good",
+    "supported": "tenants failed to appear at mediation and landlord appeared",
+    "reversed": "landlord failed to appear at mediation and tenants appeared"
+  },
+  {
+    "citation": "T110578",
+    "evidence": [
+      "4_california_civil_code_sections_1954_53_d_2_and_3_and_provide-p7"
+    ],
+    "fragment": "direct tenancy Costa Hawkins",
+    "paraphrase": "previous property owners created a direct rental relationship before market rent notice"
+  },
+  {
+    "citation": "T122016",
+    "evidence": [
+      "introduction-p3",
+      "order-p1"
+    ],
+    "fragment": "mediation voicemail March 2013",
+    "paraphrase": "neither renter nor representative attended even though staff called and left messages"
+  },
+  {
+    "citation": "T170818",
+    "evidence": [
+      "1_petition_t170818_as_amended_is_granted_in_part_and_denied_in_part-p1"
+    ],
+    "fragment": "water revenue bond deferral",
+    "paraphrase": "tenant only got hardship relief for the water charge through the end of June",
+    "supported": "water revenue bond hardship deferred through June and denied as of July",
+    "reversed": "water revenue bond hardship denied through June and deferred as of July"
+  },
+  {
+    "citation": "T101401",
+    "evidence": [
+      "2_section_12_20_of_the_rules_and_regulations_provides_as_follows-p3"
+    ],
+    "fragment": "late fee grace period",
+    "paraphrase": "owner raised the overdue penalty fivefold and cut payment grace from three days to one"
+  },
+  {
+    "citation": "T141591",
+    "evidence": [
+      "conclusions_of_law-p15"
+    ],
+    "fragment": "July 2013 banked increase",
+    "paraphrase": "owner tried to raise monthly rent by three hundred dollars more than accumulated allowances supported",
+    "supported": "July 2013 rent increase of 300 null and void",
+    "reversed": "July 2013 rent increase of 300 lawful and valid"
+  },
+  {
+    "citation": "T231131",
+    "evidence": [
+      "conclusions_of_law-p18",
+      "conclusions_of_law-p19"
+    ],
+    "fragment": "hardship assets retirement accounts",
+    "paraphrase": "financial assistance refused despite savings below the asset cap because rent was under a third of household earnings",
+    "supported": "hardship relief denied because rent less than 33 percent of income",
+    "reversed": "hardship relief granted because rent less than 33 percent of income"
+  },
+  {
+    "citation": "T200993",
+    "evidence": [
+      "findings_of_fact-p34"
+    ],
+    "fragment": "subtenant utilities verbal agreement",
+    "paraphrase": "roommate said part of the monthly payment was for bills with nothing in writing"
+  },
+  {
+    "citation": "T190560",
+    "evidence": [
+      "conclusions_of_law-p11"
+    ],
+    "fragment": "hardship deferral June 2019",
+    "paraphrase": "tenant qualified to postpone a renovation surcharge starting in summer 2019",
+    "supported": "capital improvement hardship deferral granted beginning June 2019",
+    "reversed": "capital improvement hardship deferral denied beginning June 2019"
+  },
+  {
+    "citation": "T191803",
+    "evidence": [
+      "conclusions_of_law-p35"
+    ],
+    "fragment": "banked increase anniversary June",
+    "paraphrase": "owner still had unused annual adjustments left when anniversary changed to June"
+  },
+  {
+    "citation": "T221445",
+    "evidence": [
+      "conclusions_of_law-p34"
+    ],
+    "fragment": "excess increase good faith",
+    "paraphrase": "landlord exceeded the permitted yearly percentage and the judge found it was not an honest mistake"
+  }
+]

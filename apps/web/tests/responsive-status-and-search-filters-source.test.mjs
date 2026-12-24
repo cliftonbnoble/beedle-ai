@@ -76,7 +76,8 @@ test("search results are compact rows whose short preview expands in place", asy
   // The row leads with the decision, not with a relevance meter or an internal identifier; the match
   // percentage is a small note in the footer, after the preview.
   assert.doesNotMatch(src, /Best score|scoreRatio|formatScore|Lead decision/);
-  assert.match(src, /const match = matchPercent\(group\.top\.score, bestScore\);/);
+  assert.match(src, /<JudicialEvidence kind=\{group\.top\.judicialEvidence\}/);
+  assert.match(src, /const match = group\.top\.judicialEvidence \? null : matchPercent\(group\.top\.score, bestScore\);/);
   assert.match(src, /const bestScore = useMemo\(\(\) => bestDecisionScore\(groupedByDecision\), \[groupedByDecision\]\);/);
   assert.ok(src.indexOf('className="search-result-card__footer"') > src.indexOf('className="search-result-card__body"'));
   assert.match(src, /<span className="search-result-card__match" title="Compared with the best match in this search">\s*\{match\}% match\s*<\/span>/);

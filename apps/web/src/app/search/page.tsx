@@ -19,6 +19,7 @@ import { bestDecisionScore, matchPercent } from "./match-percent";
 import { passageSectionLabel } from "./ui-helpers";
 import { repairDisplayText } from "./text-cleanup";
 import { locateFirstHighlight, renderHighlightedSearchText } from "./highlighting";
+import { JudicialEvidence } from "./judicial-evidence";
 import { buildPreviewExcerpt } from "./preview-excerpt";
 
 const SEARCH_PREVIEW_MAX_LENGTH = 1200;
@@ -267,7 +268,7 @@ const SearchResultRow = memo(function SearchResultRow({
   const showFull = expanded || !canExpand;
   const titleId = `result-title-${group.documentId}`;
   const previewId = `result-preview-${group.documentId}`;
-  const match = matchPercent(group.top.score, bestScore);
+  const match = group.top.judicialEvidence ? null : matchPercent(group.top.score, bestScore);
 
   return (
     <article
@@ -315,6 +316,7 @@ const SearchResultRow = memo(function SearchResultRow({
         </a>
       </div>
       <div id={previewId} className="search-result-card__body">
+        <JudicialEvidence kind={group.top.judicialEvidence} />
         <p className="search-excerpt-box__text">
           <span className="search-excerpt-box__eyebrow">{sectionLabel}</span>
           {showFull
