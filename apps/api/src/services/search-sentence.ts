@@ -8,7 +8,7 @@ export const SENTENCE_FIT_BOOST = 2;
 // A directly supported passage wins a close race against a partial topic match.
 export const ALL_TERMS_BOOST = 0.25;
 export type Vocabulary = { passages: number; counts: Map<string, number> };
-type Seed = EvidenceHints & { afterAnd?: boolean; derived?: string[]; compound?: string[]; word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
+type Seed = EvidenceHints & { guardCoverage?: boolean; afterAnd?: boolean; derived?: string[]; compound?: string[]; word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
 const bedBug = /(?<![a-z0-9_-])bed[ -]?bugs?(?![a-z0-9_-])/gi;
 const joinedBedBugForms = ["bedbug", "bedbugs"];
 const bedBugForms = [...joinedBedBugForms, "bed bug", "bed bugs", "bed-bug", "bed-bugs"];
@@ -64,6 +64,12 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
   }
   // Keep broad matches when several different durations are requested.
   const duration = durations.length === 1 ? durations[0] : undefined;
+  // Two coordinated actions may share a subject. Also protect durations
+  // that cannot be reduced to a single number for the usual window check.
+  const firstPast = tokens.findIndex(word => /[a-z]{3}ed$/.test(word));
+  const guardCoverage = (firstPast >= 0 && tokens.some((token, i) => i > firstPast
+    && /^(?:and|or)$/.test(token) && /[a-z]{3}ed$/.test(tokens[i + 1] ?? "")))
+    || /\b(?:few|several|many|multiple) (?:hours|days|weeks|months|years)\b/.test(normalized);
   return words.slice(0, 32).map(word => {
     // “Moved out” and “moved in” describe opposite events. A particle
     // can qualify a verb without becoming an independent search term.
@@ -73,6 +79,7 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
     // An occurrence of "issued" is not a match for "issues".
     const forms = /ues$/.test(word) ? [word, word.slice(0, -1)] : regularSearchForms(word);
     const seed: Seed = { word, forms, derived: mixed ? [] : derivedForms(word) };
+    if (guardCoverage) seed.guardCoverage = true;
     if (conjunction > 0 && at > conjunction) seed.afterAnd = true;
     if (compound && (word === "bed" || word === "bugs")) seed.compound = tokenize(compound);
     const previous = tokens[at - 1] ?? "";
@@ -184,6 +191,7 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
   return {
     terms: ordered,
     anchors,
+    guardCoverage: seeds.some(seed => seed.guardCoverage),
     paired: ordered.filter(term => term.afterAnd).length >= 2 && ordered.filter(term => !term.afterAnd).length >= 2,
     // Only a loss of use or access warrants looking for nearby restrictions.
     // Unrelated adjectives (e.g. "unreasonable") and double negatives do not.

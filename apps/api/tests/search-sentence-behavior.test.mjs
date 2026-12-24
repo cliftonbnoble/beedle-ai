@@ -9,7 +9,7 @@ const { search, searchDebug } = loadTs("src/services/search.ts");
 const { browseSearch } = loadTs("src/services/search-browse.ts");
 const { buildDocumentTextArtifactStatements } = loadTs("src/services/ingest.ts");
 const { prepareSentencePlan } = loadTs("src/services/search-fts.ts");
-const { buildSentencePlan, passageFit, sentenceSeeds } = loadTs("src/services/search-sentence.ts");
+const { buildSentencePlan, passageBoost, passageFit, sentenceSeeds } = loadTs("src/services/search-sentence.ts");
 const { buildQueryDerivedContext } = loadTs("src/services/search-query-analysis.ts");
 const { STOPWORD_TOKENS } = loadTs("src/services/search-text.ts");
 const { regularSearchForms, SHORT_SEARCH_DOMAIN_TOKENS } = loadTs("../../packages/shared/src/index.ts");
@@ -1201,4 +1201,17 @@ test("identical dated evidence yields to a close alternative and keeps both sour
   const ids = opts => mergePartitionSearchResults(snapshots, undefined, opts).map(x => x.documentId);
   assert.deepEqual(ids({ passageTexts }), ["a", "c", "d", "b"]);
   assert.deepEqual(ids({}), ["a", "b", "c", "d"]);
+});
+
+test("unrelated sentences do not earn extra coverage for coordinated actions or approximate durations", () => {
+  for (const [query, first, second] of [
+    ["resident removed screens and denied entry", "screens", "entry"],
+    ["courtyard unusable for several weeks", "courtyard", "weeks"]
+  ]) {
+    const plan = buildSentencePlan(sentenceSeeds(query));
+    const scattered = passageFit(plan, first + ". " + second);
+    assert.equal(scattered.hits.length, 2);
+    assert.equal(scattered.evidence.boost, passageBoost(scattered) * 0.6);
+    assert.ok(passageFit(plan, query).evidence.boost > scattered.evidence.boost);
+  }
 });

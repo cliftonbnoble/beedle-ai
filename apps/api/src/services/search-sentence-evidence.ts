@@ -336,7 +336,7 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
   // two phrases and a specific term from each appears in this passage.
   // Raw word counts must not override actor, direction or duration evidence.
   const directional = plan.terms.some(term => term.qualifier === "in" || term.qualifier === "out");
-  if (!plan.actions.length && !plan.negated && !plan.duration && !directional) {
+  if (!plan.guardCoverage && !plan.actions.length && !plan.negated && !plan.duration && !directional) {
     let coverage = 0, specific = 0, sides = 0;
     for (const [i, term] of plan.terms.entries()) {
       if (!((fit.exact | fit.related) & (1 << i))) continue;
