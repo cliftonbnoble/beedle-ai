@@ -1,0 +1,128 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { loadTs } from "./helpers/load-ts.mjs";
+
+const { buildSentencePlan, sentenceSeeds } = loadTs("src/services/search-sentence.ts");
+const { judicialPassage } = loadTs("src/services/search-judicial-evidence.ts");
+const { sentencePreview, evidenceParagraphAnchor } = loadTs("src/services/search-snippets.ts");
+
+function review(query, lead, ruling, options = {}) {
+  const context = { query, sentence: buildSentencePlan(sentenceSeeds(query)), snippetMaxLength: 1200,
+    requiredPhrases: options.quoted ? [/exact/] : undefined };
+  const original = { documentId: "case", fileType: "decision_docx", documentRevision: 3, retrievalRevision: 2,
+    chunkId: "facts", sectionLabel: "Findings of Fact", chunkText: lead };
+  const other = { ...original, chunkId: "outcome", sectionLabel: "Conclusions of Law", chunkText: ruling,
+    paragraphAnchor: "law-p7", paragraphAnchorEnd: "law-p8", ...options.change };
+  const selected = judicialPassage(context, original, [{ row: original }, { row: other }]);
+  const row = selected?.row ?? original;
+  return { notice: selected?.notice, id: row.chunkId,
+    short: sentencePreview(context, row, selected?.span)?.short,
+    paragraph: selected?.span && evidenceParagraphAnchor(row, selected.span) };
+}
+
+const query = "tenant awarded moving expense reimbursement";
+const request = "The tenant requests moving expense reimbursement.";
+const denial = "The tenant’s request for moving expense reimbursement is denied.";
+
+test("an unsuccessful demand remains discoverable with the deciding paragraph visible", () => {
+  const selected = review(query, request, "The record includes receipts. ".repeat(28) + "\n\n" + denial);
+  assert.equal(selected.id, "outcome");
+  assert.equal(selected.notice, "contrary");
+  assert.match(selected.short, /expense reimbursement is denied/);
+  assert.equal(selected.paragraph, "law-p8");
+  const supported = review("tenant denied moving expense reimbursement", request, denial);
+  assert.equal(supported.id, "outcome");
+  assert.equal(supported.notice, undefined);
+});
+
+test("a split order shows both clauses together, including the adverse part", () => {
+  const order = "The petition is granted as to the storage locker and denied as to the bicycle rack.";
+  const result = review("storage locker denied while bicycle rack granted",
+    "The tenant testified that the bicycle rack and storage locker were removed.",
+    "The parties exchanged correspondence. ".repeat(16) + order + " Further details follow.".repeat(22),
+    { change: { sectionLabel: "ORDER" } });
+  assert.equal(result.notice, "mixed");
+  assert.ok(result.short.includes(order));
+});
+
+test("a different applicant is visible and a mere request cannot establish a grant", () => {
+  const other = review("landlord granted relocation assistance", "The landlord requests relocation assistance.",
+    "The tenant’s application for relocation assistance is granted.");
+  assert.equal(other.notice, "party");
+  assert.match(other.short, /tenant’s application/);
+  assert.equal(review(query, request, "No evidence of payment was provided.").notice, "request");
+});
+
+test("reported statements, hypothetical rulings and vacated orders cannot displace the lead", () => {
+  for (const sentence of [
+    "The witness testified that moving expense reimbursement was granted.",
+    "If moving expense reimbursement is denied, a refund may be available.",
+    "Moving expense reimbursement is granted if the tenant applies in time.",
+    "The moving expense reimbursement was granted but later vacated on appeal.",
+    "The tenant contends that moving expense reimbursement was granted.",
+    "Moving expense reimbursement may be granted in some circumstances. Such is not the case here.",
+    "The tenant seeks moving expense reimbursement. The storage charge is denied.",
+    "Moving expense reimbursement is granted in part and denied in part."
+  ]) assert.equal(review(query, request, sentence).id, "facts", sentence);
+  assert.equal(review(query, request, denial, { change: { sectionLabel: "Testimony" } }).notice, "request");
+  assert.equal(review(query, "A witness testified about moving expenses.", "").notice, "reported");
+});
+
+test("different locations, unrelated rulings, stale text and other decisions stay separate", () => {
+  const q = "awarded compensation for kitchen wall damage";
+  const lead = "The tenant requests compensation for kitchen wall damage.";
+  assert.equal(review(q, lead, "Compensation for garage wall damage is denied.").id, "facts");
+  for (const change of [{ documentId: "other" }, { documentRevision: 2 }, { retrievalRevision: 1 }]) {
+    assert.equal(review(query, request, denial, { change }).id, "facts");
+  }
+});
+
+test("quoted search, testimony questions, factual denials and appeal questions retain the original passage", () => {
+  for (const q of ["tenant testified moving expense reimbursement was granted", "tenant denied access to moving truck",
+    "moving expense reimbursement granted on appeal", "unlawful detainer after moving expenses"]) {
+    assert.equal(review(q, request, denial).notice, undefined);
+    assert.equal(review(q, request, denial).id, "facts");
+  }
+  assert.equal(review(query, request, denial, { quoted: true }).id, "facts");
+});
+
+test("a failure of proof is visible without relabeling a failed defense as a denial", () => {
+  const row = review(query, request,
+    "The judge finds that the landlord failed to prove the moving expense defense.");
+  assert.equal(row.notice, "proof");
+  assert.match(row.short, /landlord failed to prove/);
+});
+
+test("other periods and other remedies do not establish the requested outcome", () => {
+  const earlier = review("moving expense reimbursement awarded in 2024", request,
+    "The request for moving expense reimbursement in 2017 was denied.");
+  assert.equal(earlier.id, "facts");
+  const unrelated = review("tenant awarded repair delay compensation",
+    "The tenant requested repair delay compensation.", "The repair delay costs were not certified.");
+  assert.equal(unrelated.id, "facts");
+  assert.equal(review("kitchen power outage reimbursement granted", "The tenant seeks relief for an outage.",
+    "The judge finds that the tenant failed to prove an elevator outage.").id, "facts");
+});
+
+test("access to a service can be denied without an adverse ruling on the petition", () => {
+  assert.equal(review("owner denied tenant hallway access", "The tenant said the owner denied access.",
+    "The petition for hallway repairs was granted.").id, "facts");
+});
+
+test("a ruling on another payment or month cannot displace the remembered amount", () => {
+  const q = "relocation allowance of 500 granted in October 2022";
+  const lead = "The tenant requested a relocation allowance of $500 in October 2022.";
+  const ruling = "The relocation allowance of $500.00 is denied for October 2022.";
+  assert.equal(review(q, lead, ruling).notice, "contrary");
+  for (const other of [ruling.replace("500", "1,500"), ruling.replace("October", "August"),
+    ruling.replace("500.00", "500.75"), ruling.replace("500.00", "5000")]) {
+    assert.equal(review(q, lead, other).id, "facts");
+  }
+});
+
+test("a ruling on just one side of a split request cannot replace a two-part account", () => {
+  const lead = "The tenant asked for the storage fee and bicycle rental.";
+  const result = review("storage fee granted and bicycle rental denied", lead, "The storage fee is denied.");
+  assert.equal(result.id, "facts");
+  assert.equal(result.notice, "unconfirmed");
+});

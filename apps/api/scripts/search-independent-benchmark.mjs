@@ -42,16 +42,29 @@ function adapter(db) {
 
 function localEnvironment(dbs) {
   const env = { VECTOR_LIFECYCLE_READY: "false", VECTOR_FILTERS_READY: "false" };
+  const targets = new Map(suite.map(row => [row.citation, row.evidence]));
+  const found = new Set();
   let documents = 0, passages = 0;
   const partitions = dbs.map((db, index) => {
     const binding = corpusPartitionBinding(index);
     env[binding] = adapter(db);
-    const count = db.prepare("SELECT count(*) n FROM documents").get().n;
+    const docs = db.prepare("SELECT id, citation FROM documents").all();
+    const count = docs.length;
+    const anchors = db.prepare("SELECT citation_anchor FROM search_phrase_content WHERE active=1 AND document_id=?");
+    for (const { id, citation } of docs) {
+      assert.equal(parseInt(sha256(id).slice(0, 8), 16) % 32, index, "Check partition ordering");
+      if (!targets.has(citation)) continue;
+      assert(!found.has(citation), "Ambiguous reference citation");
+      found.add(citation);
+      const active = new Set(anchors.all(id).map(row => row.citation_anchor));
+      assert(targets.get(citation).every(key => active.has(citation + "#" + key)), "Missing reference passage");
+    }
     documents += count;
     passages += db.prepare("SELECT count(*) n FROM search_chunks_fts_docsize").get().n;
     const { revision } = db.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get();
     return { index, binding, revision, documents: count, publishedDocuments: count };
   });
+  assert.equal(found.size, targets.size, "Missing reference decision");
   assert.deepEqual([documents, passages], [14031, 466210], "Use the complete v1 reference corpus");
   // Synthetic test manifest only, without hosted identifiers, bindings or secrets.
   env.CORPUS_PARTITIONS_JSON = JSON.stringify({
@@ -91,6 +104,8 @@ async function run({ files, work }) {
       const first = results[0];
       rows.push({ index, type, target: citation, rank: location < 0 ? null : location + 1,
         referencePassage: !!hit && anchors.includes(hit.citationAnchor),
+        targetPassage: hit?.citationAnchor ?? null, targetNotice: hit?.judicialEvidence ?? null,
+        resultHash: sha256(JSON.stringify(results.map(r => r.documentId))),
         first: first?.citationAnchor ?? null, evidence: first?.judicialEvidence ?? null,
         pageHash: sha256(JSON.stringify(results.slice(0, 12).map(r => [r.documentId, r.citationAnchor]))),
         excerptHash: sha256(first?.matchedPassage?.snippet ?? first?.snippet ?? ""),

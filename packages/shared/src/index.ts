@@ -200,6 +200,7 @@ export const searchResultSchema = z.object({
   chunkType: z.string().default(""),
   retrievalReason: z.array(z.string()).default([]),
   matchedPassage: searchResultPassageSchema.optional(),
+  judicialEvidence: z.enum(["contrary", "mixed", "party", "direction", "proof", "reported", "request", "unconfirmed"]).optional(),
   queryMatch: z.object({
     matched: z.array(z.string()).max(8),
     viaSynonym: z.array(z.string()).max(8),

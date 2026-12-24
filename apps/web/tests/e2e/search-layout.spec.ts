@@ -20,7 +20,7 @@ async function audit(page: Page) {
 }
 
 /** Answers every ranked search with `count` decisions that each carry the long synthetic preview. */
-async function longPreviews(page: Page, count: number) {
+async function longPreviews(page: Page, count: number, caution = false) {
   let template: Record<string, unknown> | undefined;
   await page.route(api + '/search', async route => {
     if (route.request().method() !== 'POST') return route.continue();
@@ -30,6 +30,7 @@ async function longPreviews(page: Page, count: number) {
     if (!template) throw new Error('The seeded search returned no decision to build the layout fixture from');
     const results = Array.from({ length: count }, (_, index) => ({
       ...template,
+      ...(caution && index === 0 ? { judicialEvidence: 'contrary' } : {}),
       documentId: index === 0 ? template!.documentId : 'doc_layout_' + index,
       chunkId: String(template!.chunkId) + '_' + index,
       title: index === 0 ? template!.title : 'Layout decision ' + index,
@@ -44,6 +45,27 @@ async function longPreviews(page: Page, count: number) {
 test.beforeEach(async ({ context, request }) => {
   await context.route('**/*', route => ['127.0.0.1', 'localhost'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
   expect((await (await request.get(api + '/__test/seeded')).json()).fixture).toBe('beedle-hermetic-v1');
+});
+
+test('the outcome warning stays visible as the reader expands the passage', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await longPreviews(page, 2, true);
+  await page.goto('/search');
+  await searchBox(page).fill('repair notice');
+  await searchButton(page).click();
+  const cards = page.locator('.search-result-card');
+  await expect(cards).toHaveCount(2);
+  const lead = cards.first();
+  const notice = lead.getByText(/Check the outcome/);
+  await expect(notice).toBeVisible();
+  await expect(lead.locator('.search-result-card__match')).toHaveCount(0);
+  await expect(cards.nth(1).locator('.search-result-card__match')).toHaveText('90% relative match');
+  await lead.getByRole('button', { name: 'Show full preview', exact: true }).click();
+  await expect(lead).toContainText(CLOSING);
+  await expect(notice).toBeVisible();
+  await expect(lead.getByRole('link', { name: /Open Decision/ })).toHaveAttribute('href', /decision/);
+  expect(await lead.evaluate(card => card.scrollWidth <= card.clientWidth)).toBe(true);
+  await audit(page);
 });
 
 test('filters sit beside the results, and a short preview expands in place', async ({ page }) => {

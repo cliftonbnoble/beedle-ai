@@ -25,6 +25,9 @@ function linkHeading(context: SearchContext, prior: ChunkRow, row: ChunkRow, tex
   const rationale = text.slice(0, at.index);
   // The heading identifies the place. The reasons must repeat the issue
   // and refer back to this item, without switching to another disposition.
+  // A location in the reasons takes precedence over an inherited heading.
+  if (request.places.length && servicePlace.test(rationale) &&
+      !request.places.every(i => direct(plan, i, rationale))) return;
   const paragraph = /^ (\d+)\. /.exec(before.slice(title.length));
   if (paragraph && !text.startsWith(String(Number(paragraph[1]) + 1) + ". ")) return;
   if (/\s\d{1,3}\. /.test(rationale) ||

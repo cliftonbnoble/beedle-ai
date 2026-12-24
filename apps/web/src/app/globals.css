@@ -2478,6 +2478,16 @@ mark {
   overflow-wrap: anywhere;
 }
 
+.search-result-card__evidence {
+  margin: 0;
+  padding-left: 0.65rem;
+  border-left: 3px solid var(--accent-ink);
+  color: var(--foreground);
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
 .search-result-card__missing {
   margin: 0;
   font-size: 0.82rem;

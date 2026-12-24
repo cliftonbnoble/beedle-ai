@@ -1,7 +1,8 @@
-import { heatingParagraph, winterHeatingAdjustment, winterHeatingPassage } from './search-winter-heating';
+import { winterHeatingAdjustment, winterHeatingPassage } from './search-winter-heating';
 // Budgeted retrieval orchestration; delegates policy, I/O, ranking and presentation to typed boundaries.
 import { compareRankedPassages } from "./search-passage-order";
-import { sentencePreview } from "./search-snippets";
+import { judicialPassage } from "./search-judicial-evidence";
+import { evidenceParagraphAnchor, sentencePreview } from "./search-snippets";
 import { expandBedBugSpelling, type SentencePlan } from "./search-sentence";
 import { searchSessionPolicy } from "./search-sessions";
 import { indexedLexicalSearch } from "./search-indexed-lexical";
@@ -1813,14 +1814,18 @@ export async function runSearchInternal(
     // Resolve the seasonal passage before scoring its evidence. Authority layers stay independent.
     const matched = internalOptions?.seasonalEvidence?.get(row.documentId);
     const evidence = matched && winterHeatingPassage(row, matched, decisionScopeMerged);
-    const display = evidence?.row ?? row;
-    const preview = sentencePreview(context, display, evidence?.span);
+    const judicial = !evidence && !internalOptions?.assistantTopic
+      ? judicialPassage(context, row, decisionFirstByDecision.get(row.documentId) ?? []) : undefined;
+    const display = evidence?.row ?? judicial?.row ?? row;
+    const focus = evidence?.span ?? judicial?.span;
+    const preview = sentencePreview(context, display, focus);
     // Use the source passage before display truncation. Never serialize
     // this request-local comparison key into the result or session.
     if (preview && internalOptions?.passageTexts && !internalOptions.passageTexts.has(row.documentId)) {
-      internalOptions.passageTexts.set(row.documentId, normalize(display.chunkText));
+      // The evidence preview should not change duplicate handling or ordering.
+      internalOptions.passageTexts.set(row.documentId, normalize((evidence?.row ?? row).chunkText));
     }
-    const evidenceParagraph = evidence && heatingParagraph(display, evidence.span);
+    const evidenceParagraph = focus && evidenceParagraphAnchor(display, focus);
     const displayScore = display === row ? diagnostics :
       preScoredByChunkId.get(display.chunkId) ?? scoreRow(display, vectorScores.get(display.chunkId) ?? 0, context);
     const matchedPassage = toSearchResultPassage({ row: display, diagnostics: displayScore }, context);
@@ -1853,6 +1858,7 @@ export async function runSearchInternal(
       matchedPassage,
       ...(evidenceParagraph ? { evidenceParagraph } : {}),
       ...(preview ? { queryMatch: preview.match } : {}),
+      ...(preview && judicial?.notice ? { judicialEvidence: judicial.notice } : {}),
       ...layers,
       score: (documentScore ?? diagnostics.rerankScore) + (internalOptions?.seasonalEvidence ? winterHeatingAdjustment(display.chunkText) : 0),
       lexicalScore: diagnostics.lexicalScore,

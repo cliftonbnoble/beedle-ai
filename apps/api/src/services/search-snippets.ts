@@ -512,6 +512,24 @@ export function toSearchResultPassage(
   };
 }
 
+// The indexed citation identifies the whole chunk. Supply a narrower reader
+// fragment only when its paragraph boundaries agree with the stored range.
+export function evidenceParagraphAnchor(row: ChunkRow, span: { start: number; end: number }) {
+  const start = /^(.+)-p(\d+)$/.exec(row.paragraphAnchor);
+  const end = /^(.+)-p(\d+)$/.exec(row.paragraphAnchorEnd ?? '');
+  if (!start || !end || start[1] !== end[1] || start[2] === end[2]) return;
+  const first = Number(start[2]), last = Number(end[2]);
+  const paragraphs = row.chunkText.split(/\n{2,}/).map(p => p.replace(/\s+/g, ' ').trim().normalize('NFC')).filter(Boolean);
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last-first+1 !== paragraphs.length) return;
+  let offset = 0;
+  for (const [index, text] of paragraphs.entries()) {
+    if (span.start >= offset && span.end <= offset + text.length) {
+      return index ? start[1] + '-p' + (first + index) : undefined;
+    }
+    offset += text.length + 1;
+  }
+}
+
 // The list uses a short excerpt even when it requests a 1,200 character
 // preview. Window both lengths around the same evidence in the original text.
 function windowAroundHits(text: string, hits: PassageFit["hits"], limit: number): string {
