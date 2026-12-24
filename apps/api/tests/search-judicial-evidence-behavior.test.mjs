@@ -126,3 +126,63 @@ test("a ruling on just one side of a split request cannot replace a two-part acc
   assert.equal(result.id, "facts");
   assert.equal(result.notice, "unconfirmed");
 });
+
+function reviewLead(query, text, label = "Conclusions of Law") {
+  const context = { query, sentence: buildSentencePlan(sentenceSeeds(query)), snippetMaxLength: 1200 };
+  const row = { documentId: "decision", fileType: "decision_docx", documentRevision: 1,
+    retrievalRevision: 1, chunkId: "lead", sectionLabel: label, chunkText: text };
+  const result = judicialPassage(context, row, [{ row }]);
+  if (result) assert.equal(result.row, row);
+  return { notice: result?.notice, short: sentencePreview(context, row, result?.span)?.short };
+}
+
+test("liability follows the parties named in the finding, including plurals", () => {
+  const text = "Therefore, the owners are liable to each tenant for the storage deposits.";
+  const result = reviewLead("renters liable to landlord for storage deposits", text);
+  assert.equal(result.notice, "direction");
+  assert.match(result.short, /owners are liable to each tenant/);
+  assert.equal(reviewLead("owner liable to tenants for storage deposits", text).notice, undefined);
+  assert.equal(reviewLead("tenant liable to owner for repairs",
+    "The renter is liable to the owner for repairs.").notice, undefined);
+});
+
+test("unclear evidence cannot establish who owes whom", () => {
+  const q = "tenant liable to owner for parking costs";
+  for (const text of [
+    "The tenant testified that the owner is liable to the tenant for parking costs.",
+    "If the landlord is liable to the tenant for parking costs, the fee might be waived.",
+    "The owner is liable to the tenant for painting.",
+    "The landlord is liable to a tenant's contractor for parking costs.",
+    "The owner is liable to the tenant for parking costs. The tenant is liable to the owner for damages."
+  ]) assert.equal(reviewLead(q, text).notice, undefined, text);
+  assert.equal(reviewLead(q, "Owner is liable to the tenant for parking costs.", "Testimony").notice, undefined);
+});
+
+test("a void increase is distinct from a lawful base rent", () => {
+  const text = "The increase of $540.00 effective April 3, 2021 is null and void. The lawful base rent remains unchanged.";
+  const q = "April 2021 increase of 540 was valid";
+  const result = reviewLead(q, text);
+  assert.equal(result.notice, "contrary");
+  assert.match(result.short, /is null and void/);
+  assert.equal(reviewLead(q, text.replace("April", "August")).notice, undefined);
+  assert.equal(reviewLead(q, text.replace("540", "1,540")).notice, undefined);
+  assert.equal(reviewLead("increase and lawful base rent", text).notice, undefined);
+  assert.equal(reviewLead("valid notice of increase", text).notice, undefined);
+  assert.equal(reviewLead("storage fee was valid", "The storage fee is unlawful.").notice, "contrary");
+  assert.equal(reviewLead("storage fee was valid", "The notice of the fee is invalid.").notice, undefined);
+});
+
+test("separate dates distinguish multiple rulings without assuming which was requested", () => {
+  const text = "The fee for February 2019 is invalid. The fee for March 2020 is invalid.";
+  assert.equal(reviewLead("fee for March 2020 valid", text).notice, "contrary");
+  assert.equal(reviewLead("monthly service fee valid", text).notice, undefined);
+  assert.equal(reviewLead("fee for March 2019 valid", text).notice, undefined);
+  assert.equal(reviewLead("fee for March 2020 valid", "Whether the fee for March 2020 is invalid remains unclear.").notice, undefined);
+});
+
+test("an unrelated fee cannot supply a contradictory ruling", () => {
+  const q = "parking fee was valid";
+  assert.equal(reviewLead(q, "The storage fee was invalid.").notice, undefined);
+  assert.equal(reviewLead(q, "The parking fee was invalid.").notice, "contrary");
+  assert.equal(reviewLead(q, "A witness claimed that the parking fee was invalid.").notice, undefined);
+});
