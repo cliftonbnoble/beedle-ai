@@ -8,13 +8,15 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 import { loadTs } from "../tests/helpers/load-ts.mjs";
 import { corpusPartitionBinding } from "./lib/corpus-partition-contract.mjs";
 
-const transfer = isMainThread ? process.argv[3] === "--transfer" : workerData.transfer;
-const fixture = transfer ? "search-transfer-v1.json" : "search-independent-v1.json";
+const mode = isMainThread ? process.argv[3] : workerData.mode;
+assert([undefined, "--transfer", "--recall"].includes(mode), "Unknown benchmark option");
+const fixture = mode === "--recall" ? "search-recall-v1.json"
+  : mode === "--transfer" ? "search-transfer-v1.json" : "search-independent-v1.json";
 const file = readFileSync(new URL("../tests/fixtures/" + fixture, import.meta.url));
 const suite = JSON.parse(file);
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const fingerprint = sha256(file);
-const types = ["fragment", "paraphrase", "supported", "reversed", "citation"];
+const types = mode === "--recall" ? ["paraphrase"] : ["fragment", "paraphrase", "supported", "reversed", "citation"];
 const tasks = suite.flatMap(({ citation, evidence, ...questions }, index) =>
   types.filter(type => type === "citation" || questions[type]).map(type =>
     ({ index, type, citation, evidence, query: type === "citation" ? citation : questions[type] })));
@@ -44,7 +46,7 @@ function adapter(db) {
 
 function localEnvironment(dbs) {
   const env = { VECTOR_LIFECYCLE_READY: "false", VECTOR_FILTERS_READY: "false" };
-  const targets = new Map(suite.map(row => [row.citation, row.evidence]));
+  const targets = new Map(suite.map(row => [row.citation, row]));
   const found = new Set();
   let documents = 0, passages = 0;
   const partitions = dbs.map((db, index) => {
@@ -55,11 +57,12 @@ function localEnvironment(dbs) {
     const anchors = db.prepare("SELECT citation_anchor FROM search_phrase_content WHERE active=1 AND document_id=?");
     for (const { id, citation } of docs) {
       assert.equal(parseInt(sha256(id).slice(0, 8), 16) % 32, index, "Check partition ordering");
-      if (!targets.has(citation)) continue;
+      const target = targets.get(citation);
+      if (!target || (target.documentHash && target.documentHash !== sha256(id))) continue;
       assert(!found.has(citation), "Ambiguous reference citation");
       found.add(citation);
       const active = new Set(anchors.all(id).map(row => row.citation_anchor));
-      assert(targets.get(citation).every(key => active.has(citation + "#" + key)), "Missing reference passage");
+      assert(target.evidence.every(key => active.has(citation + "#" + key)), "Missing reference passage");
     }
     documents += count;
     passages += db.prepare("SELECT count(*) n FROM search_chunks_fts_docsize").get().n;
@@ -101,7 +104,8 @@ async function run({ files, work }) {
       const { results } = await runPartitionedSearch(searchBudgetEnvironment(env),
         { ...request, query: openKeywordText(request.query) }, "search");
       const anchors = evidence.map(a => citation + "#" + a);
-      const location = results.findIndex(r => r.citation === citation);
+      const expected = suite[index].documentHash;
+      const location = results.findIndex(r => r.citation === citation && (!expected || sha256(r.documentId) === expected));
       const hit = results[location];
       const first = results[0];
       rows.push({ index, type, target: citation, rank: location < 0 ? null : location + 1,
@@ -120,14 +124,14 @@ async function run({ files, work }) {
 }
 
 if (isMainThread) {
-  assert.equal(process.argv.length, transfer ? 4 : 3, "Pass a local partition paths JSON file");
+  assert.equal(process.argv.length, mode ? 4 : 3, "Pass a local partition paths JSON file");
   const files = JSON.parse(readFileSync(process.argv[2], "utf8")).map(p => realpathSync(p));
   assert.equal(files.length, 32);
   assert.equal(new Set(files).size, 32);
   const jobs = 4;
   const batches = await Promise.all(Array.from({ length: jobs }, (_, i) => new Promise((resolve, reject) => {
     const work = tasks.filter((_, j) => j % jobs === i);
-    const worker = new Worker(new URL(import.meta.url), { workerData: { files, work, transfer } });
+    const worker = new Worker(new URL(import.meta.url), { workerData: { files, work, mode } });
     worker.once("message", resolve);
     worker.once("error", reject);
     worker.once("exit", code => { if (code) reject(new Error("Benchmark worker exited " + code)); });

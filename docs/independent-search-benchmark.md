@@ -110,3 +110,17 @@ The [transfer fixture](../apps/api/tests/fixtures/search-transfer-v1.json) uses 
 ```sh
 pnpm --silent --filter @beedle/api benchmark:search "$LOCAL_PARTITION_PATHS" --transfer > "$TRANSFER_REPORT"
 ```
+
+## Open recall and repeated citations
+
+Run the 48 additional synthetic recollections against closed local copies of all 32 partitions.
+
+```sh
+pnpm --silent --filter @beedle/api benchmark:search "$LOCAL_PARTITION_PATHS" --recall > "$RECALL_REPORT"
+```
+
+The [recall fixture](../apps/api/tests/fixtures/search-recall-v1.json) contains two groups. The first 24 questions cover eight preselected subjects, from structural work to translation. The next 24 come from passages in findings of fact sampled across the L and T series and three date bands without subject selection. The two groups exclude previously sampled decision families. Questions approximate remembered details, including imprecise wording and inferences. Review the source before treating any detail as a finding.
+
+Eight of the 48 citations identify multiple documents in the local reference corpus. The runner checks the SHA-256 hash of the original document ID before counting a hit or verifying its reference passage. It never supplies the expected identity or passage to search. This mode measures paraphrases only. The older suites retain their unique-citation checks.
+
+Compare both first-page retrieval and first-page reference passages. Inspect displaced results and contradictory outcomes separately. These prompts have now been evaluated and should serve as regression cases. Use new families for independent validation of further ranking changes.

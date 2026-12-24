@@ -37,3 +37,18 @@ test("the transfer set freezes 24 other paraphrases and their source passages", 
   assert.equal(createHash("sha256").update(file).digest("hex"),
     "19981cb861434e95e836167289c8ad4d1881e6f2a4b8fc575feb6ed754a7f76e");
 });
+
+test("open recall measures the exact source document even when citations repeat", () => {
+  const file = readFileSync(new URL("./fixtures/search-recall-v1.json", import.meta.url));
+  const rows = JSON.parse(file);
+  assert.equal(rows.length, 48);
+  for (const sample of ["topic", "year"]) assert.equal(rows.filter(row => row.sample === sample).length, 24);
+  assert.equal(new Set(rows.map(row => row.documentHash)).size, rows.length);
+  assert.equal(new Set(rows.map(row => row.paraphrase)).size, rows.length);
+  for (const row of rows) {
+    assert.match(row.documentHash, /^[a-f0-9]{64}$/);
+    assert.ok(row.evidence.length && !row.paraphrase.toUpperCase().includes(row.citation));
+  }
+  assert.equal(createHash("sha256").update(file).digest("hex"),
+    "44d79f92f0883987bbf6247acaead0dfbff9406c0f06efa9406247793576d023");
+});
