@@ -1,0 +1,133 @@
+// Offline only. Pass a JSON array of 32 ordered local SQLite filenames.
+// Run the partitioned reader pipeline without creating sessions or contacting a Worker.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { loadTs } from "../tests/helpers/load-ts.mjs";
+import { corpusPartitionBinding } from "./lib/corpus-partition-contract.mjs";
+
+const file = readFileSync(new URL("../tests/fixtures/search-independent-v1.json", import.meta.url));
+const suite = JSON.parse(file);
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+const fingerprint = sha256(file);
+const types = ["fragment", "paraphrase", "supported", "reversed", "citation"];
+const tasks = suite.flatMap(({ citation, evidence, ...questions }, index) =>
+  types.filter(type => type === "citation" || questions[type]).map(type =>
+    ({ index, type, citation, evidence, query: type === "citation" ? citation : questions[type] })));
+
+function adapter(db) {
+  return {
+    prepare(sql) {
+      assert.match(sql, /^\s*(?:WITH|SELECT)\b/i);
+      const execute = (method, args) => {
+        const bindings = /\?\d+/.test(sql)
+          ? [Object.fromEntries(args.map((v, i) => ["?" + (i + 1), v]))] : args;
+        return db.prepare(sql)[method](...bindings);
+      };
+      return {
+        args: [],
+        bind(...args) { return { ...this, args }; },
+        async all() { return { results: execute("all", this.args), success: true, meta: {} }; },
+        async first(column) {
+          const row = execute("get", this.args);
+          return (column ? row?.[column] : row) ?? null;
+        }
+      };
+    },
+    batch: statements => Promise.all(statements.map(s => s.all()))
+  };
+}
+
+function localEnvironment(dbs) {
+  const env = { VECTOR_LIFECYCLE_READY: "false", VECTOR_FILTERS_READY: "false" };
+  let documents = 0, passages = 0;
+  const partitions = dbs.map((db, index) => {
+    const binding = corpusPartitionBinding(index);
+    env[binding] = adapter(db);
+    const count = db.prepare("SELECT count(*) n FROM documents").get().n;
+    documents += count;
+    passages += db.prepare("SELECT count(*) n FROM search_chunks_fts_docsize").get().n;
+    const { revision } = db.prepare("SELECT revision FROM vector_lifecycle_epoch WHERE singleton=1").get();
+    return { index, binding, revision, documents: count, publishedDocuments: count };
+  });
+  assert.deepEqual([documents, passages], [14031, 466210], "Use the complete v1 reference corpus");
+  // Synthetic test manifest only, without hosted identifiers, bindings or secrets.
+  env.CORPUS_PARTITIONS_JSON = JSON.stringify({
+    version: 1, partitionCount: 32, readOnly: true, restoreOwnerId: "11111111-1111-4111-8111-111111111111",
+    restorePlanSha256: sha256(JSON.stringify(partitions)), sourceManifestSha256: fingerprint,
+    catalogVersion: "local", catalogSha256: sha256("local"),
+    documents, publishedDocuments: documents, partitions
+  });
+  return env;
+}
+
+async function run({ files, work }) {
+  const dbs = [];
+  try {
+    for (const path of files) {
+      assert(!["-wal", "-journal"].some(ext => existsSync(path + ext)), "Use closed copies");
+      const db = new DatabaseSync(path, { readOnly: true });
+      dbs.push(db);
+      db.exec("PRAGMA query_only=ON");
+    }
+    const env = localEnvironment(dbs);
+    const service = name => loadTs("src/services/" + name + ".ts");
+    const { runPartitionedSearch } = service("search-partitions");
+    const { searchBudgetEnvironment } = service("search-work-budget");
+    const { openKeywordText } = service("search-text");
+    const { rankingVersionFor } = service("search-sessions");
+    const { searchRequestSchema } = loadTs("../../packages/shared/src/index.ts");
+    const rows = [];
+    for (const { index, type, query, citation, evidence } of work) {
+      const request = searchRequestSchema.parse({ query, limit: 12, filters: { approvedOnly: false },
+        snippetMaxLength: 1200, corpusMode: "trusted_plus_provisional" });
+      const { results } = await runPartitionedSearch(searchBudgetEnvironment(env),
+        { ...request, query: openKeywordText(request.query) }, "search");
+      const anchors = evidence.map(a => citation + "#" + a);
+      const location = results.findIndex(r => r.citation === citation);
+      const hit = results[location];
+      const first = results[0];
+      rows.push({ index, type, target: citation, rank: location < 0 ? null : location + 1,
+        referencePassage: !!hit && anchors.includes(hit.citationAnchor),
+        first: first?.citationAnchor ?? null, evidence: first?.judicialEvidence ?? null,
+        pageHash: sha256(JSON.stringify(results.slice(0, 12).map(r => [r.documentId, r.citationAnchor]))),
+        excerptHash: sha256(first?.matchedPassage?.snippet ?? first?.snippet ?? ""),
+        rankingVersion: rankingVersionFor(env) });
+    }
+    return rows;
+  } finally {
+    for (const db of dbs) db.close();
+  }
+}
+
+if (isMainThread) {
+  assert.equal(process.argv.length, 3, "Pass a local partition paths JSON file");
+  const files = JSON.parse(readFileSync(process.argv[2], "utf8")).map(p => realpathSync(p));
+  assert.equal(files.length, 32);
+  assert.equal(new Set(files).size, 32);
+  const jobs = 4;
+  const batches = await Promise.all(Array.from({ length: jobs }, (_, i) => new Promise((resolve, reject) => {
+    const work = tasks.filter((_, j) => j % jobs === i);
+    const worker = new Worker(new URL(import.meta.url), { workerData: { files, work } });
+    worker.once("message", resolve);
+    worker.once("error", reject);
+    worker.once("exit", code => { if (code) reject(new Error("Benchmark worker exited " + code)); });
+  })));
+  const rows = batches.flat().sort((a, b) => a.index - b.index || types.indexOf(a.type) - types.indexOf(b.type));
+  assert.equal(rows.length, tasks.length);
+  // A reversed question can legitimately retrieve the case. Review its evidence
+  // separately, never count the absence of that case as a success.
+  const scores = {};
+  for (const type of types) {
+    const subset = rows.filter(r => r.type === type);
+    const page = subset.filter(r => r.rank && r.rank <= 12);
+    scores[type] = { count: subset.length, first: subset.filter(r => r.rank === 1).length,
+      page: page.length, referenceOnPage: page.filter(r => r.referencePassage).length,
+      retrieved: subset.filter(r => r.rank).length };
+  }
+  console.log(JSON.stringify({ fingerprint, scores, rows }, null, 2));
+} else {
+  parentPort.postMessage(await run(workerData));
+}
