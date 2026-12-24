@@ -186,3 +186,48 @@ test("an unrelated fee cannot supply a contradictory ruling", () => {
   assert.equal(reviewLead(q, "The parking fee was invalid.").notice, "contrary");
   assert.equal(reviewLead(q, "A witness claimed that the parking fee was invalid.").notice, undefined);
 });
+
+test("a formal finding can establish liability without turning an allegation into a finding", () => {
+  const reverse = "tenant liable to owner for excess storage payments";
+  const forward = "owner liable to tenant for excess storage payments";
+  for (const text of [
+    "The owners are therefore liable to the tenants for excess storage payments.",
+    "4. The evidence establishes that the owner is liable to each tenant for excess storage payments.",
+    "The evidence established that the owners were liable to the tenant for excess storage payments.",
+    "The judge finds that the landlord is accordingly liable to the tenant for excess storage payments."
+  ]) {
+    const result = reviewLead(reverse, text);
+    assert.equal(result.notice, "direction", text);
+    assert.match(result.short, /liable to/);
+    assert.equal(reviewLead(forward, text).notice, undefined);
+    assert.equal(reviewLead(reverse, text, "Testimony").notice, undefined);
+  }
+  for (const lead of ["The tenant alleged that", "No evidence established that", "A witness insists that",
+    "The tenant's evidence established that", "It is unlikely that", "If the evidence establishes that",
+    "The board rejected the argument that the evidence established that"]) {
+    const text = lead + " the owner is therefore liable to the tenant for excess storage payments.";
+    assert.equal(reviewLead(reverse, text).notice, undefined, text);
+  }
+});
+
+test("the same numbers in a different rent change do not establish invalidity", () => {
+  const q = "April 2021 rent increase from 1250 to 1680 was valid";
+  const ruling = "The April 2, 2021 rent increase from $1,250.00 to $1,680.00 is invalid.";
+  assert.equal(reviewLead(q, ruling).notice, "contrary");
+  for (const other of ["$1,680 to $1,250", "$1,250 to $1,680.50", "$11,250 to $1,680", "$1,250 plus $1,680"]) {
+    assert.equal(reviewLead(q, ruling.replace("$1,250.00 to $1,680.00", other)).notice, undefined, other);
+  }
+  assert.equal(reviewLead(q, ruling.replace("April", "July")).notice, undefined);
+});
+
+test("a percentage may qualify the same increase without restating rent", () => {
+  const q = "May 2006 rent increase from 740 to 775";
+  const text = "The 4.73% increase from $740.00 to $775.00 on May 1, 2006 is therefore null and void.";
+  assert.equal(reviewLead(q + " was valid", text).notice, "contrary");
+  const request = review(q + " null and void", "The rent increase was disputed.", text);
+  assert.equal(request.id, "outcome");
+  assert.equal(request.notice, undefined);
+  assert.equal(reviewLead(q + " was valid", text.replace("increase", "parking fee increase")).notice, undefined);
+  assert.equal(reviewLead("tenant liable to owner for reduced elevator service",
+    "It is therefore determined that the landlord is liable to the tenant for reduced elevator service.").notice, "direction");
+});

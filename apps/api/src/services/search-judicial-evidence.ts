@@ -2,6 +2,7 @@
 // which the remembered request was rejected. Keep that decision reachable.
 import type { SearchResponse } from "@beedle/shared";
 import { cachedNormalizedChunkText, isConclusionsLikeSectionLabel } from "./search-query-analysis";
+import { matchesRentChange, rentChange } from "./search-rent-change";
 import { servicePlace } from "./search-sentence-intent";
 import { sentenceFit } from "./search-sentence";
 import { normalize } from "./search-text";
@@ -44,10 +45,13 @@ export function asksForJudicialEvidence(query: string) {
 
 // These are checks on the displayed passage, never new retrieval terms.
 // Keep "lawful base rent" separate from "the increase is lawful".
-const liability = /\b(landlord|owner|tenant|renter)s? (?:is |are |was |were )?liable to (?:each |the |a )?(landlord|owner|tenant|renter)s?\b(?!['’])/;
+const liability = /\b(landlord|owner|tenant|renter)s? (?:(?:is|are|was|were) (?:(?:therefore|accordingly|hereby) )?)?liable to (?:each |the |a )?(landlord|owner|tenant|renter)s?\b(?!['’])/;
+// Allow an affirmative finding at the start of a sentence. An embedded
+// "that" in a claim, hypothetical or negative finding stays ambiguous.
+const findingLead = /^(?:it is (?:therefore )?determined|(?:the )?(?:evidence (?:established|establishes)|(?:judge|hearing officer|board) (?:finds|concludes|determines))) that (?:the )?$/;
 const subjectWords = /\b(?:increase|notice|charge|fee|surcharge|lease|agreement)\b/g;
 const validity = /\b(?:lawful|valid)(?: and (?:lawful|valid))?[?.]?$/;
-const adverse = /\b(?:is|was) (?:null and void|unlawful|invalid)\b/;
+const adverse = /\b(?:is|was) (?:(?:therefore|accordingly) )?(?:null and void|unlawful|invalid)\b/;
 const landlordRole = /^(?:owner|landlord)$/;
 const ambiguous = /\b(?:not|never|unless|might|would|could|should|if|possibly|prior|former|previous|earlier|appeal|reversed|vacated|alleging|alleges|argues|contends|reported|says|said|claims|denies|disputes)\b/;
 
@@ -76,7 +80,9 @@ function checkDirectionOrValidity(context: SearchContext, row: ChunkRow, query: 
       earlierRuling.test(sentence) || ambiguous.test(sentence) || /\b(?:but|except|however|sought|allegation|disputed)\b/.test(sentence)) return;
   const cue = roles ? liability.exec(sentence) : adverse.exec(sentence);
   if (!cue) return;
-  if (/\b(?:whether|that|may(?! \d)|or|and|either)\b/.test(sentence.slice(0, cue.index))) return;
+  const lead = sentence.slice(0, cue.index);
+  if (/\b(?:whether|that|may(?! \d)|or|and|either)\b/.test(lead) &&
+      !(roles && findingLead.test(lead.trimStart()))) return;
   // A service fee and a parking fee can have opposite dispositions.
   // Require independent subject evidence, apart from dates and amounts.
   if (topics.length && !topics.some(t => {
@@ -86,7 +92,7 @@ function checkDirectionOrValidity(context: SearchContext, row: ChunkRow, query: 
   const start = match.index + cue.index;
   const span = { start, end: start + cue[0].length };
   if (roles) {
-    if (!/ (?:is|are|was|were) liable /.test(cue[0]) ||
+    if (!/ (?:is|are|was|were) /.test(cue[0]) ||
         landlordRole.test(roles[1]!) === landlordRole.test(roles[2]!) ||
         landlordRole.test(cue[1]!) === landlordRole.test(cue[2]!) ||
         /\bliable\b/.test(sentence.slice(cue.index + cue[0].length))) return;
@@ -94,7 +100,9 @@ function checkDirectionOrValidity(context: SearchContext, row: ChunkRow, query: 
     return;
   }
   // A different charge in the same paragraph cannot prove a contradiction.
-  const named = sentence.slice(0, cue.index).match(subjectWords);
+  const change = rentChange(query);
+  if (change && !matchesRentChange(lead, change.key)) return;
+  const named = lead.match(subjectWords);
   if (named?.length === 1 && named[0] === subject) return { row, span, notice: "contrary" };
 }
 
@@ -135,6 +143,7 @@ export function judicialPassage(context: SearchContext, original: ChunkRow, cand
     t.direct.lastIndex = 0;
     return t.direct.test(text);
   });
+  const change = rentChange(query);
   const source = cachedNormalizedChunkText(original, context);
   const originalTerms = new Set(mentions(source));
   let best: (Selection & { overlap: number }) | undefined;
@@ -168,6 +177,7 @@ export function judicialPassage(context: SearchContext, original: ChunkRow, cand
         const details = specificDetails(nearby);
         if (Array.from(intent.details).some(value => !details.has(value))) continue;
       }
+      if (change && !matchesRentChange(nearby, change.key)) continue;
       const terms = mentions(nearby);
       const subject = party.exec(sentence.slice(0, cue.index));
       const checkParty = subject && intent.recipient && subject[1] !== intent.recipient &&

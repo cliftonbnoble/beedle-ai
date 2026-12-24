@@ -2,6 +2,7 @@ import { conceptVariantsForToken, regularSearchForms, irregularVariantsForToken 
 import { cachedNormalizedChunkText } from "./search-query-analysis";
 import { escapeRegex, normalize, SHORT_FILLER_TOKENS, STOPWORD_TOKENS, tokenize, uniq } from "./search-text";
 import type { ChunkRow, SearchContext } from "./search-types";
+import { rentChange } from "./search-rent-change";
 import { actorRequest, rulingRequest } from "./search-sentence-intent";
 import { evidenceWindow, type EvidenceHints, type Hit, type EvidenceWindow } from "./search-sentence-evidence";
 
@@ -38,8 +39,10 @@ function derivedForms(word: string) {
 }
 
 export function sentenceSeeds(query: string, mixed = false): Seed[] {
-  if (/["“”„‟]|\b[TL][\s-]?\d{4,}\b|\b\d{1,4}\.\d+/i.test(query)) return [];
-  const normalized = normalize(query);
+  let normalized = normalize(query);
+  const change = !mixed && rentChange(normalized);
+  if (change) normalized = normalized.replace(change.raw, "from " + change.key);
+  if (/["“”„‟]|\b[TL][\s-]?\d{4,}\b|\b\d{1,4}\.\d+/i.test(normalized)) return [];
   // Only join known compounds. Keep the typed tokens for match labels and
   // cursor snapshots, while counting the whole concept once in a sentence.
   const compound = !mixed && normalized.match(bedBug)?.[0];
@@ -134,8 +137,13 @@ function pattern(forms: string[], flags = "g") {
 // Use the same term weights in every partition. Summed row counts approximate the
 // union of a word's forms (a passage can contain both singular and plural).
 export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
+  const change = seeds[0]?.query && rentChange(seeds[0].query);
   const terms = seeds.map(({ word, forms, derived, qualifier, query: _query, ...hints }, index) => {
     const exact = forms.filter(form => form === word || !vocabulary || vocabulary.counts.has(form));
+    // FTS tokenizes "$1,250" differently from "1250". Keep both forms
+    // in the same term group and compare whole amounts in the passage.
+    const money = change && change.values.includes(word);
+    if (money && word.length > 3) exact.push(word.replace(/\B(?=(\d{3})+$)/g, ","));
     // The irregular dictionary includes related concepts such as "mold" → "mildew".
     // Reserve full credit for surface forms, even when the dictionary mixes the two.
     const roots = derived?.filter(form => (vocabulary?.counts.get(form) ?? 0) > (vocabulary?.counts.get(word) ?? 0)
@@ -148,7 +156,10 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
       if (qualifier === "during") return ["during the " + form, "during " + form];
       return qualifier === "out" ? [form + " out"] : [form + " in", form + " into"];
     }));
-    return { word, index, weight, exact, loose, roots, qualified, qualifier, ...hints, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
+    const direct = money
+      ? new RegExp("(?<![a-z0-9]|\\d[.,])(?:" + exact.map(escapeRegex).join("|") + ")(?:\\.00)?(?![a-z0-9]|[.,]\\d|%)", "g")
+      : pattern(exact);
+    return { word, index, weight, exact, loose, roots, qualified, qualifier, ...hints, direct, related: loose.length ? pattern(loose) : null };
   }).sort((a, b) => b.weight - a.weight || a.index - b.index).slice(0, 8);
   const selected = (count: number) => terms.slice(0, count).sort((a, b) => a.index - b.index);
   // Keep the original word groups for candidate discovery. Combining them
