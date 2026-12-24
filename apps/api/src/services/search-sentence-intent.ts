@@ -88,28 +88,81 @@ const reported = /\b(?:request(?:ed|s)? that|testif\w*|argu(?:ed|es|ment)|alleg\
 const determined = /\b(?:finds? that|found that|concludes? that|determined that|evidence (?:shows|establishes|demonstrates)|based on (?:all )?the evidence)\b/;
 const actionBreak = /[;!?]|[.](?=\s|$)|\b(?:but|however|whereas)\b/;
 
+// An award can identify the actor before the sum and the recipient on
+// either side of it. Never infer the recipient from the amount alone.
+const accessOrder = /\b(landlord|owner|tenant|resident)s? (?:respondents? |petitioners? )?(?:is|are|was|were) (?:therefore )?liable (?:to (?:the )?(landlord|owner|tenant|resident)s? (?:petitioners? |respondents? )?)?for (?:the sum of )?\$[\d,.]+ for $/;
+function orderedAccess(prefix: string, suffix: string) {
+  const order = accessOrder.exec(prefix);
+  if (!order) return;
+  const target = /^ (?:the )?(landlord|owner|tenant|resident)s? (?:access|entry)\b/.exec(suffix);
+  const recipient = target?.[1] ?? (/^ (?:access|entry)\b/.test(suffix) ? order[2] : undefined);
+  if (!recipient || (order[2] && role(order[2]) !== role(recipient))) return;
+  return { subject: role(order[1]!), recipient: role(recipient), start: order.index, negative: false };
+}
+
+type ActorRequest = NonNullable<ReturnType<typeof actorRequest>>;
+
+// Reported physical obstruction is useful secondary evidence. Keep the
+// attribution in the excerpt and never classify it as a judicial finding.
+function reportedObstruction(request: ActorRequest, text: string, hits: Hit[]): Signal | undefined {
+  if (!request.access || request.purpose || request.negative || !request.objects.length) return;
+  for (const event of text.matchAll(/\bprevent(?:ing|ed|s)? (?:the )?(?:landlords?|owners?|tenants?|him|her|them)\b/g)) {
+    const prefix = text.slice(Math.max(0, event.index - 220), event.index).split(/[;!?]|[.](?=\s)/).at(-1)!;
+    const suffix = text.slice(event.index, event.index + 130).split(actionBreak)[0]!;
+    const clause = prefix + suffix;
+    if (!/\b(?:testified|stated|reported)\b/.test(prefix) || disputed.test(clause) ||
+        conditional.test(clause) || negation.test(clause) || !/\b(?:lock|latch|block|obstruct|barred)\w*\b/.test(prefix)) continue;
+    const start = event.index - prefix.length;
+    if (!request.objects.every(i => hits.some(h => h.term === i && h.start >= start && h.end <= start + clause.length))) continue;
+    const named = [...prefix.matchAll(parties)];
+    const speaker = named[0];
+    const blocker = named.at(-1);
+    if (!speaker || !blocker || speaker === blocker || role(speaker[1]!) !== request.recipient) continue;
+    const subject = role(blocker[1]!);
+    if (subject !== request.subject && !(request.subject === "tenant" && subject === "subtenant")) continue;
+    const target = event[0].match(parties)?.[0];
+    if (target && role(target.replace(/s$/, "")) !== request.recipient) continue;
+    if (!/\bfrom (?:gaining access|accessing|using|entering)\b/.test(suffix)) continue;
+    const attributed = /\b(?:testified|stated|reported)\b/.exec(prefix)!;
+    const actionStart = prefix.search(/\b(?:lock|latch|block|obstruct|barred)\w*\b/);
+    return { adjustment: /\bcredibly testified\b/.test(prefix) ? 2 : 1,
+      context: { start, end: start + attributed.index + attributed[0].length },
+      span: { start: start + Math.min(actionStart, blocker.index), end: start + clause.length } };
+  }
+}
+
 export function actorEvidence(request: NonNullable<ReturnType<typeof actorRequest>>, text: string, hits: Hit[]): Signal {
-  let best: Signal | undefined;
+  let best = reportedObstruction(request, text, hits);
   for (const v of text.matchAll(action)) {
     const end = v.index + v[0].length;
     const prefix = text.slice(Math.max(0, v.index - 190), v.index).split(actionBreak).at(-1)!;
     // A date or a relative clause can intervene before the purpose.
     const suffix = text.slice(end, end + 180).split(actionBreak)[0]!.split(/\band (?:never|did|has|had|was|the)\b/)[0]!;
-    const actor = participants(prefix, suffix);
+    const order = request.access && /^(?:denying|refusing)$/.test(v[0]) ? orderedAccess(prefix, suffix) : undefined;
+    const actor = order ?? participants(prefix, suffix);
     if (!actor || (actor.subject && actor.subject === actor.recipient)) continue;
     const sameVerb = verb(v[0]) === request.verb;
     const entry = request.access && /^(?:den|ref|pre)$/.test(verb(v[0])) &&
       /^ (?:[a-z]+ ){0,5}(?:access|entry|entering|enter)\b/.test(suffix);
-    if (request.access ? !entry : !sameVerb) continue;
+    if (request.access ? !entry || /^ (?:any )?(?:unauthorized|unlawful|illegal|forced) entry\b/.test(suffix) : !sameVerb) continue;
     if ((actor.subject && actor.subject !== request.subject && actor.subject !== request.recipient)
       || (actor.recipient && actor.recipient !== request.subject && actor.recipient !== request.recipient)) continue;
     const reversed = actor.subject === request.recipient || actor.recipient === request.subject;
     const objectHits = hits.filter(h => request.objects.includes(h.term) && h.start >= end && h.end <= end + suffix.length);
     const complete = request.objects.every(i => objectHits.some(h => h.term === i));
+    // Retain a weak mismatch for reversed actions, even when the
+    // requested place is missing. They cannot establish a finding.
+    if (request.access && (!request.purpose || order) && !complete && !reversed) continue;
+    if (request.access && !request.purpose && objectHits.length) {
+      // An access denial concerning a unit does not establish exclusion
+      // from another place mentioned later in the same sentence.
+      const toObject = text.slice(end, objectHits[0]!.start);
+      if (!/\b(?:access|entry|enter|entering) (?:(?:to|into|of) )?(?:(?:the|a|an) )?(?:(?:[a-z]+ ){1,2}(?:or|and) (?:the )?)?(?:(?:back|rear|front|shared|common|side|flat) )?$/.test(toObject)) continue;
+    }
     const directed = actor.subject === request.subject && actor.recipient === request.recipient;
     const clause = prefix + v[0] + suffix;
     const allegation = reported.test(prefix);
-    const finding = determined.test(prefix) && !allegation;
+    const finding = (order || determined.test(prefix)) && !allegation;
     const uncertain = conditional.test(prefix) || disputed.test(clause);
     const contradicts = reversed || actor.negative !== request.negative;
     const start = v.index - prefix.length + (allegation ? 0 : finding ? Math.max(0, actor.start - 26) : actor.start);
@@ -144,8 +197,10 @@ const negativeAward = /\b(?:not|never) (?:been )?(?:grant(?:ed|ing)|awarded|enti
 // Frequency modifies the issue. It can corroborate a ruling but cannot
 // identify the service, even when it is the rarest word in the request.
 const frequency = /^(?:persist\w*|recurr\w*|repeat\w*|chronic\w*|ongoing|continu\w*|intermittent\w*|frequent\w*|constant\w*|prolonged|unresolved)$/;
-const recurrence = /\b(?:persist\w*|recurr\w*|repeat\w*|chronic\w*|ongoing|intermittent\w*|frequent\w*|constant\w*|(?:twice|(?:\d+|two|three|four|five|several|multiple) (?:times|occasions)))\b/;
+export const recurrence = /\b(?:persist\w*|recurr\w*|repeat\w*|chronic\w*|ongoing|intermittent\w*|frequent\w*|constant\w*|twice|(?:[2-9]|\d{2,}|two|three|four|five|several|multiple) (?:times|occasions|instances|incidents|episodes))\b/;
 const generic = /^(?:base|rent|reduction|decrease|grant|deny|award|denied|denial|granted|awarded|rejected|refused|warranted|entitled|petition|claim|judge|case|tenant|renter|owner|landlord|decision|housing|service|services|loss|broken|defective|failure|provide|not|did|was|due|monthly|where|through|court|board)$/;
+
+export const servicePlace = /\b(?:basement|cellar|garage|yard|backyard|garden|patio|balcony|kitchen|bathroom|bedroom|hallway|attic|unit)s?\b/i;
 
 // Only interpret an explicit request for a disposition on a named issue.
 // "Denied access", an appeal, and a comparison of both outcomes stay broad.
@@ -171,8 +226,9 @@ export function rulingRequest(query: string, terms: Term[]) {
   // A common fragment ("door" in "door buzzer") cannot identify
   // the issue. With equal weights, require all the issue words.
   const strongest = Math.max(...topics.map(i => terms[i]!.weight));
-  const required = repeated && topics.length <= 2 ? topics : topics.filter(i => terms[i]!.weight >= strongest - 1);
-  return { denied, topics, required, repeated };
+  const places = topics.filter(i => servicePlace.test(terms[i]!.word));
+  const required = (places.length || repeated) && topics.length <= 2 ? topics : topics.filter(i => terms[i]!.weight >= strongest - 1);
+  return { denied, topics, required, repeated, places };
 }
 
 // Divide mixed orders before looking for a remedy. Preserve dollar amounts
@@ -214,7 +270,52 @@ type Ruling = NonNullable<ReturnType<typeof rulingRequest>>;
 // without using the words "rent reduction". Exclude requests and costs
 // where the money is not tied to loss of a housing service.
 const liability = /\b(?:landlord|owner)s? (?:respondents? )?(?:is|are|was|were) (?:therefore )?liable to (?:the )?tenants? (?:petitioners? )?for (?:the sum of )?\$[\d,.]+(?=.{0,115}?\bfor (?:the )?(?:failure to|loss of|lack of|decrease in|interference with|interruption of)\b)/;
-const conclusion = /^\s*for (?:all )?the (?:above|foregoing) reasons,? no (?:rent reduction|reduction (?:of|in) (?:base )?rent) (?:is|was) warranted for this claim\b/;
+const conclusion = /^\s*for (?:all )?the (?:above|foregoing) reasons,? no (?:rent reduction|reduction (?:of|in) (?:base )?rent) (?:is|was) warranted for this (?:claim|item)\b/;
+
+// A split order can grant some services and deny others. Require an
+// express service disposition and keep each list within its own verb.
+function serviceOrder(request: Ruling, text: string, topics: Hit[]) {
+  for (const sentence of text.matchAll(/[^.!?;]*\b(?:granted|denied) as to (?:the )?decreased housing services? claims? of [^.!?;]+/g)) {
+    if (notRuling.test(sentence[0]) || conditional.test(sentence[0]) || /\bnot\b/.test(sentence[0])) continue;
+    for (const list of sentence[0].matchAll(/\b(granted|denied) as to .+?(?=,? (?:and |but )?(?:granted|denied) as to |$)/g)) {
+      const start = sentence.index + list.index;
+      for (const entry of list[0].matchAll(/[^,]+?(?=,| and |$)/g)) {
+        const from = start + entry.index;
+        const end = from + entry[0].length;
+        const near = topics.filter(h => h.start >= from && h.end <= end);
+        if (!request.topics.every(i => near.some(h => h.term === i))) continue;
+        const signal = rulingSignal(request, list[1] === "denied", near, { start, end }, false);
+        if (signal) return signal;
+      }
+    }
+  }
+}
+
+// Failure of proof about the service itself, as distinguished from a
+// party disputing notice, access, payment, or a separate allegation.
+function failedService(request: Ruling, text: string, topics: Hit[]) {
+  const failure = /\b(?:judge|alj) (?:finds|found) that the tenants? (?:has |have )?failed to (?:meet|carry) (?:his|her|their|the) burden of proving (?:the existence of )?a (?:substantial decrease in housing services?|decreased housing service) due to /;
+  const match = failure.exec(text);
+  if (!match) return;
+  const after = match.index + match[0].length;
+  const end = Math.min(text.length, after + text.slice(after).split(/[.;!?]/)[0]!.length);
+  const earlier = text.slice(0, match.index);
+  if (/\b(?:other claim|separate claim|claim #|item #)|(?:^|\s)\d{1,2}\. /.test(earlier) ||
+      notRuling.test(earlier.split(/[.;!?]/).at(-1)!)) return;
+  const issue = topics.find(h => h.start >= after && h.end <= end);
+  if (!issue) return;
+  // Do not import a location from a separate sentence mentioning a
+  // different issue. It must occur with the failure being adjudicated.
+  const occurrence = topics.find(h => h.term === issue.term && h.end <= match.index);
+  const sameEvent = occurrence && earlier.slice(occurrence.start).split(/[.;!?]/)[0]!;
+  const near = topics.filter(h => (h.start >= after && h.end <= end) ||
+    (occurrence && sameEvent && h.start >= occurrence.start && h.end <= occurrence.start + sameEvent.length));
+  if (!request.topics.every(i => near.some(h => h.term === i))) return;
+  const signal = rulingSignal(request, true, near, { start: match.index, end: Math.min(end, issue.end + 24) }, false);
+  if (!signal) return;
+  if (occurrence) signal.context = { start: occurrence.start, end: Math.min(match.index, occurrence.end + 32) };
+  return signal;
+}
 
 function rulingSignal(request: Ruling, denied: boolean, near: Hit[], span: Span, recurring: boolean): Signal | undefined {
   const matched = new Set(near.map(h => h.term));
@@ -244,7 +345,10 @@ export function rulingEvidence(request: Ruling, text: string, hits: Hit[], exact
   // literal issue evidence for a ruling on the requested service.
   const topics = hits.filter(h => request.topics.includes(h.term) && (exact & (1 << h.term)));
   let best: Signal = { adjustment: 0 };
-  if (!topics.length || (!reduction.test(text) && !liability.test(text))) return best;
+  if (!topics.length) return best;
+  if (/\b(?:denied|granted) as to\b/.test(text)) best = serviceOrder(request, text, topics) ?? best;
+  if (text.includes("burden of proving")) best = failedService(request, text, topics) ?? best;
+  if (!reduction.test(text) && !liability.test(text)) return best;
   let start = 0;
   let previous = 0;
   let item = 0;
@@ -273,10 +377,13 @@ export function rulingEvidence(request: Ruling, text: string, hits: Hit[], exact
     const denied = remedy ? finding(clause, cue.index, end) : false;
     if (denied === undefined) return;
     const refers = remedy && /^\s*(?:therefore|accordingly|thus|consequently),? /.test(clause)
-      && !reduction.test(text.slice(previous, start)) && !/\bfor (?!this claim|this reason|these reasons|the period)/.test(clause.slice(end));
+      && !reduction.test(text.slice(previous, start)) && !/\bfor (?!this claim|this item|this reason|these reasons|the period)/.test(clause.slice(end));
     const from = refers ? previous : start;
     const near = topics.filter(h => h.start >= from && h.end <= stop
       && h.end > start + cue.index - 200 && h.start < start + end + 180);
+    // A missing location for "this item" needs a verified adjacent
+    // heading. A mention of the subject alone cannot resolve the reference.
+    if (/\bfor this item\b/.test(clause) && request.places.some(i => !near.some(h => h.term === i))) return;
     if (near.length) {
       const first = Math.min(near[0]!.start, start + cue.index);
       const last = Math.max(near.at(-1)!.end, start + end);

@@ -1,5 +1,6 @@
 import { comparePassageOrder, compareRankedPassages } from "./search-passage-order";
 import { preferFinding, type Finding } from "./search-sentence-intent";
+import { linkRulingEvidence } from "./search-sentence-context";
 import { passageBoost, sentenceFit } from "./search-sentence";
 // Candidate assembly, ordering and decision presentation; no persistence.
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
@@ -1297,6 +1298,7 @@ export function buildDecisionScopedCandidates(
     });
 
   if (!relaxedCombinedFilterRecovery) {
+    if (context.sentence?.ruling && !context.requiredPhrases) linkRulingEvidence(context, base);
     const strict = base
       .filter(({ row }) => !queryDerived.judgeDrivenQuery || rowMatchesReferencedJudge(row, context.query, explicitJudgeFilters))
       .filter(
@@ -1364,7 +1366,7 @@ export function buildDecisionScopedCandidates(
               diagnostics.lexicalScore < lexicalKillBar &&
               // An explicit finding can answer the issue without using
               // the query verb. Keep it within this already admitted decision.
-              !(context.sentence?.ruling && sentenceFit(context, row)?.evidence?.supportsRuling) &&
+              !(context.sentence?.ruling && sentenceFit(context, row)?.evidence?.finding) &&
               diagnostics.vectorScore < 0.72
             );
           })()

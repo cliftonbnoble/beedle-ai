@@ -370,8 +370,11 @@ export async function runSearchInternal(
   let lexicalRows: ChunkRow[] = [];
   const literalSpanChunkTextByDocument = new Map<string, string>();
   const lexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
+  // A tie in the discovery terms can leave only remedy words. Keep the
+  // subject in the same lookup so the actual ruling can displace a request.
+  const rulingTerms = sentence?.ruling?.required.map(i => sentence.terms[i]!.word) ?? [];
   const indexedLexicalTerms = sentence && !required
-    ? [...new Set([...lexicalTerms, ...sentence.discovery.flatMap(term => term.roots)])] : lexicalTerms;
+    ? [...new Set([...lexicalTerms, ...sentence.discovery.flatMap(term => term.roots), ...rulingTerms])] : lexicalTerms;
   const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
   const supplement = !skipLexicalForVectorFirstIssueSearch && !required && literalQuotedSpans.length === 0 && hasIndexedTrigramTerm;
   const includeParagraphEnd = parsed.filters.documentIds?.some(id => internalOptions?.seasonalEvidence?.has(id));

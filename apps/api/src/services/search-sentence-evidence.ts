@@ -13,7 +13,7 @@ export type EvidenceHints = {
   location?: boolean;
   amount?: { word: string; prefix: RegExp };
 };
-export type EvidenceWindow = { boost: number; finding?: Finding; supportsRuling?: boolean; contextHit?: Hit; span?: { start: number; end: number }; hits?: Hit[]; equivalent?: number };
+export type EvidenceWindow = { boost: number; finding?: Finding; heading?: string; contextHit?: Hit; span?: { start: number; end: number }; hits?: Hit[]; equivalent?: number };
 
 // Leave room for context on both sides of a match in the 270 character preview.
 const windowLength = 220;
@@ -395,7 +395,6 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
   }
   if (plan.ruling || plan.actor) {
     const signal = plan.ruling ? rulingEvidence(plan.ruling, text, events, fit.exact) : actorEvidence(plan.actor!, text, events);
-    if (plan.ruling && signal.adjustment > 0) best.supportsRuling = true;
     best.finding = signal.finding;
     // A bag of the right words can describe the reverse action or an
     // allegation. Keep it as a fallback below direct relational evidence.

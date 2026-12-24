@@ -78,7 +78,9 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
     const next = tokens[at + 1];
     // Plural nouns ending in -ues are ambiguous with verbs ending in -ue.
     // An occurrence of "issued" is not a match for "issues".
-    const forms = /ues$/.test(word) ? [word, word.slice(0, -1)] : regularSearchForms(word);
+    const forms = !mixed && /^flood(?:s|ed|ing)?$/.test(word)
+      ? uniq([word, "flood", "floods", "flooded", "flooding"])
+      : /ues$/.test(word) ? [word, word.slice(0, -1)] : regularSearchForms(word);
     const seed: Seed = { word, forms, derived: mixed ? [] : derivedForms(word) };
     // Retain query context once, before the rarity cut. Quoted searches
     // use only the literal filters and their original unquoted terms.
@@ -168,6 +170,12 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
     }
     // These are contextual alternatives in a passage, not additional
     // discovery terms. Keep loose matches distinct from the typed words.
+    if (term.word === "basement") {
+      // Don't give "based on the evidence" credit for a location. Keep
+      // candidate discovery independent from this stricter passage test.
+      const forms = term.loose.filter(form => form !== "based");
+      return [{ ...term, related: forms.length ? pattern(forms) : null }];
+    }
     if (inward && term.word === "neighbor") {
       return [{ ...term, related: withAlternative(term.related, /(?<=\bfrom (?:the |an? )?)neighbou?ring(?= (?:unit|apartment|room)\b)/) }];
     }
