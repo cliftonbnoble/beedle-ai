@@ -1328,3 +1328,135 @@ test("opposing requests can select different passages from one decision and pres
   assert.ok(denied[0].queryMatch.missing.includes("denied"));
   assert.ok(denied.some(row => row.documentId === "distractor"));
 });
+
+test("a rare frequency modifier cannot substitute for the service in a ruling", () => {
+  const seeds = sentenceSeeds("rent reduction granted for persistent stairwell flooding");
+  const counts = new Map([["persistent", 1], ["stairwell", 1500], ["flooding", 2000]]);
+  const plan = buildSentencePlan(seeds, { passages: 10000, counts });
+  assert.deepEqual(plan.ruling.required.map(i => plan.terms[i].word), ["stairwell", "flooding"]);
+  const evidence = text => passageFit(plan, text).evidence;
+  assert.equal(evidence("a rent reduction was granted for persistent elevator problems.").finding, undefined);
+  assert.equal(evidence("a rent reduction was granted for persistent flooding in the yard.").finding, undefined);
+  const once = evidence("a rent reduction was granted for stairwell flooding.");
+  const more = evidence("a rent reduction was granted for recurring stairwell flooding.");
+  assert.equal(once.finding, "supports");
+  assert.ok(more.boost > once.boost);
+  assert.equal(evidence("a rent reduction was denied for recurring stairwell flooding.").finding, "contradicts");
+  assert.equal(buildSentencePlan(sentenceSeeds("persistent stairwell flooding")).ruling, undefined);
+});
+
+test("a valued service and a related award outweigh a request in the same decision", async t => {
+  const query = "rent reduction for persistent plumbing leaks was granted";
+  const ruling = "The judge finds that a recurring plumbing leak decreased housing services. " +
+    "5. The value of this decreased housing service is determined to be $30.00 per month. " +
+    "Therefore, the landlord is liable to the tenant for the sum of $90.00 for the failure to repair the plumbing leak.";
+  const petition = "The tenant requested that a rent reduction be granted for persistent plumbing leaks.";
+  const { env } = await corpus(t, { decision: [petition, ruling], requestOnly: petition });
+  for (const snippetMaxLength of [260, 1200]) {
+    const { results } = await search(env, { ...request(query), snippetMaxLength });
+    assert.equal(results[0].documentId, "decision");
+    assert.equal(results[0].chunkId, results[0].matchedPassage.chunkId);
+    for (const text of [results[0].snippet, results[0].matchedPassage.snippet]) {
+      assert.match(text, /liable.*\$90\.00.*plumbing leak/);
+      assert.doesNotMatch(text, /requested that/);
+    }
+    assert.ok(results[0].queryMatch.missing.includes("granted"));
+    assert.ok(results.some(r => r.documentId === "requestOnly"));
+  }
+  const plan = buildSentencePlan(sentenceSeeds(query));
+  const finding = text => passageFit(plan, text.toLowerCase()).evidence.finding;
+  assert.equal(finding(petition), undefined);
+  assert.equal(finding("The landlord is liable to the tenant for $90 for the failure to repair a plumbing leak."), undefined);
+  assert.equal(finding(ruling.replace("repair the plumbing leak", "repair a window")), undefined);
+  assert.equal(finding(ruling.replace("the landlord is liable", "the tenant alleges that the landlord is liable")), undefined);
+});
+
+test("a backward reference stays within one numbered issue and shows the issue and ruling", async t => {
+  const query = "rent reduction for recurring ceiling leaks was denied";
+  const claim = "The ceiling leaked four times in 2020. " + "Each report was promptly investigated. ".repeat(9);
+  const denial = "For the above reasons, no rent reduction is warranted for this claim.";
+  const { env } = await corpus(t, { ruling: claim + denial, unrelated: claim + "2. Loss of parking. " + denial });
+  const { results } = await search(env, request(query));
+  assert.equal(results[0].documentId, "ruling");
+  assert.match(results[0].matchedPassage.snippet, /ceiling leaked.*no rent reduction is warranted/i);
+  const plan = buildSentencePlan(sentenceSeeds(query));
+  const evidence = text => passageFit(plan, text.toLowerCase()).evidence;
+  assert.equal(evidence(claim + denial).finding, "supports");
+  for (const separator of ["2. Loss of parking. ", "(3) Missing key. ", "A separate claim was filed. "]) {
+    assert.equal(evidence(claim + separator + denial).finding, undefined);
+  }
+});
+
+test("active and passive questions agree on the actor, purpose and disputed evidence", () => {
+  const direct = "the judge finds that the resident denied the owner access on june 1, 2021, which prevented the owner from making repairs.";
+  const reverse = "the judge finds that the owner denied the resident access to make repairs.";
+  for (const query of ["tenant denied landlord access to make repairs", "landlord was denied access by the tenant to make repairs"]) {
+    const plan = buildSentencePlan(sentenceSeeds(query));
+    const evidence = text => passageFit(plan, text).evidence;
+    assert.equal(evidence(direct).finding, "supports");
+    assert.equal(evidence(reverse).finding, "contradicts");
+    assert.equal(evidence("the judge finds that the landlord was denied access by the tenant to make repairs.").finding, "supports");
+    const partial = "the tenant denied the landlord access to the courtyard.";
+    assert.equal(evidence(partial).finding, undefined);
+    assert.ok(evidence(direct).boost > evidence(partial).boost);
+    for (const disputed of [
+      "the question was whether the tenant denied the landlord access to make repairs.",
+      "the landlord's claim that the tenant denied the landlord access to make repairs was rejected.",
+      "the landlord failed to establish that the tenant denied the landlord access to make repairs.",
+      "the tenant did not deny the landlord access to make repairs.",
+      "the landlord testified that the tenant denied the landlord access to make repairs.",
+      "the landlord did not argue that the tenant denied access to make repairs."
+    ]) {
+      assert.equal(evidence(disputed).finding, undefined, disputed);
+      assert.ok(evidence(disputed).boost < evidence(direct).boost);
+    }
+  }
+});
+
+test("a contrary finding remains visible even when the introduction repeats the question", async t => {
+  const query = "owner denied tenant access to make repairs";
+  const intro = "The question on remand was whether the owner denied the tenant access to make repairs.";
+  const actual = "The judge finds that the tenant denied the owner access to make repairs.";
+  const { env } = await corpus(t, {
+    reversed: [intro, actual],
+    direct: [intro, "The judge finds that the owner denied the tenant access to make repairs."],
+    question: intro
+  });
+  const { results } = await search(env, request(query));
+  assert.equal(results[0].documentId, "direct");
+  assert.match(results[0].matchedPassage.snippet, /finds that the owner denied the tenant/);
+  assert.match(results.find(r => r.documentId === "reversed").matchedPassage.snippet, /finds that the tenant denied the owner/);
+  const switched = await search(env, request("owner was denied access by the tenant to make repairs"));
+  assert.equal(switched.results[0].documentId, "reversed");
+});
+
+test("a possessor is not a recipient and an implied subject cannot establish a finding", () => {
+  const plan = query => buildSentencePlan(sentenceSeeds(query));
+  const { openKeywordText } = loadTs("src/services/search-text.ts");
+  for (const query of ["owner denied access to the tenant's contractor", "tenant denied the landlord’s agent entry"]) {
+    assert.equal(plan(query).actor, undefined);
+    assert.equal(plan(openKeywordText(query)).actor, undefined);
+  }
+  const forward = plan("owner denied tenant access to the shop");
+  const reverse = plan("tenant denied owner access to the shop");
+  const indirect = "the judge finds that the owner denied the tenant's agent access to the shop.";
+  assert.equal(passageFit(forward, indirect).evidence.finding, undefined);
+  const coordinated = "the judge finds that the owner locked the shop and denied the tenant access to the shop.";
+  const evidence = passageFit(forward, coordinated).evidence;
+  assert.equal(evidence.finding, undefined);
+  assert.ok(evidence.boost > passageFit(reverse, coordinated).evidence.boost);
+  const relative = "the judge finds that the tenant refused entry, which prevented the landlord from making repairs.";
+  const right = passageFit(plan("tenant prevented landlord from making repairs"), relative).evidence;
+  const wrong = passageFit(plan("landlord prevented tenant from making repairs"), relative).evidence;
+  assert.equal(right.finding, undefined);
+  assert.ok(right.boost > wrong.boost);
+});
+
+test("a finding of failure to act preserves the actor and negation", () => {
+  const plan = buildSentencePlan(sentenceSeeds("owner did not give the tenant a key"));
+  const evidence = text => passageFit(plan, text).evidence;
+  assert.equal(evidence("the judge finds that the landlord’s failure to give the tenant a key was unreasonable.").finding, "supports");
+  assert.equal(evidence("the judge finds that the tenant's failure to give the landlord a key was unreasonable.").finding, "contradicts");
+  assert.equal(evidence("the judge finds that the landlord gave the tenant a key.").finding, "contradicts");
+  assert.equal(evidence("the tenant requested that the owner not give the tenant a key.").finding, undefined);
+});

@@ -1,4 +1,4 @@
-import { actorEvidence, rulingEvidence } from "./search-sentence-intent";
+import { actorEvidence, rulingEvidence, type Finding } from "./search-sentence-intent";
 import type { SentencePlan } from "./search-sentence";
 
 export type Hit = { start: number; end: number; term: number; qualified?: boolean };
@@ -13,7 +13,7 @@ export type EvidenceHints = {
   location?: boolean;
   amount?: { word: string; prefix: RegExp };
 };
-export type EvidenceWindow = { boost: number; supportsRuling?: boolean; contextHit?: Hit; span?: { start: number; end: number }; hits?: Hit[]; equivalent?: number };
+export type EvidenceWindow = { boost: number; finding?: Finding; supportsRuling?: boolean; contextHit?: Hit; span?: { start: number; end: number }; hits?: Hit[]; equivalent?: number };
 
 // Leave room for context on both sides of a match in the 270 character preview.
 const windowLength = 220;
@@ -396,7 +396,12 @@ export function evidenceWindow(plan: SentencePlan, text: string, events: Hit[], 
   if (plan.ruling || plan.actor) {
     const signal = plan.ruling ? rulingEvidence(plan.ruling, text, events, fit.exact) : actorEvidence(plan.actor!, text, events);
     if (plan.ruling && signal.adjustment > 0) best.supportsRuling = true;
+    best.finding = signal.finding;
+    // A bag of the right words can describe the reverse action or an
+    // allegation. Keep it as a fallback below direct relational evidence.
+    if (plan.actor?.access && signal.adjustment <= 0) best.boost *= 0.35;
     best.boost += signal.adjustment;
+    if (signal.context) best.contextHit = { ...signal.context, term: -1 };
     if (signal.span) best.span = signal.span;
   }
   if (plan.restricted) best.boost += restrictionEvidence(plan, text, events, best);

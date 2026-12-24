@@ -576,6 +576,7 @@ export function sentencePreview(context: SearchContext, row: ChunkRow, evidence?
   // Keep the evidence span intact in both preview lengths.
   const focus = evidence ?? fit?.evidence?.span;
   const displayHits = focus ? [{ ...focus, term: -1 }] : hits;
+  if (focus && !evidence && fit?.evidence?.contextHit) displayHits.unshift(fit.evidence.contextHit);
   const full = windowAroundHits(text, displayHits, context.snippetMaxLength);
   const short = full.length <= 270 ? full : windowAroundHits(text, displayHits, 270);
   return { full, short, match };
