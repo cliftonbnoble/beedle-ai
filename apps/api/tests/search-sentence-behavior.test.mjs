@@ -285,7 +285,7 @@ test("a negated phrasal verb stays together in the short excerpt when another ma
     "word ".repeat(48) + "courtyard inspection. " + "Later events. ".repeat(12);
   const { env } = await corpus(t, { incident: text, rule: "The courtyard must be free of bags." });
   const response = await search(env, { ...request(query), snippetMaxLength: 1200 });
-  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v10");
+  assert.equal(response.rankingVersion, "search-ranking-m08-v1-sentence-v11");
   const first = response.results[0];
   assert.equal(first.documentId, "incident");
   assert.ok(response.results.some(r => r.documentId === "rule"));
@@ -945,7 +945,7 @@ test("winter heating discovery keeps literal hits and limits expansion to nearby
   for (const q of ["heater not working in winter", "the heater did not work in winter", "my heater was not working during the winter"]) {
     runs.length=0;
     const r=await search(f.env,{...request(q),limit:12});
-    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v12");
+    assert.equal(r.rankingVersion,"partitioned-search-m08-v1-sentence-v13");
     assert.equal(new Set(runs.filter(row=>row.changed).map(row=>row.index)).size,32);
     const february = r.results.find(row => row.documentId === f.ids[8]);
     assert.match(february.matchedPassage.snippet, /February 24, the heater would not turn on/);
@@ -1655,4 +1655,39 @@ test("later words admit a decision beyond the four-word shortlist on a crowded s
   const quoted = await search(f.env, request('"amber horn" metal canopy rattled overnight'));
   assert.ok(quoted.results.length);
   assert.ok(!quoted.results.some(r => r.documentId === ids.at(-1)));
+});
+
+test("whole-dollar rent changes match grouped amounts without expanding dates, quotes or unrelated numbers", () => {
+  for (const range of ["1250 to 1680", "$1,250 to $1,680", "$1250.00 to $1,680.00"]) {
+    const seeds = sentenceSeeds("April 2021 rent increase from " + range + " was valid");
+    const plan = buildSentencePlan(seeds, { passages: 200, counts: new Map([["rent", 180], ["increase", 90]]) });
+    const amount = plan.discovery.find(t => t.word === "1250");
+    assert.deepEqual(amount.exact, ["1250", "1,250"]);
+    assert.deepEqual(plan.terms.find(t => t.word === "2021").exact, ["2021"]);
+    const text = "$1,250.00 $1250 $1,250 $1250.50 $11,250 $1,250,000 1250%";
+    assert.deepEqual(text.match(amount.direct), ["1,250.00", "1250", "1,250"]);
+  }
+  for (const q of ["rent increase in 1250", "parking permit from 1250 to 1680", "rent increase from 1250 to 1680 or from 900 to 950"]) {
+    assert.deepEqual(buildSentencePlan(sentenceSeeds(q)).terms.find(t => t.word === "1250").exact, ["1250"]);
+  }
+  assert.deepEqual(sentenceSeeds('"rent increase from 1250 to 1680"'), []);
+  assert.deepEqual(sentenceSeeds("section 37.9 rent increase from 1250 to 1680"), []);
+});
+
+test("a formatted rent change leads to the ruling and its source when the query remembers the opposite", async t => {
+  const { env } = await corpus(t, {
+    ruling: [
+      "In April 2021 the owner increased the rent from $1,250.00 to $1,680.00.",
+      "The April 2, 2021 rent increase from $1,250.00 to $1,680.00 is null and void."
+    ],
+    other: ["The rent increase in April 2021 was valid.", "The rent increase from $850 to $900 is valid."]
+  });
+  for (const range of ["1250 to 1680", "$1,250.00 to $1,680.00"]) {
+    const response = await search(env, request("April 2021 rent increase from " + range + " was valid"));
+    const first = response.results[0];
+    assert.equal(first.documentId, "ruling");
+    assert.equal(first.judicialEvidence, "contrary");
+    assert.match(first.matchedPassage.snippet, /is null and void/);
+    assert.equal(first.citationAnchor, "ruling#p1");
+  }
 });
