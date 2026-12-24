@@ -62,8 +62,8 @@ This is a review of known examples. The notices and anchor changes are observabl
 With workspace dependencies installed, use a Node version supporting `node:sqlite`. Supply a JSON array of the 32 absolute paths to closed local SQLite copies in partition order, 00 through 31. From the repository root run
 
 ```sh
-node --test apps/api/tests/search-independent-benchmark.test.mjs
-node apps/api/scripts/search-independent-benchmark.mjs "$LOCAL_PARTITION_PATHS" > "$LOCAL_REPORT"
+node --test apps/api/tests/search-independent-benchmark-behavior.test.mjs
+pnpm --silent --filter @beedle/api benchmark:search "$LOCAL_PARTITION_PATHS" > "$LOCAL_REPORT"
 ```
 
 The [runner](../apps/api/scripts/search-independent-benchmark.mjs) opens SQLite read-only with query-only mode. It verifies partition assignments, corpus totals, unique target citations and all 34 active reference anchors. It rejects open WAL or journal files. It uses the partitioned keyword pipeline with local bindings and a synthetic manifest. It needs no Cloudflare account or running application. Keep the path list and per-case report private.
@@ -108,5 +108,5 @@ The 282-question comparison includes the earlier 258 and 24 additional paraphras
 The [transfer fixture](../apps/api/tests/fixtures/search-transfer-v1.json) uses four further single-document families per L/T and date stratum, excluding the earlier draw and families already seen on the first pages of the original independent suite. The questions were written from source passages and frozen before testing. The source anchors and citations are for evaluation only. The same local command accepts a second switch.
 
 ```sh
-node apps/api/scripts/search-independent-benchmark.mjs "$LOCAL_PARTITION_PATHS" --transfer > "$TRANSFER_REPORT"
+pnpm --silent --filter @beedle/api benchmark:search "$LOCAL_PARTITION_PATHS" --transfer > "$TRANSFER_REPORT"
 ```
