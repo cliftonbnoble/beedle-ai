@@ -42,6 +42,62 @@ export function asksForJudicialEvidence(query: string) {
     || /\b(?:ruled|ordered|liable|dismissal|denial|vacated|remanded|reversed|appeal)\b/.test(text);
 }
 
+// These are checks on the displayed passage, never new retrieval terms.
+// Keep "lawful base rent" separate from "the increase is lawful".
+const liability = /\b(landlord|owner|tenant|renter)s? (?:is |are |was |were )?liable to (?:each |the |a )?(landlord|owner|tenant|renter)s?\b(?!['’])/;
+const subjectWords = /\b(?:increase|notice|charge|fee|surcharge|lease|agreement)\b/g;
+const validity = /\b(?:lawful|valid)(?: and (?:lawful|valid))?[?.]?$/;
+const adverse = /\b(?:is|was) (?:null and void|unlawful|invalid)\b/;
+const landlordRole = /^(?:owner|landlord)$/;
+const ambiguous = /\b(?:not|never|unless|might|would|could|should|if|possibly|prior|former|previous|earlier|appeal|reversed|vacated|alleging|alleges|argues|contends|reported|says|said|claims|denies|disputes)\b/;
+
+function checkDirectionOrValidity(context: SearchContext, row: ChunkRow, query: string): Selection | undefined {
+  const roles = liability.exec(query);
+  const subjects = validity.test(query) ? query.match(subjectWords) : null;
+  const subject = subjects?.length === 1 ? subjects[0] : undefined;
+  if (!context.sentence || (!roles && !subject) || (roles && subject)) return;
+  if (report.test(query) || ambiguous.test(query) || /\bwhether\b/.test(query) || demand.test(query)) return;
+  if (!(isConclusionsLikeSectionLabel(row.sectionLabel) || /^orders?\b/i.test(row.sectionLabel))) return;
+  const text = cachedNormalizedChunkText(row, context);
+  const details = specificDetails(query);
+  const topics = context.sentence.terms.filter(t => !procedural.test(t.word) && t.word !== subject
+    && !/^(?:liable|valid|lawful|each)$/.test(t.word) && !specificDetails(t.word).size);
+  // With multiple rulings in one passage, avoid assigning the first one
+  // to the entire dispute. Preserve the existing excerpt instead.
+  const clauses = Array.from(text.matchAll(boundary)).filter(([s]) => {
+    if (!(roles ? liability : adverse).test(s)) return false;
+    const values = specificDetails(s);
+    return Array.from(details).every(d => values.has(d));
+  });
+  if (clauses.length !== 1) return;
+  const match = clauses[0]!;
+  const sentence = match[0];
+  if (report.test(sentence) || demand.test(sentence) || conditionalResult.test(sentence) ||
+      earlierRuling.test(sentence) || ambiguous.test(sentence) || /\b(?:but|except|however|sought|allegation|disputed)\b/.test(sentence)) return;
+  const cue = roles ? liability.exec(sentence) : adverse.exec(sentence);
+  if (!cue) return;
+  if (/\b(?:whether|that|may(?! \d)|or|and|either)\b/.test(sentence.slice(0, cue.index))) return;
+  // A service fee and a parking fee can have opposite dispositions.
+  // Require independent subject evidence, apart from dates and amounts.
+  if (topics.length && !topics.some(t => {
+    t.direct.lastIndex = 0;
+    return t.direct.test(sentence);
+  })) return;
+  const start = match.index + cue.index;
+  const span = { start, end: start + cue[0].length };
+  if (roles) {
+    if (!/ (?:is|are|was|were) liable /.test(cue[0]) ||
+        landlordRole.test(roles[1]!) === landlordRole.test(roles[2]!) ||
+        landlordRole.test(cue[1]!) === landlordRole.test(cue[2]!) ||
+        /\bliable\b/.test(sentence.slice(cue.index + cue[0].length))) return;
+    if (landlordRole.test(roles[1]!) !== landlordRole.test(cue[1]!)) return { row, span, notice: "direction" };
+    return;
+  }
+  // A different charge in the same paragraph cannot prove a contradiction.
+  const named = sentence.slice(0, cue.index).match(subjectWords);
+  if (named?.length === 1 && named[0] === subject) return { row, span, notice: "contrary" };
+}
+
 function outcomeQuestion(query: string) {
   if (report.test(query) || /\b(?:said|told|reported|allegation|appeal|vacated|reversed|remanded|not denied|not rejected|(?:requested|sought) by)\b/.test(query)) return;
   if (/\bdenied (?:access|entry|permission|receiving|knowing|that)\b/.test(query)) return;
@@ -64,8 +120,9 @@ export function judicialPassage(context: SearchContext, original: ChunkRow, cand
   if (!plan || context.requiredPhrases || original.fileType !== "decision_docx") return;
   if (plan.actor) return sentenceFit(context, original)?.evidence?.finding === "contradicts"
     ? { row: original, notice: "direction" } : undefined;
-  const intent = outcomeQuestion(normalize(context.query));
-  if (!intent) return;
+  const query = normalize(context.query);
+  const intent = outcomeQuestion(query);
+  if (!intent) return checkDirectionOrValidity(context, original, query);
   const fit = sentenceFit(context, original)!;
   const finding = fit.evidence?.finding;
   if (finding) return finding === "contradicts" ? { row: original, notice: "contrary" } : undefined;
