@@ -2,7 +2,7 @@
 // which the remembered request was rejected. Keep that decision reachable.
 import type { SearchResponse } from "@beedle/shared";
 import { cachedNormalizedChunkText, isConclusionsLikeSectionLabel } from "./search-query-analysis";
-import { rentChange } from "./search-rent-change";
+import { matchesRentChange, rentChange } from "./search-rent-change";
 import { servicePlace } from "./search-sentence-intent";
 import { sentenceFit } from "./search-sentence";
 import { normalize } from "./search-text";
@@ -48,10 +48,10 @@ export function asksForJudicialEvidence(query: string) {
 const liability = /\b(landlord|owner|tenant|renter)s? (?:(?:is|are|was|were) (?:(?:therefore|accordingly|hereby) )?)?liable to (?:each |the |a )?(landlord|owner|tenant|renter)s?\b(?!['’])/;
 // Allow an affirmative finding at the start of a sentence. An embedded
 // "that" in a claim, hypothetical or negative finding stays ambiguous.
-const findingLead = /^(?:the )?(?:evidence (?:established|establishes)|(?:judge|hearing officer|board) (?:finds|concludes|determines)) that (?:the )?$/;
+const findingLead = /^(?:it is (?:therefore )?determined|(?:the )?(?:evidence (?:established|establishes)|(?:judge|hearing officer|board) (?:finds|concludes|determines))) that (?:the )?$/;
 const subjectWords = /\b(?:increase|notice|charge|fee|surcharge|lease|agreement)\b/g;
 const validity = /\b(?:lawful|valid)(?: and (?:lawful|valid))?[?.]?$/;
-const adverse = /\b(?:is|was) (?:null and void|unlawful|invalid)\b/;
+const adverse = /\b(?:is|was) (?:(?:therefore|accordingly) )?(?:null and void|unlawful|invalid)\b/;
 const landlordRole = /^(?:owner|landlord)$/;
 const ambiguous = /\b(?:not|never|unless|might|would|could|should|if|possibly|prior|former|previous|earlier|appeal|reversed|vacated|alleging|alleges|argues|contends|reported|says|said|claims|denies|disputes)\b/;
 
@@ -101,7 +101,7 @@ function checkDirectionOrValidity(context: SearchContext, row: ChunkRow, query: 
   }
   // A different charge in the same paragraph cannot prove a contradiction.
   const change = rentChange(query);
-  if (change && rentChange(lead)?.key !== change.key) return;
+  if (change && !matchesRentChange(lead, change.key)) return;
   const named = lead.match(subjectWords);
   if (named?.length === 1 && named[0] === subject) return { row, span, notice: "contrary" };
 }
@@ -177,7 +177,7 @@ export function judicialPassage(context: SearchContext, original: ChunkRow, cand
         const details = specificDetails(nearby);
         if (Array.from(intent.details).some(value => !details.has(value))) continue;
       }
-      if (change && rentChange(nearby)?.key !== change.key) continue;
+      if (change && !matchesRentChange(nearby, change.key)) continue;
       const terms = mentions(nearby);
       const subject = party.exec(sentence.slice(0, cue.index));
       const checkParty = subject && intent.recipient && subject[1] !== intent.recipient &&

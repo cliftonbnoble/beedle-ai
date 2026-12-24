@@ -39,10 +39,10 @@ function derivedForms(word: string) {
 }
 
 export function sentenceSeeds(query: string, mixed = false): Seed[] {
-  const change = !mixed && rentChange(normalize(query));
-  if (change) query = normalize(query).replace(change.raw, "from " + change.key);
-  if (/["“”„‟]|\b[TL][\s-]?\d{4,}\b|\b\d{1,4}\.\d+/i.test(query)) return [];
-  const normalized = normalize(query);
+  let normalized = normalize(query);
+  const change = !mixed && rentChange(normalized);
+  if (change) normalized = normalized.replace(change.raw, "from " + change.key);
+  if (/["“”„‟]|\b[TL][\s-]?\d{4,}\b|\b\d{1,4}\.\d+/i.test(normalized)) return [];
   // Only join known compounds. Keep the typed tokens for match labels and
   // cursor snapshots, while counting the whole concept once in a sentence.
   const compound = !mixed && normalized.match(bedBug)?.[0];

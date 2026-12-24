@@ -219,3 +219,15 @@ test("the same numbers in a different rent change do not establish invalidity", 
   }
   assert.equal(reviewLead(q, ruling.replace("April", "July")).notice, undefined);
 });
+
+test("a percentage may qualify the same increase without restating rent", () => {
+  const q = "May 2006 rent increase from 740 to 775";
+  const text = "The 4.73% increase from $740.00 to $775.00 on May 1, 2006 is therefore null and void.";
+  assert.equal(reviewLead(q + " was valid", text).notice, "contrary");
+  const request = review(q + " null and void", "The rent increase was disputed.", text);
+  assert.equal(request.id, "outcome");
+  assert.equal(request.notice, undefined);
+  assert.equal(reviewLead(q + " was valid", text.replace("increase", "parking fee increase")).notice, undefined);
+  assert.equal(reviewLead("tenant liable to owner for reduced elevator service",
+    "It is therefore determined that the landlord is liable to the tenant for reduced elevator service.").notice, "direction");
+});
