@@ -9,8 +9,8 @@ export const sentenceVocabularySql = `
 
 export type VocabularyRow = { passages: number; frequencies: string };
 
-export function vocabularyForms(seeds: { forms: string[] }[]) {
-  return JSON.stringify([...new Set(seeds.flatMap(seed => seed.forms))]);
+export function vocabularyForms(seeds: { forms: string[]; derived?: string[] }[]) {
+  return JSON.stringify([...new Set(seeds.flatMap(seed => [...seed.forms, ...(seed.derived ?? [])]))]);
 }
 
 // A successful lookup distinguishes an absent term (zero) from a word we

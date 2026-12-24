@@ -43,7 +43,7 @@ const dispositionTerms: Record<AssistantDiscoveryDisposition,string[]> = {
 export function mergePartitionSearchResults(
   snapshots:Snapshot[],
   preference?:ReadonlyMap<string,number>,
-  options?:{preserveLowSignalOrder?:boolean}
+  options?:{preserveLowSignalOrder?:boolean; passageTexts?:ReadonlyMap<string,string>}
 ) {
   const results=snapshots.flatMap(snapshot=>snapshot.results);
   const identities=new Set<string>();
@@ -67,6 +67,19 @@ export function mergePartitionSearchResults(
       guarded.push(row);
       lowSignalCount+=1;
     }
+  }
+  if (options?.passageTexts) {
+    // Repeated evidence from the same dated decision should yield to a
+    // comparably relevant alternative. Keep all versions reachable.
+    const seen = new Set<string>();
+    for (const [index, row] of guarded.entries()) {
+      const text = options.passageTexts.get(row.documentId);
+      if (!text || text.length < 80 || !row.citation || !row.decisionDate) continue;
+      const key = JSON.stringify([row.citation, row.decisionDate, text]);
+      if (seen.has(key)) guarded[index] = { ...row, score: Math.max(0, row.score - 0.5) };
+      seen.add(key);
+    }
+    guarded.sort((a,b) => b.score - a.score);
   }
   return guarded.slice(0,searchSessionPolicy.maxResults);
 }
@@ -247,7 +260,7 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const discoveryQuery=comparisonTerms.length >= 2 ? comparisonTerms.join(' ') : input.query;
   const expanded=expandQueryForRetrieval(enhanceQueryWithIndexCodeContext(discoveryQuery,input.filters));
   const discoveryTopics=comparisonTerms.length >= 2 ? comparisonTerms : topical;
-  const terms=(discoveryTopics.length ? [...new Set([...discoveryTopics,...assistantTopicTerms(expanded)])]
+  const ordinaryTerms=(discoveryTopics.length ? [...new Set([...discoveryTopics,...assistantTopicTerms(expanded)])]
     : [...new Set([...rawDiscoveryTerms,...meaningfulDiscoveryTerms(expanded)])]).slice(0,16);
   // Outcome terms alone are too common to identify the actual issue behind an
   // award, such as a broken service or requested repair.
@@ -258,6 +271,9 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const sentence = keyword && !quoted
     ? preparedSentence ?? await prepareSentencePlan(env, input.query, sample.map(part => part.database))
     : undefined;
+  const terms = sentence && !required
+    ? [...new Set([...ordinaryTerms, ...sentence.discovery.flatMap(term => term.roots)])]
+    : ordinaryTerms;
   const publicTopicTerms=!assistantTopic && !selected && (quoted || rawDiscoveryTerms.length >= 2)
     ? rawDiscoveryTerms : [];
   const direct = sentence && !selected
@@ -299,6 +315,8 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const topicalParams = split ? clauses : [preferred];
   const topicalHits = split ? relatedPassages(clauses, relatedLimit)
     : `topical_hits AS MATERIALIZED (${passageHits(required ? 'search_chunks_fts' : 'search_body_substrings', plainSentence, relatedLimit)})`;
+  const anchorQuery = plainSentence && sentence?.anchors.length
+    ? "chunk_text : (" + sentence.anchors.map(ftsQuote).join(" OR ") + ")" : "";
   const preferredSelection=preferred ? `WITH scoped_documents AS NOT MATERIALIZED (SELECT d.id,d.decision_date${required?.citation?',d.citation':''} FROM documents d ${scope.where}),
     ${strict ? `strict_hits AS MATERIALIZED (${passageHits('search_chunks_fts', plainSentence)}),` : ''}
     ${plainSentence ? 'strict_coverage AS MATERIALIZED (SELECT COUNT(DISTINCT documentId) >= ? AS enough FROM strict_hits),' : ''}
@@ -335,13 +353,23 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const discover = async (part: typeof parts[number], deferAt: number) => {
     const skipFallback = plainSentence && preferredCount >= candidateLimit;
     const topicalLimit = plainSentence && strictCount >= candidateLimit ? 0 : discoveryLimit * 2;
+    // Only rank the loose fill when the partition has room after the
+    // stronger lanes. Leave those lanes and the metadata fallback intact.
+    const anchor = anchorQuery && !skipFallback;
+    const anchorLimit = `CASE WHEN (SELECT count(*) FROM preferred_ids) < ${perShardLimit} THEN ${discoveryLimit} ELSE 0 END`;
+    const anchorJoin = anchor ? ` LEFT JOIN (
+      SELECT documentId,MIN(hitRank) AS bodyRank FROM (
+        ${passageHits('search_chunks_fts', true, anchorLimit)}
+      ) GROUP BY documentId
+    ) a ON a.documentId=d.id` : '';
+    const rank = anchor ? 'COALESCE(p.topicalRank,a.bodyRank)' : 'p.topicalRank';
     const ordinary = `SELECT d.id AS documentId,COALESCE(d.decision_date,'') AS decisionDate
-      ${preferred?',p.topicalRank AS topicalRank':''}${strict?',p.lane AS lane':''}${winter ? ',NULL AS winterChunk' : ''} FROM ${discoverySource} ${preferredJoin}
-      ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?'p.topicalRank IS NULL,p.topicalRank,':''} ${dateOrder},d.id LIMIT ?`;
+      ${preferred?`,${rank} AS topicalRank`:''}${strict?',p.lane AS lane':''}${winter ? ',NULL AS winterChunk' : ''} FROM ${discoverySource} ${preferredJoin}${anchorJoin}
+      ${discoveryScope} ${skipFallback ? requirePreferred : text} ORDER BY ${strict?'p.lane IS NULL,p.lane,':''} ${preferred?`${rank} IS NULL,${rank},`:''} ${dateOrder},d.id LIMIT ?`;
     const select = winter ? `SELECT * FROM (${ordinary})${seasonalHits}` : ordinary;
     const sql = `${preferredSelection} ${select}`;
     const params = [...scope.params,...(strict?[strict,discoveryLimit*2]:[]),...(plainSentence?[deferAt]:[]),
-      ...(preferred?[...topicalParams,topicalLimit]:[]),...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),
+      ...(preferred?[...topicalParams,topicalLimit]:[]),...(anchor?[anchorQuery]:[]),...(required?.citation?[required.citation]:match && !skipFallback?[match,match]:[]),
       perShardLimit,...(winter?[winter,perShardLimit]:[])];
     let rows: DiscoveryRow[];
     if (localTerms && !ready.has(part.index)) {
@@ -407,13 +435,14 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   }
   // Discovery already applied the publication predicate to each candidate.
   // The ranking pipeline rechecks it in its own filtered reads.
+  const passageTexts = plainSentence ? new Map<string,string>() : undefined;
   const snapshots:Snapshot[] = await mapPartitions(parts.filter(part=>byPartition.has(part.index)), async part=>{
     const {budget,database}=env.SEARCH_WORK_BUDGET!.forkDatabase(part.database);
     const child={...ready.get(part.index)!,DB:database,CORPUS_EXACT_INDEX_COVERAGE:exactCoverage,SEARCH_WORK_BUDGET:budget};
     const documentIds=byPartition.get(part.index)!;
     return runSearchInternal(child,{...input,query:rankQuery,cursor:undefined,offset:0,
       limit:searchSessionPolicy.candidatePageSize},input.queryType||'keyword',kind==='debug',
-      {candidateDocumentIds: documentIds, sentence, assistantTopic, skipSpellCorrection: !assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
+      {candidateDocumentIds: documentIds, sentence, passageTexts, assistantTopic, skipSpellCorrection: !assistantTopic, seasonalEvidence, localCounts:countsByPartition.get(part.index),
         // A strict discovery hit makes an empty first read unlikely. This
         // only chooses a SQL plan. The phrase query still runs in full.
         combinePhraseTiers: plainSentence && !strictPartitions.has(part.index)});
@@ -426,5 +455,5 @@ async function searchPartitionsOnce(env:Env,input:Input,kind:'search'|'debug',as
   const preserveLowSignalOrder=input.queryType==='citation_lookup'
     || input.queryType==='party_name'
     || /appearance|appearances|caption|questions presented|parties/i.test(input.query);
-  return {snapshots,results:mergePartitionSearchResults(snapshots,preference,{preserveLowSignalOrder}),revision};
+  return {snapshots,results:mergePartitionSearchResults(snapshots,preference,{preserveLowSignalOrder,passageTexts}),revision};
 }

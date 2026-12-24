@@ -2,13 +2,14 @@ import { conceptVariantsForToken, regularSearchForms, irregularVariantsForToken 
 import { cachedNormalizedChunkText } from "./search-query-analysis";
 import { escapeRegex, normalize, SHORT_FILLER_TOKENS, STOPWORD_TOKENS, tokenize, uniq } from "./search-text";
 import type { ChunkRow, SearchContext } from "./search-types";
+import { actorRequest, rulingRequest } from "./search-sentence-intent";
 import { evidenceWindow, type EvidenceHints, type Hit, type EvidenceWindow } from "./search-sentence-evidence";
 
 export const SENTENCE_FIT_BOOST = 2;
 // A directly supported passage wins a close race against a partial topic match.
 export const ALL_TERMS_BOOST = 0.25;
 export type Vocabulary = { passages: number; counts: Map<string, number> };
-type Seed = EvidenceHints & { compound?: string[]; word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
+type Seed = EvidenceHints & { query?: string; guardCoverage?: boolean; afterAnd?: boolean; derived?: string[]; compound?: string[]; word: string; forms: string[]; qualifier?: "in" | "out" | "during" };
 const bedBug = /(?<![a-z0-9_-])bed[ -]?bugs?(?![a-z0-9_-])/gi;
 const joinedBedBugForms = ["bedbug", "bedbugs"];
 const bedBugForms = [...joinedBedBugForms, "bed bug", "bed bugs", "bed-bug", "bed-bugs"];
@@ -18,6 +19,23 @@ export function expandBedBugSpelling(query: string) {
 }
 
 const amounts = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+
+// Candidate roots are looked up alongside the typed forms. Never strip a
+// negative prefix or let these guesses qualify for exact-word credit.
+function derivedForms(word: string) {
+  if (!/^[a-z]{6,64}$/.test(word)) return [];
+  if (/(?:tion|sion|ment)al$/.test(word)) return [word.slice(0, -2)];
+  if (/tural$/.test(word)) return [word.slice(0, -2) + "e"];
+  if (/ments?$/.test(word)) {
+    const stem = word.replace(/ments?$/, "");
+    if (stem.length >= 4) return [stem.endsWith("e") ? stem + "d" : stem + "ed"];
+  }
+  if (/ations?$/.test(word)) {
+    const stem = word.replace(/ations?$/, "");
+    if (stem.length >= 4) return [stem + "ate", stem + "ated"];
+  }
+  return [];
+}
 
 export function sentenceSeeds(query: string, mixed = false): Seed[] {
   if (/["“”„‟]|\b[TL][\s-]?\d{4,}\b|\b\d{1,4}\.\d+/i.test(query)) return [];
@@ -29,8 +47,11 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
   const negated = new Set(Array.from(normalized.matchAll(/n['’]t ([a-z]+)/g), match => match[1]));
   // Keep time and quantity words in a sentence, but never promote generic
   // short tokens like "you", "get" and "any" to scarce content terms.
-  const words = uniq(tokens).filter(word => word.length >= 3 && !STOPWORD_TOKENS.has(word)
-    && (!SHORT_FILLER_TOKENS.has(word) || /^(?:day|one|two)$/.test(word)));
+  const particle = /^(?:up|off|down|away|back|out)$/;
+  const conjunction = tokens.indexOf("and");
+  const words = uniq(tokens.filter((word, i) => word.length >= 3 && !STOPWORD_TOKENS.has(word)
+    && (!SHORT_FILLER_TOKENS.has(word) || /^(?:day|one|two)$/.test(word)
+      || (tokens[i - 1] === "not" && particle.test(tokens[i + 1] ?? "")))));
   if (words.length < (mixed ? 1 : 2)) return [];
   // Tokenization drops isolated digits. Keep a quantity with its unit for
   // scoring only, without adding numbers to the discovery query or session.
@@ -44,12 +65,28 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
   }
   // Keep broad matches when several different durations are requested.
   const duration = durations.length === 1 ? durations[0] : undefined;
-  return words.slice(0, 32).map(word => {
+  // Two coordinated actions may share a subject. Also protect durations
+  // that cannot be reduced to a single number for the usual window check.
+  const firstPast = tokens.findIndex(word => /[a-z]{3}ed$/.test(word));
+  const guardCoverage = (firstPast >= 0 && tokens.some((token, i) => i > firstPast
+    && /^(?:and|or)$/.test(token) && /[a-z]{3}ed$/.test(tokens[i + 1] ?? "")))
+    || /\b(?:few|several|many|multiple) (?:hours|days|weeks|months|years)\b/.test(normalized);
+  return words.slice(0, 32).map((word, index) => {
     // “Moved out” and “moved in” describe opposite events. A particle
     // can qualify a verb without becoming an independent search term.
     const at = tokens.indexOf(word);
     const next = tokens[at + 1];
-    const seed: Seed = { word, forms: regularSearchForms(word) };
+    // Plural nouns ending in -ues are ambiguous with verbs ending in -ue.
+    // An occurrence of "issued" is not a match for "issues".
+    const forms = !mixed && /^flood(?:s|ed|ing)?$/.test(word)
+      ? uniq([word, "flood", "floods", "flooded", "flooding"])
+      : /ues$/.test(word) ? [word, word.slice(0, -1)] : regularSearchForms(word);
+    const seed: Seed = { word, forms, derived: mixed ? [] : derivedForms(word) };
+    // Retain query context once, before the rarity cut. Quoted searches
+    // use only the literal filters and their original unquoted terms.
+    if (!mixed && index === 0) seed.query = normalized;
+    if (guardCoverage) seed.guardCoverage = true;
+    if (conjunction > 0 && at > conjunction) seed.afterAnd = true;
     if (compound && (word === "bed" || word === "bugs")) seed.compound = tokenize(compound);
     const previous = tokens[at - 1] ?? "";
     if (/^(?:no|not|never|without)$/.test(previous) || negated.has(word)) seed.negative = true;
@@ -65,7 +102,7 @@ export function sentenceSeeds(query: string, mixed = false): Seed[] {
       const simple = tail.length === 1 || (tail.length === 2 && /^(?:[a-z]+(?:ing|ed)|broken)$/.test(tail[0]!));
       if (simple && target && words.includes(target)) seed.repairTarget = target;
     }
-    if (seed.negative && next && /^(?:up|off|down|away|back)$/.test(next)) seed.particle = next;
+    if (seed.negative && next && particle.test(next)) seed.particle = next;
     if (next === "into" && word.endsWith("ing")) seed.into = true;
     if (/^(?:in|on|around|at)$/.test(previous === "the" ? tokens[at - 2] ?? "" : previous)) seed.location = true;
     if (duration?.unit === word) seed.amount = duration;
@@ -97,11 +134,13 @@ function pattern(forms: string[], flags = "g") {
 // Use the same term weights in every partition. Summed row counts approximate the
 // union of a word's forms (a passage can contain both singular and plural).
 export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
-  const terms = seeds.map(({ word, forms, qualifier, ...hints }, index) => {
+  const terms = seeds.map(({ word, forms, derived, qualifier, query: _query, ...hints }, index) => {
     const exact = forms.filter(form => form === word || !vocabulary || vocabulary.counts.has(form));
     // The irregular dictionary includes related concepts such as "mold" → "mildew".
     // Reserve full credit for surface forms, even when the dictionary mixes the two.
-    const loose = uniq([...irregularVariantsForToken(word), ...conceptVariantsForToken(word)])
+    const roots = derived?.filter(form => (vocabulary?.counts.get(form) ?? 0) > (vocabulary?.counts.get(word) ?? 0)
+      && !seeds.some(seed => seed.forms.includes(form))) ?? [];
+    const loose = uniq([...roots, ...irregularVariantsForToken(word), ...conceptVariantsForToken(word)])
       .filter(form => !exact.includes(form));
     const df = exact.reduce((n, form) => n + (vocabulary?.counts.get(form) ?? 0), 0);
     const weight = vocabulary ? Math.log((vocabulary.passages + 1) / (Math.min(vocabulary.passages, df) + 0.5)) : 1;
@@ -109,7 +148,7 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
       if (qualifier === "during") return ["during the " + form, "during " + form];
       return qualifier === "out" ? [form + " out"] : [form + " in", form + " into"];
     }));
-    return { word, index, weight, exact, loose, qualified, qualifier, ...hints, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
+    return { word, index, weight, exact, loose, roots, qualified, qualifier, ...hints, direct: pattern(exact), related: loose.length ? pattern(loose) : null };
   }).sort((a, b) => b.weight - a.weight || a.index - b.index).slice(0, 8);
   const selected = (count: number) => terms.slice(0, count).sort((a, b) => a.index - b.index);
   // Keep the original word groups for candidate discovery. Combining them
@@ -117,6 +156,11 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
   const discoveryTerm = (term: typeof terms[number]) => term.compound
     ? { ...term, exact: [...term.exact, ...joinedBedBugForms] } : term;
   const lexical = selected(8);
+  // In a weak match, specific words in the body are more informative than
+  // the decision date. Exclude very common words from this fallback scan.
+  const anchors = selected(6).filter(term => term.weight >= Math.log(100) && !term.negative)
+    .flatMap(term => [...term.exact, ...term.roots].filter(form =>
+      vocabulary && (vocabulary.counts.get(form) ?? Infinity) <= vocabulary.passages / 100));
   const spoilage = lexical.some(t => t.word === "food") && lexical.some(t => t.word === "spoiled");
   const inward = lexical.some(term => term.into);
   const ordered = lexical.flatMap((term, i) => {
@@ -126,6 +170,12 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
     }
     // These are contextual alternatives in a passage, not additional
     // discovery terms. Keep loose matches distinct from the typed words.
+    if (term.word === "basement") {
+      // Don't give "based on the evidence" credit for a location. Keep
+      // candidate discovery independent from this stricter passage test.
+      const forms = term.loose.filter(form => form !== "based");
+      return [{ ...term, related: forms.length ? pattern(forms) : null }];
+    }
     if (inward && term.word === "neighbor") {
       return [{ ...term, related: withAlternative(term.related, /(?<=\bfrom (?:the |an? )?)neighbou?ring(?= (?:unit|apartment|room)\b)/) }];
     }
@@ -150,8 +200,27 @@ export function buildSentencePlan(seeds: Seed[], vocabulary?: Vocabulary) {
   // "Not working" alone could refer to any service. Require another
   // content word when available, but allow a lone subject like "no heat".
   const timed = subjects.filter(i => !ordered[i]!.negative);
+  const query = seeds[0]?.query;
+  // A long question can lose an entire common phrase at the rarity cut.
+  // Keep adjacent omitted words for corroboration only, never discovery.
+  const omitted = seeds.filter(seed => !terms.some(term => term.word === seed.word)).map(seed => seed.word);
+  const tokens = query && omitted.length >= 2 ? tokenize(query) : [];
+  const pairs = tokens.flatMap((word, i) => omitted.includes(word) && omitted.includes(tokens[i + 1] ?? "")
+    ? [word + " " + tokens[i + 1]] : []);
+  const right = ordered.filter(term => term.afterAnd).length;
   return {
     terms: ordered,
+    ruling: query ? rulingRequest(query, ordered) : undefined,
+    actor: query ? actorRequest(query, ordered) : undefined,
+    contextPhrase: pairs.length ? pattern(uniq(pairs)) : undefined,
+    anchors,
+    guardCoverage: seeds.some(seed => seed.guardCoverage),
+    paired: query && right >= 2 && ordered.length - right >= 2 ? [ordered.length - right, right] : undefined,
+    // Only a loss of use or access warrants looking for nearby restrictions.
+    // Unrelated adjectives (e.g. "unreasonable") and double negatives do not.
+    restricted: /\b(?:not|never) be (?:used|accessed)\b/.test(query ?? "") || ordered.some(t => t.negative ? /^(?:use|used|access|accessible|available)$/.test(t.word)
+      : /^(?:unusable|inaccessible|unreachable|unavailable)$/.test(t.word)),
+    definitionQuery: seeds.some(seed => /^(?:defin(?:e|ition|ed|es)|means|ordinance|section|statutory|code|rule)$/.test(seed.word)),
     compound: ordered.find(term => term.compound),
     repairObject: repairTarget ? ordered.findIndex(term => term.word === repairTarget) : -1,
     passiveDirections: ordered.some(term => term.passive)

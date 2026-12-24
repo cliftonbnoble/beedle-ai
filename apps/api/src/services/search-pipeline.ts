@@ -43,6 +43,7 @@ export async function runSearchInternal(
     seasonalEvidence?: ReadonlyMap<string, ReadonlySet<string>>;
     localCounts?: ReadonlyMap<string, number>;
     combinePhraseTiers?: boolean;
+    passageTexts?: Map<string, string>;
   }
 ) {
   // A partition can rank more than eight candidates. Scope retrieval to all
@@ -368,7 +369,12 @@ export async function runSearchInternal(
       : "";
   let lexicalRows: ChunkRow[] = [];
   const literalSpanChunkTextByDocument = new Map<string, string>();
-  const indexedLexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
+  const lexicalTerms = keywordTermsOverride?.length ? keywordTermsOverride : [effectiveQuery];
+  // A tie in the discovery terms can leave only remedy words. Keep the
+  // subject in the same lookup so the actual ruling can displace a request.
+  const rulingTerms = sentence?.ruling?.required.map(i => sentence.terms[i]!.word) ?? [];
+  const indexedLexicalTerms = sentence && !required
+    ? [...new Set([...lexicalTerms, ...sentence.discovery.flatMap(term => term.roots), ...rulingTerms])] : lexicalTerms;
   const hasIndexedTrigramTerm = indexedLexicalTerms.some((term) => Array.from(term).length >= 3);
   const supplement = !skipLexicalForVectorFirstIssueSearch && !required && literalQuotedSpans.length === 0 && hasIndexedTrigramTerm;
   const includeParagraphEnd = parsed.filters.documentIds?.some(id => internalOptions?.seasonalEvidence?.has(id));
@@ -1809,6 +1815,11 @@ export async function runSearchInternal(
     const evidence = matched && winterHeatingPassage(row, matched, decisionScopeMerged);
     const display = evidence?.row ?? row;
     const preview = sentencePreview(context, display, evidence?.span);
+    // Use the source passage before display truncation. Never serialize
+    // this request-local comparison key into the result or session.
+    if (preview && internalOptions?.passageTexts && !internalOptions.passageTexts.has(row.documentId)) {
+      internalOptions.passageTexts.set(row.documentId, normalize(display.chunkText));
+    }
     const evidenceParagraph = evidence && heatingParagraph(display, evidence.span);
     const displayScore = display === row ? diagnostics :
       preScoredByChunkId.get(display.chunkId) ?? scoreRow(display, vectorScores.get(display.chunkId) ?? 0, context);

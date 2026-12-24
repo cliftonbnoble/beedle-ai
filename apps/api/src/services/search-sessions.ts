@@ -1,7 +1,7 @@
 import { VECTOR_PIPELINE_VERSION, CHUNKER_VERSION, RETRIEVAL_CHUNKER_VERSION } from "./vector-profile";
 import type { Env, DatabaseEnv } from '../lib/types';
 import type { SearchRequest, SearchResponse } from '@beedle/shared';
-import { tokenize } from './search-text';
+import { openKeywordText, tokenize } from './search-text';
 import { RequestConflictError, RequestValidationError, SearchIndexUnavailableError } from '../lib/http';
 import { assertCorpusPartitionRevisions } from './corpus-partitions';
 import {corpusPartitionPolicy} from '../../scripts/lib/corpus-partition-contract.mjs';
@@ -9,7 +9,7 @@ export const searchRankingVersion='search-ranking-m08-v1';
 // Keep the recovery-pinned corpus policy as the base. Invalidate old application
 // snapshots on an ordering change without modifying the sealed release contract.
 export const rankingVersionFor = (env: Env) =>
-  env.CORPUS_PARTITIONS_JSON ? corpusPartitionPolicy.rankingVersion + '-sentence-v9' : searchRankingVersion + '-sentence-v7';
+  env.CORPUS_PARTITIONS_JSON ? corpusPartitionPolicy.rankingVersion + '-sentence-v10' : searchRankingVersion + '-sentence-v8';
 export const searchSessionPolicy={scope:'public-published-corpus-v1',ttlMs:600_000,maxBytes:524_288,maxExpandedBytes:8*1024*1024,totalBytes:16*1024*1024,totalSessions:256,maxResults:200,cleanupBatch:32,candidatePageSize:20} as const;
 // Older Workers reject this scope as expired if the deployment is rolled back.
 const compressedScope = 'public-published-corpus-gzip-v1';
@@ -36,7 +36,7 @@ type Snapshot = {
 // Missing words in particular are private user input. Keep only token positions
 // in the saved snapshot and resolve them after the cursor's request check.
 function packMatches(results: Snapshot['results'], query: string) {
-  const tokens = tokenize(query);
+  const tokens = tokenize(openKeywordText(query));
   const positions = (terms: string[]) => terms.map(term => tokens.indexOf(term)).filter(i => i >= 0);
   return results.map(result => {
     if (!result.queryMatch) return result;
@@ -48,7 +48,7 @@ function packMatches(results: Snapshot['results'], query: string) {
 }
 
 function restoreMatches(results: Snapshot['results'], query: string) {
-  const tokens = tokenize(query);
+  const tokens = tokenize(openKeywordText(query));
   const words = (indices: number[]) => indices.flatMap(i => tokens[i] ?? []);
   for (const result of results) {
     const positions = result.matchPositions;

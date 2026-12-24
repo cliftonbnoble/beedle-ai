@@ -545,6 +545,7 @@ export function sentencePreview(context: SearchContext, row: ChunkRow, evidence?
   const local = fit?.evidence?.hits;
   const equivalent = fit?.evidence?.equivalent ?? 0;
   const hits = [...(fit?.hits ?? [])];
+  if (fit?.evidence?.contextHit) hits.push(fit.evidence.contextHit);
   // Keep distant terms visible, but center repeated words on the occurrence
   // that earned the score.
   if (local) {
@@ -561,9 +562,12 @@ export function sentencePreview(context: SearchContext, row: ChunkRow, evidence?
   }
   if (!hits.length) return;
   const match = { matched: [] as string[], viaSynonym: [] as string[], missing: [] as string[] };
+  const heading = !evidence && fit?.evidence?.heading;
+  const showHeading = heading && context.snippetMaxLength >= heading.length + 140;
   if (fit && context.sentence) {
     for (const [i, term] of context.sentence.terms.entries()) {
-      const group = (fit.exact | equivalent) & (1 << i) ? match.matched : fit.related & (1 << i) ? match.viaSynonym : match.missing;
+      const inTitle = heading && showHeading && new RegExp(term.direct.source, "i").test(heading);
+      const group = inTitle || ((fit.exact | equivalent) & (1 << i)) ? match.matched : fit.related & (1 << i) ? match.viaSynonym : match.missing;
       if (term.compound) group.push(...term.compound.slice(0, 8 - group.length));
       else if (group.length < 8) group.push(term.word);
     }
@@ -575,7 +579,15 @@ export function sentencePreview(context: SearchContext, row: ChunkRow, evidence?
   // Keep the evidence span intact in both preview lengths.
   const focus = evidence ?? fit?.evidence?.span;
   const displayHits = focus ? [{ ...focus, term: -1 }] : hits;
-  const full = windowAroundHits(text, displayHits, context.snippetMaxLength);
-  const short = full.length <= 270 ? full : windowAroundHits(text, displayHits, 270);
+  if (focus && !evidence && fit?.evidence?.contextHit) displayHits.unshift(fit.evidence.contextHit);
+  const excerpt = (limit: number) => {
+    // Keep the link on the disposition. Quote its preceding issue heading
+    // only when the preview has room for both pieces of source text.
+    const prefix = showHeading ? heading + " … " : "";
+    const body = windowAroundHits(text, displayHits, limit - prefix.length);
+    return prefix ? prefix + body.replace(/^…\s*/, "") : body;
+  };
+  const full = excerpt(context.snippetMaxLength);
+  const short = full.length <= 270 ? full : excerpt(270);
   return { full, short, match };
 }

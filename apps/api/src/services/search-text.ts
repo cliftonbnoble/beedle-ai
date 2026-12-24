@@ -42,6 +42,25 @@ export function tokenize(input: string): string[] {
     .filter((item) => item.length > 1);
 }
 
+// Ordinary punctuation is not an instruction to require the entire sentence
+// verbatim. Normalize before both discovery and scoring, keeping identifiers,
+// standalone compounds, protected legal phrases and quoted spans intact.
+export function openKeywordText(query: string): string {
+  if (!/[-'’]/.test(query) || !/\S\s+\S/.test(query)
+    || /["“”„‟]|\b\d+\.\d|\b[a-z]{1,4}[ -]?\d{3,}|\d-|-[0-9]/i.test(query)) return query;
+  const words = query
+    .replace(/\bwon['’]t\b/gi, "will not")
+    .replace(/\bcan['’]t\b/gi, "can not")
+    .replace(/\bshan['’]t\b/gi, "shall not")
+    .replace(/\b(could|would|should|do|does|did|has|have|had|is|are|was|were|must)n['’]t\b/gi, "$1 not")
+    .replace(/\b([a-z]+)['’]s\b/gi, (original, noun: string) =>
+      /^(?:homeowner|director|it|he|she|that|there|what|who)$/i.test(noun) ? original : noun)
+    .replace(/\b([a-z]+)-([a-z]+)\b/gi, (original, left: string, right: string) =>
+      /^bed-bugs?$/i.test(original) || /^(?:non|un|anti|pre|post|co|self|ex|no)$/i.test(left) || /^(?:free|less)$/i.test(right)
+        ? original : left + " " + right);
+  return words.length <= 2000 ? words : query;
+}
+
 // Quoted-phrase intent (NS-03): legal users quote a phrase to mean exact match, but tokenize/normalize
 // strip quotes before any stage sees them. When the ENTIRE query is one balanced double-quoted span
 // (straight or curly quotes) containing at least two tokens, return the inner phrase so the caller can

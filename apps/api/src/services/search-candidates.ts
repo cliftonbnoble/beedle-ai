@@ -1,4 +1,6 @@
 import { comparePassageOrder, compareRankedPassages } from "./search-passage-order";
+import { preferFinding, type Finding } from "./search-sentence-intent";
+import { linkRulingEvidence } from "./search-sentence-context";
 import { passageBoost, sentenceFit } from "./search-sentence";
 // Candidate assembly, ordering and decision presentation; no persistence.
 import { phraseConceptCoverage, sentencePhraseOverlapScore } from "./search-concepts";
@@ -918,17 +920,25 @@ export function orderDecisionFirst(
       if (context.sentence) {
         let bestFit = 0;
         let matched = displayRows[0]!;
+        let bestFinding: Finding | undefined;
         for (const candidate of displayRows) {
           const fit = sentenceFit(context, candidate.row)!;
           // Refine the final order and excerpt without changing which decisions
           // get admitted for evidence gathering, or the quoted search path.
           const boost = (decisionLayerMap && fit.evidence?.boost) ?? passageBoost(fit);
-          if (boost > sentenceBoost) {
+          const finding = decisionLayerMap && fit.evidence?.finding;
+          // Prefer a finding over a more literal request or allegation.
+          // Another issue or period in the same case may still qualify.
+          if (preferFinding(finding, bestFinding) || (finding === bestFinding && boost > sentenceBoost)) {
+            bestFinding = finding;
             sentenceBoost = boost;
             bestFit = fit.score;
             matched = candidate;
           }
         }
+        // An introduction repeating a question cannot erase contrary
+        // findings elsewhere in the decision about the same issue.
+        if (bestFinding === "contradicts") sentenceBoost = 0;
         // Pick the reader anchor after the authority and supporting layers have
         // been built, so those fields remain independent of the preview.
         if (decisionLayerMap && matched !== displayRows[0]) {
@@ -1288,6 +1298,7 @@ export function buildDecisionScopedCandidates(
     });
 
   if (!relaxedCombinedFilterRecovery) {
+    if (context.sentence?.ruling && !context.requiredPhrases) linkRulingEvidence(context, base);
     const strict = base
       .filter(({ row }) => !queryDerived.judgeDrivenQuery || rowMatchesReferencedJudge(row, context.query, explicitJudgeFilters))
       .filter(
@@ -1353,6 +1364,9 @@ export function buildDecisionScopedCandidates(
               !hasStrongIssueEvidence(context.query, row, issueHits, proceduralHits, context) &&
               !(queryDerived.section8UdQuery && chunkQualifiesForSection8UdDocumentSupport(row, diagnostics, section8UdDocumentSupportIds, context)) &&
               diagnostics.lexicalScore < lexicalKillBar &&
+              // An explicit finding can answer the issue without using
+              // the query verb. Keep it within this already admitted decision.
+              !(context.sentence?.ruling && sentenceFit(context, row)?.evidence?.finding) &&
               diagnostics.vectorScore < 0.72
             );
           })()
